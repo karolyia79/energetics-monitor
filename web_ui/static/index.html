@@ -282,7 +282,7 @@
     <div id="cat-building">
         <div class="card">
             <h2>🏠 Épület alapadatai</h2>
-            <div class="grid-3">
+            <div class="grid-4">
                 <div class="field">
                     <label>Ingatlan címe</label>
                     <input type="text" id="b-address" placeholder="pl. 2366 Kakucs, Fő utca 12.">
@@ -295,6 +295,10 @@
                     <label>Belmagasság (m)</label>
                     <input type="number" step="0.05" id="b-height" placeholder="3.4">
                 </div>
+                <div class="field">
+                    <label>Fűtött szintek száma</label>
+                    <input type="number" min="1" max="10" step="1" id="b-floors" placeholder="1">
+                </div>
             </div>
             <div style="margin-top: 16px; display: flex; justify-content: flex-end;">
                 <button class="btn" onclick="saveBuilding()">Épület alapadatok mentése</button>
@@ -304,13 +308,31 @@
         <div class="card">
             <h2>🚪 Helyiségek definiálása (Nyílászárók, Hőleadók és Helyi Hőtermelők hozzárendelése)</h2>
             <div class="form-row" style="padding-bottom: 16px; border-bottom: 1px solid var(--border);">
-                <div class="field" style="max-width: 280px;">
+                <div class="field" style="max-width: 260px;">
                     <label>Új helyiség neve</label>
-                    <input type="text" id="new-room-name" placeholder="pl. Nappali / Hálószoba">
+                    <input type="text" id="new-room-name" placeholder="pl. Nappali / Pincegarázs">
                 </div>
-                <div class="field" style="max-width: 150px;">
+                <div class="field" style="max-width: 130px;">
                     <label>Alapterület (m²)</label>
                     <input type="number" step="0.1" id="new-room-area" placeholder="25">
+                </div>
+                <div class="field" style="max-width: 155px;">
+                    <label>Szint</label>
+                    <select id="new-room-floor">
+                        <option value="-2">-2. szint (Alagsor)</option>
+                        <option value="-1">-1. szint (Pince / Garázs)</option>
+                        <option value="0" selected>0. szint (Földszint)</option>
+                        <option value="1">1. emelet</option>
+                        <option value="2">2. emelet / Tetőtér</option>
+                        <option value="3">3. emelet</option>
+                    </select>
+                </div>
+                <div class="field" style="max-width: 145px;">
+                    <label>Fűtöttség</label>
+                    <select id="new-room-heated">
+                        <option value="1" selected>Fűtött</option>
+                        <option value="0">Fűtetlen (pl. garázs)</option>
+                    </select>
                 </div>
                 <button class="btn" onclick="addRoom()">+ Helyiség hozzáadása</button>
             </div>
@@ -322,6 +344,7 @@
     <div id="cat-retention" style="display:none;">
         <div class="sub-tabs">
             <button id="sub-btn-insulation" class="sub-tab-btn active" onclick="switchRetentionSub('insulation')">🧱 Falazat, Födém & Aljzat szigetelés</button>
+            <button id="sub-btn-slabs" class="sub-tab-btn" onclick="switchRetentionSub('slabs')">📚 Szint-rétegzés (Födémek & Padlók)</button>
             <button id="sub-btn-windows" class="sub-tab-btn" onclick="switchRetentionSub('windows')">🪟 Nyílászárók (Ablakok, Ajtók, Garázsajtók)</button>
         </div>
 
@@ -405,6 +428,81 @@
                 <div style="margin-top: 16px; display: flex; justify-content: flex-end;">
                     <button class="btn" onclick="saveEnvelope()">Szigetelési adatok mentése</button>
                 </div>
+            </div>
+        </div>
+
+        <!-- HŐVISSZATARTÁS ALFÜL 2.1b: SZINT-RÉTEGZÉS (FÖDÉMEK & PADLÓK) -->
+        <div id="subtab-slabs" style="display:none;">
+            <div class="card">
+                <h2>📚 Szint-rétegzés katalógus (Padlók, Pincefödémek, Szintközi és Zárófödémek)</h2>
+                <p style="color:var(--muted); font-size:0.86rem; margin-top:-4px;">
+                    Ha a házadban több különböző födém- vagy padló-rétegrend van (pl. pincegarázs feletti födém, földszint–emelet közbenső födém, szigetelt zárófödém), vedd fel őket itt külön tételekként, majd a <strong>🏠 Épület & Helyiségek</strong> fülön rendeld hozzá a megfelelő helyiségekhez!
+                </p>
+                <div class="form-row" style="padding-bottom: 16px; border-bottom: 1px solid var(--border);">
+                    <div class="field" style="min-width: 190px;">
+                        <label>Rétegrend neve</label>
+                        <input type="text" id="sl-name" placeholder="pl. Pincegarázs feletti födém">
+                    </div>
+                    <div class="field" style="min-width: 195px; max-width: 230px;">
+                        <label>Szerep</label>
+                        <select id="sl-role" onchange="onSlabLayerFormChange()">
+                            <option value="ground_floor">Talajon fekvő padló</option>
+                            <option value="basement_ceiling">Pince / garázs feletti födém</option>
+                            <option value="intermediate" selected>Szintek közötti (közbenső) födém</option>
+                            <option value="roof_slab">Zárófödém / tető</option>
+                        </select>
+                    </div>
+                    <div class="field" style="min-width: 175px; max-width: 210px;">
+                        <label>Tartószerkezet</label>
+                        <select id="sl-mat" onchange="updateSlabLayerPreview()">
+                            <option value="concrete" selected>Vasbeton / monolit</option>
+                            <option value="beam_brick">Betongerenda + béléstest</option>
+                            <option value="wood">Fafödém</option>
+                            <option value="lightweight">Könnyűszerkezetes</option>
+                            <option value="lean_concrete">Szerelőbeton / kavicságy</option>
+                        </select>
+                    </div>
+                    <div class="field" style="max-width: 105px;">
+                        <label>Szerk. (cm)</label>
+                        <input type="number" step="1" min="0" id="sl-cm" value="20" oninput="updateSlabLayerPreview()">
+                    </div>
+                    <div class="field" style="min-width: 165px; max-width: 195px;">
+                        <label>Hőszigetelés anyaga</label>
+                        <select id="sl-ins-type" onchange="onSlabLayerInsChange()">
+                            <option value="none" selected>Nincs szigetelés</option>
+                            <option value="eps">EPS (fehér polisztirol)</option>
+                            <option value="graphite_eps">Grafitos EPS</option>
+                            <option value="xps">XPS (zártcellás)</option>
+                            <option value="rockwool">Kőzetgyapot</option>
+                            <option value="glasswool">Üveggyapot</option>
+                            <option value="cellulose">Fújt cellulóz</option>
+                            <option value="pur">Szórt PUR / PIR hab</option>
+                        </select>
+                    </div>
+                    <div class="field" id="sl-ins-cm-wrap" style="max-width: 105px;">
+                        <label>Szig. (cm)</label>
+                        <input type="number" step="1" min="0" id="sl-ins-cm" value="0" oninput="updateSlabLayerPreview()">
+                    </div>
+                    <div class="field" style="max-width: 105px;">
+                        <label>Aljzat (cm)</label>
+                        <input type="number" step="1" min="0" id="sl-screed-cm" value="6" oninput="updateSlabLayerPreview()">
+                    </div>
+                    <div class="field" style="max-width: 135px;">
+                        <label>Kézi U (opcionális)</label>
+                        <input type="number" step="0.01" min="0.02" id="sl-custom-u" placeholder="auto" oninput="updateSlabLayerPreview()">
+                    </div>
+                    <div class="field" style="min-width: 160px;">
+                        <label>Megjegyzés</label>
+                        <input type="text" id="sl-note" placeholder="pl. 10cm lépésálló EPS">
+                    </div>
+                    <button class="btn" onclick="addSlabLayer()">+ Rétegrend felvétele</button>
+
+                    <div class="info-pill" id="sl-u-preview" style="width:100%; margin-top:8px;">
+                        📐 Becsült rétegrend U-érték betöltése...
+                    </div>
+                </div>
+
+                <div id="slab-layers-list" class="item-list" style="margin-top: 14px;"></div>
             </div>
         </div>
 
@@ -903,6 +1001,60 @@
         'slightly_ventilated': 'Enyhén szellőző légrés'
     };
 
+    const SLAB_ROLE_LABELS = {
+        'ground_floor': 'Talajpadló',
+        'basement_ceiling': 'Pincefödém',
+        'intermediate': 'Közbenső födém',
+        'roof_slab': 'Zárófödém'
+    };
+    const SLAB_MAT_LABELS = {
+        'concrete': 'Vasbeton / monolit',
+        'beam_brick': 'Betongerenda + béléstest',
+        'wood': 'Fafödém',
+        'lightweight': 'Könnyűszerkezetes',
+        'lean_concrete': 'Szerelőbeton'
+    };
+    const SLAB_INS_LABELS = {
+        'none': 'Nincs szigetelés',
+        'eps': 'EPS',
+        'graphite_eps': 'Grafitos EPS',
+        'xps': 'XPS',
+        'rockwool': 'Kőzetgyapot',
+        'glasswool': 'Üveggyapot',
+        'cellulose': 'Cellulóz',
+        'pur': 'PUR/PIR'
+    };
+    const FLOOR_LEVEL_OPTIONS = [
+        { value: -2, label: '-2. szint (Alagsor)' },
+        { value: -1, label: '-1. szint (Pince / Garázs)' },
+        { value: 0, label: '0. szint (Földszint)' },
+        { value: 1, label: '1. emelet' },
+        { value: 2, label: '2. emelet / Tetőtér' },
+        { value: 3, label: '3. emelet' }
+    ];
+    const BELOW_BOUNDARY_OPTIONS = [
+        { value: 'auto', label: 'Automatikus (szint alapján)' },
+        { value: 'ground', label: 'Talaj (b = 0,50)' },
+        { value: 'unheated', label: 'Fűtetlen tér / pince (b = 0,60)' },
+        { value: 'heated', label: 'Fűtött szint (b = 0)' },
+        { value: 'exterior', label: 'Külső tér / áthajtó (b = 1,0)' }
+    ];
+    const ABOVE_BOUNDARY_OPTIONS = [
+        { value: 'auto', label: 'Automatikus (szint alapján)' },
+        { value: 'unheated', label: 'Fűtetlen padlás (b = 0,92)' },
+        { value: 'heated', label: 'Fűtött szint (b = 0)' },
+        { value: 'exterior', label: 'Külső tér / lapostető (b = 1,0)' }
+    ];
+
+    function fmtFloorLabel(lvl) {
+        const n = parseInt(lvl, 10) || 0;
+        if (n === 0) return 'Földszint';
+        if (n === -1) return 'Pince / Garázs (-1)';
+        if (n < -1) return `${n}. szint`;
+        return `${n}. emelet`;
+    }
+
+    let slabLayersCache = [];
     let windowTypesCache = [];
     let heatEmittersCache = [];
     let heatGeneratorsCache = [];
@@ -961,13 +1113,16 @@
         }
     }
 
-    // 2. SZINT (Hővisszatartáson belül): Szigetelés / Nyílászárók
+    // 2. SZINT (Hővisszatartáson belül): Szigetelés / Szint-rétegzés / Nyílászárók
     function switchRetentionSub(sub) {
-        ['insulation', 'windows'].forEach(s => {
+        ['insulation', 'slabs', 'windows'].forEach(s => {
             document.getElementById(`subtab-${s}`).style.display = (s === sub) ? 'block' : 'none';
             document.getElementById(`sub-btn-${s}`).classList.toggle('active', s === sub);
         });
-        if (sub === 'windows') {
+        if (sub === 'slabs') {
+            onSlabLayerInsChange();
+            updateSlabLayerPreview();
+        } else if (sub === 'windows') {
             onWindowTypeCategoryChange(false);
         }
     }
@@ -1135,6 +1290,8 @@
         document.getElementById('b-address').value = data.address || '';
         document.getElementById('b-area').value = data.total_area_m2 || '';
         document.getElementById('b-height').value = data.ceiling_height_m || 2.7;
+        const floorsVal = parseInt(data.heated_floors, 10);
+        document.getElementById('b-floors').value = (Number.isFinite(floorsVal) && floorsVal >= 1) ? floorsVal : 1;
 
         document.getElementById('env-wall-mat').value = data.wall_material || 'brick_old';
         document.getElementById('env-wall-cm').value = data.wall_thickness_cm ?? 30;
@@ -1149,13 +1306,17 @@
     }
 
     async function saveBuilding() {
+        const rawFloors = parseInt(document.getElementById('b-floors').value, 10);
+        const heatedFloors = (Number.isFinite(rawFloors) && rawFloors >= 1) ? rawFloors : 1;
+        document.getElementById('b-floors').value = heatedFloors;
         await fetch('/api/settings/building', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 address: document.getElementById('b-address').value,
                 total_area_m2: parseFloat(document.getElementById('b-area').value) || 0,
-                ceiling_height_m: parseFloat(document.getElementById('b-height').value) || 2.7
+                ceiling_height_m: parseFloat(document.getElementById('b-height').value) || 2.7,
+                heated_floors: heatedFloors
             })
         });
         showToast('Épület alapadatok elmentve!');
@@ -1178,6 +1339,157 @@
             })
         });
         showToast('Szigetelési adatok elmentve!');
+    }
+
+    // --- SZINT-RÉTEGZÉS KATALÓGUS (Födémek & Padlók) ---
+    function onSlabLayerFormChange() {
+        const role = document.getElementById('sl-role').value;
+        const screedEl = document.getElementById('sl-screed-cm');
+        if (role === 'roof_slab' && screedEl.value === '6') {
+            screedEl.value = '0';
+        } else if (role !== 'roof_slab' && screedEl.value === '0') {
+            screedEl.value = '6';
+        }
+        updateSlabLayerPreview();
+    }
+
+    function onSlabLayerInsChange() {
+        const insType = document.getElementById('sl-ins-type').value;
+        const wrap = document.getElementById('sl-ins-cm-wrap');
+        const cmEl = document.getElementById('sl-ins-cm');
+        if (insType === 'none') {
+            if (cmEl) cmEl.value = '0';
+            if (wrap) wrap.style.opacity = '0.5';
+        } else {
+            if (wrap) wrap.style.opacity = '1';
+        }
+        updateSlabLayerPreview();
+    }
+
+    function estimateSlabLayerClient(sl) {
+        const role = sl.role || 'intermediate';
+        const mat = String(sl.structure_material || 'concrete').toLowerCase();
+        const sCm = Math.max(0, parseFloat(sl.structure_cm) || 0);
+        const insType = String(sl.insulation_type || 'none').toLowerCase();
+        const insCm = insType === 'none' ? 0 : Math.max(0, parseFloat(sl.insulation_cm) || 0);
+        const screedCm = Math.max(0, parseFloat(sl.screed_cm) || 0);
+        const customU = parseFloat(sl.custom_u_value);
+
+        let lamS = 1.60;
+        if (mat.includes('beam') || mat.includes('brick')) lamS = 0.75;
+        else if (mat.includes('wood')) lamS = 0.35;
+        else if (mat.includes('lightweight')) lamS = 0.30;
+        else if (mat.includes('lean')) lamS = 1.25;
+
+        let lamI = 0.039;
+        if (insType.includes('pur') || insType.includes('pir') || insType.includes('graphite')) lamI = 0.032;
+        else if (insType.includes('xps')) lamI = 0.034;
+        else if (insType.includes('rock')) lamI = 0.037;
+        else if (insType.includes('eps') || insType.includes('cellul')) lamI = 0.038;
+
+        const rSurf = role === 'ground_floor' ? 0.62 : (role === 'roof_slab' ? 0.20 : 0.34);
+        const rTot = Math.max(0.15, rSurf + (sCm / 100) / lamS + (insCm / 100) / lamI + (screedCm / 100) / 1.40);
+        const uVal = (Number.isFinite(customU) && customU > 0.01) ? customU : (1.0 / rTot);
+        return { u: uVal.toFixed(2), r: rTot.toFixed(2), isCustom: Number.isFinite(customU) && customU > 0.01 };
+    }
+
+    function updateSlabLayerPreview() {
+        const prev = document.getElementById('sl-u-preview');
+        if (!prev) return;
+        const sl = {
+            role: document.getElementById('sl-role').value,
+            structure_material: document.getElementById('sl-mat').value,
+            structure_cm: document.getElementById('sl-cm').value,
+            insulation_type: document.getElementById('sl-ins-type').value,
+            insulation_cm: document.getElementById('sl-ins-cm').value,
+            screed_cm: document.getElementById('sl-screed-cm').value,
+            custom_u_value: document.getElementById('sl-custom-u').value
+        };
+        const est = estimateSlabLayerClient(sl);
+        const srcTxt = est.isCustom ? 'kézi felülírás' : `R ≈ ${est.r} m²K/W`;
+        prev.innerHTML = `📐 <strong>Becsült szerkezeti U-érték:</strong> <strong>${est.u} W/m²K</strong> &nbsp;(${srcTxt})`;
+    }
+
+    async function loadSlabLayers() {
+        const res = await fetch('/api/settings/slab-layers');
+        slabLayersCache = await res.json();
+        const list = document.getElementById('slab-layers-list');
+        if (!list) return;
+        list.innerHTML = '';
+        if (slabLayersCache.length === 0) {
+            list.innerHTML = '<div style="color:var(--muted); font-size:0.86rem;">Még nincs felvett szint-rétegrend. Ha nincs felvéve, a rendszer az általános szigetelési adatokkal számol.</div>';
+            return;
+        }
+        slabLayersCache.forEach(sl => {
+            const roleLbl = SLAB_ROLE_LABELS[sl.role] || sl.role;
+            const matLbl = SLAB_MAT_LABELS[sl.structure_material] || sl.structure_material;
+            const insTxt = (sl.insulation_type && sl.insulation_type !== 'none' && sl.insulation_cm > 0)
+                ? `${sl.insulation_cm} cm ${SLAB_INS_LABELS[sl.insulation_type] || sl.insulation_type}`
+                : 'szigetelés nélkül';
+            const screedTxt = sl.screed_cm > 0 ? ` • ${sl.screed_cm} cm aljzat` : '';
+            const noteTxt = sl.note ? ` <em>(${escapeHtml(sl.note)})</em>` : '';
+            const uBadge = (sl.estimated_u !== undefined && sl.estimated_u !== null)
+                ? ` <span class="badge">U ≈ ${Number(sl.estimated_u).toFixed(2)} W/m²K</span>`
+                : '';
+
+            const item = document.createElement('div');
+            item.className = 'list-item';
+            item.innerHTML = `
+                <div>
+                    <span class="badge badge-central">${escapeHtml(roleLbl)}</span>
+                    <strong>${escapeHtml(sl.name)}</strong>${uBadge} &nbsp;—&nbsp;
+                    ${sl.structure_cm} cm ${escapeHtml(matLbl)} • ${escapeHtml(insTxt)}${screedTxt}${noteTxt}
+                </div>
+                <div style="display:flex; align-items:center; gap:4px;">
+                    <button class="btn btn-danger" onclick="deleteSlabLayer(${sl.id})">Törlés</button>
+                </div>
+            `;
+            list.appendChild(item);
+        });
+    }
+
+    async function addSlabLayer() {
+        const name = document.getElementById('sl-name').value.trim();
+        if (!name) { alert('Add meg a rétegrend megnevezését!'); return; }
+        const role = document.getElementById('sl-role').value;
+        const structure_material = document.getElementById('sl-mat').value;
+        const structure_cm = parseFloat(document.getElementById('sl-cm').value);
+        const insulation_type = document.getElementById('sl-ins-type').value;
+        const insulation_cm = insulation_type === 'none' ? 0 : (parseFloat(document.getElementById('sl-ins-cm').value) || 0);
+        const screed_cm = parseFloat(document.getElementById('sl-screed-cm').value);
+        const rawCustomU = document.getElementById('sl-custom-u').value.trim();
+        const custom_u_value = rawCustomU !== '' ? parseFloat(rawCustomU) : null;
+        const note = document.getElementById('sl-note').value.trim();
+
+        await fetch('/api/settings/slab-layers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                name,
+                role,
+                structure_material,
+                structure_cm: Number.isFinite(structure_cm) ? structure_cm : 20,
+                insulation_type,
+                insulation_cm,
+                screed_cm: Number.isFinite(screed_cm) ? screed_cm : 0,
+                custom_u_value: Number.isFinite(custom_u_value) ? custom_u_value : null,
+                note
+            })
+        });
+        document.getElementById('sl-name').value = '';
+        document.getElementById('sl-custom-u').value = '';
+        document.getElementById('sl-note').value = '';
+        updateSlabLayerPreview();
+        showToast(`"${name}" rétegrend hozzáadva!`);
+        await loadSlabLayers();
+        loadRooms();
+    }
+
+    async function deleteSlabLayer(id) {
+        if (!confirm('Törlöd ezt a szint-rétegrendet?')) return;
+        await fetch(`/api/settings/slab-layers/${id}`, { method: 'DELETE' });
+        await loadSlabLayers();
+        loadRooms();
     }
 
     // --- NYÍLÁSZÁRÓK (Méretfüggő U-érték kalkulátorral) ---
@@ -1781,16 +2093,68 @@
     async function addRoom() {
         const nameInput = document.getElementById('new-room-name');
         const areaInput = document.getElementById('new-room-area');
+        const floorSelect = document.getElementById('new-room-floor');
+        const heatedSelect = document.getElementById('new-room-heated');
         if (!nameInput.value.trim()) return;
         await fetch('/api/settings/rooms', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name: nameInput.value, area_m2: parseFloat(areaInput.value) || 0 })
+            body: JSON.stringify({
+                name: nameInput.value,
+                area_m2: parseFloat(areaInput.value) || 0,
+                floor_level: floorSelect ? (parseInt(floorSelect.value, 10) || 0) : 0,
+                is_heated: heatedSelect ? (parseInt(heatedSelect.value, 10) === 0 ? 0 : 1) : 1
+            })
         });
         nameInput.value = '';
         areaInput.value = '';
         showToast('Helyiség hozzáadva!');
         loadRooms();
+    }
+
+    async function saveRoomStructure(roomId) {
+        const floorEl = document.getElementById(`rm-floor-${roomId}`);
+        const heatedEl = document.getElementById(`rm-heated-${roomId}`);
+        const heightEl = document.getElementById(`rm-height-${roomId}`);
+        const belowBEl = document.getElementById(`rm-below-b-${roomId}`);
+        const belowLEl = document.getElementById(`rm-below-l-${roomId}`);
+        const aboveBEl = document.getElementById(`rm-above-b-${roomId}`);
+        const aboveLEl = document.getElementById(`rm-above-l-${roomId}`);
+        const wallLenEl = document.getElementById(`rm-wall-len-${roomId}`);
+        const plinthLenEl = document.getElementById(`rm-plinth-len-${roomId}`);
+
+        const parseOptNum = (el) => {
+            if (!el) return null;
+            const s = String(el.value ?? '').trim();
+            if (s === '') return null;
+            const n = parseFloat(s);
+            return Number.isFinite(n) ? n : null;
+        };
+
+        const payload = {
+            floor_level: floorEl ? (parseInt(floorEl.value, 10) || 0) : 0,
+            is_heated: heatedEl ? (parseInt(heatedEl.value, 10) === 0 ? 0 : 1) : 1,
+            ceiling_height_m: parseOptNum(heightEl),
+            below_boundary: belowBEl ? belowBEl.value : 'auto',
+            below_layer_id: (belowLEl && belowLEl.value) ? parseInt(belowLEl.value, 10) : null,
+            above_boundary: aboveBEl ? aboveBEl.value : 'auto',
+            above_layer_id: (aboveLEl && aboveLEl.value) ? parseInt(aboveLEl.value, 10) : null,
+            ext_wall_length_m: parseOptNum(wallLenEl),
+            plinth_length_m: parseOptNum(plinthLenEl)
+        };
+
+        const res = await fetch(`/api/settings/rooms/${roomId}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+            showToast('Helyiség szint- és rétegrend-beállítások elmentve!');
+            loadRooms();
+        } else {
+            const err = await res.json().catch(() => ({}));
+            showToast(err.detail || 'Hiba a mentéskor!');
+        }
     }
 
     async function deleteRoom(id) {
@@ -1911,8 +2275,46 @@
             ? '<option value="">-- Nincs helyi hőtermelő --</option>'
             : roomGenerators.map(g => `<option value="${g.id}">${escapeHtml(g.name)} (${GENERATOR_CAT_LABELS[g.category]}, ${g.power_kw} kW)</option>`).join('');
 
-        rooms.forEach(room => {
+        const sortedRooms = [...rooms].sort((a, b) => {
+            const fa = parseInt(a.floor_level, 10) || 0;
+            const fb = parseInt(b.floor_level, 10) || 0;
+            if (fa !== fb) return fa - fb;
+            return (a.id || 0) - (b.id || 0);
+        });
+
+        const buildLayerOptions = (selectedId) => {
+            let html = `<option value="" ${!selectedId ? 'selected' : ''}>— Alapértelmezett (épület általános) —</option>`;
+            slabLayersCache.forEach(sl => {
+                const uTxt = (sl.estimated_u !== undefined && sl.estimated_u !== null) ? `, U=${Number(sl.estimated_u).toFixed(2)}` : '';
+                const sel = String(sl.id) === String(selectedId ?? '') ? 'selected' : '';
+                html += `<option value="${sl.id}" ${sel}>${escapeHtml(sl.name)} (${SLAB_ROLE_LABELS[sl.role] || sl.role}${uTxt})</option>`;
+            });
+            return html;
+        };
+
+        const buildSelectOptions = (opts, selectedVal) => {
+            const cur = String(selectedVal ?? '');
+            const hasMatch = opts.some(o => String(o.value) === cur);
+            let html = opts.map(o => `<option value="${o.value}" ${String(o.value) === cur ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
+            if (cur !== '' && !hasMatch) {
+                html = `<option value="${escapeHtml(cur)}" selected>${escapeHtml(fmtFloorLabel(cur))}</option>` + html;
+            }
+            return html;
+        };
+
+        sortedRooms.forEach(room => {
             const totalOpeningArea = room.openings.reduce((acc, o) => acc + ((o.area_m2 || 0) * (o.quantity || 1)), 0).toFixed(2);
+            const rFloor = parseInt(room.floor_level, 10) || 0;
+            const rHeated = room.is_heated === 0 || room.is_heated === false || room.is_heated === '0' ? 0 : 1;
+            const rBelowB = room.below_boundary || 'auto';
+            const rAboveB = room.above_boundary || 'auto';
+            const wallLenVal = (room.ext_wall_length_m !== null && room.ext_wall_length_m !== undefined) ? room.ext_wall_length_m : '';
+            const plinthLenVal = (room.plinth_length_m !== null && room.plinth_length_m !== undefined) ? room.plinth_length_m : '';
+            const heightVal = (room.ceiling_height_m !== null && room.ceiling_height_m !== undefined) ? room.ceiling_height_m : '';
+            const isEstGeom = rHeated === 1 && (wallLenVal === '' || (rBelowB !== 'heated' && rBelowB !== 'exterior' && plinthLenVal === ''));
+            const floorBadgeHtml = `<span class="badge">${escapeHtml(fmtFloorLabel(rFloor))}</span>`;
+            const heatedBadgeHtml = rHeated === 0 ? `<span class="badge badge-win">Fűtetlen</span>` : '';
+            const estBadgeHtml = isEstGeom ? `<span class="badge badge-win" title="A külső fal- vagy lábazathossz nincs megadva, ezért a motor becsült értékkel számol.">Becsült fal/lábazat</span>` : '';
             const emitterKw = room.emitters.reduce((acc, e) => acc + ((e.power_kw || 0) * (e.quantity || 1)), 0);
             const genKw = room.generators.reduce((acc, g) => acc + ((g.power_kw || 0) * (g.quantity || 1)), 0);
             const totalHeatingKw = (emitterKw + genKw).toFixed(2);
@@ -1979,7 +2381,7 @@
             box.innerHTML = `
                 <div class="room-header">
                     <div>
-                        <h3>${escapeHtml(room.name)}</h3>
+                        <h3>${floorBadgeHtml}${heatedBadgeHtml}${escapeHtml(room.name)} ${estBadgeHtml}</h3>
                         <div class="room-stats">
                             Alapterület: <strong>${room.area_m2} m²</strong> &nbsp;|&nbsp;
                             Nyílászárók: <strong>${totalOpeningArea} m²</strong> &nbsp;|&nbsp;
@@ -1987,6 +2389,56 @@
                         </div>
                     </div>
                     <button class="btn btn-danger" onclick="deleteRoom(${room.id})">Helyiség törlése</button>
+                </div>
+
+                <div class="sub-form-panel" style="margin-top: 10px; margin-bottom: 6px;">
+                    <div style="font-size:0.78rem; color:var(--accent); font-weight:600; margin-bottom:8px;">
+                        📐 Szint, határolás, rétegrend és geometria
+                    </div>
+                    <div class="form-row">
+                        <div class="field" style="min-width: 140px; max-width: 165px;">
+                            <label>Szint</label>
+                            <select id="rm-floor-${room.id}">${buildSelectOptions(FLOOR_LEVEL_OPTIONS, rFloor)}</select>
+                        </div>
+                        <div class="field" style="min-width: 115px; max-width: 135px;">
+                            <label>Fűtöttség</label>
+                            <select id="rm-heated-${room.id}">
+                                <option value="1" ${rHeated === 1 ? 'selected' : ''}>Fűtött</option>
+                                <option value="0" ${rHeated === 0 ? 'selected' : ''}>Fűtetlen</option>
+                            </select>
+                        </div>
+                        <div class="field" style="min-width: 95px; max-width: 115px;">
+                            <label>Belmag. (m)</label>
+                            <input type="number" step="0.05" min="1.5" id="rm-height-${room.id}" value="${heightVal}" placeholder="alap">
+                        </div>
+                        <div class="field" style="min-width: 145px;">
+                            <label>Alatta lévő tér</label>
+                            <select id="rm-below-b-${room.id}">${buildSelectOptions(BELOW_BOUNDARY_OPTIONS, rBelowB)}</select>
+                        </div>
+                        <div class="field" style="min-width: 170px;">
+                            <label>Alsó rétegrend</label>
+                            <select id="rm-below-l-${room.id}">${buildLayerOptions(room.below_layer_id)}</select>
+                        </div>
+                    </div>
+                    <div class="form-row" style="margin-top: 8px;">
+                        <div class="field" style="min-width: 145px;">
+                            <label>Fölötte lévő tér</label>
+                            <select id="rm-above-b-${room.id}">${buildSelectOptions(ABOVE_BOUNDARY_OPTIONS, rAboveB)}</select>
+                        </div>
+                        <div class="field" style="min-width: 170px;">
+                            <label>Felső rétegrend</label>
+                            <select id="rm-above-l-${room.id}">${buildLayerOptions(room.above_layer_id)}</select>
+                        </div>
+                        <div class="field" style="min-width: 120px; max-width: 145px;">
+                            <label>Külső fal (m)</label>
+                            <input type="number" step="0.1" min="0" id="rm-wall-len-${room.id}" value="${wallLenVal}" placeholder="becsült (0=belső)">
+                        </div>
+                        <div class="field" style="min-width: 120px; max-width: 145px;">
+                            <label>Lábazat (m)</label>
+                            <input type="number" step="0.1" min="0" id="rm-plinth-len-${room.id}" value="${plinthLenVal}" placeholder="becsült (0=nincs)">
+                        </div>
+                        <button class="btn" onclick="saveRoomStructure(${room.id})">💾 Szint mentése</button>
+                    </div>
                 </div>
 
                 <div class="room-grid-3">
@@ -2061,6 +2513,7 @@
 
     async function initAll() {
         await loadBuilding();
+        await loadSlabLayers();
         await loadWindowTypes();
         await loadHeatEmitters();
         await loadHeatGenerators();

@@ -24,6 +24,22 @@ window.AnalysisViewModule = (() => {
         return `${Math.round(Number(val)).toLocaleString("hu-HU")} Ft`;
     }
 
+    const BOUNDARY_LABELS = {
+        ground: "Talaj",
+        unheated: "Fűtetlen tér",
+        heated: "Fűtött tér",
+        exterior: "Külső tér",
+        auto: "Automatikus",
+    };
+
+    function fmtFloorBadge(lvl) {
+        const n = Number(lvl);
+        if (!Number.isFinite(n) || n === 0) return "Fsz";
+        if (n === -1) return "Pince";
+        if (n < -1) return `${n}. szint`;
+        return `${n}. em.`;
+    }
+
     function getAllTopViews() {
         const workspace = document.getElementById("ha-main-workspace") || document.body;
         return Array.from(workspace.querySelectorAll("[id^='view-']"));
@@ -183,6 +199,7 @@ window.AnalysisViewModule = (() => {
 
                 <div class="card" style="margin:0;">
                     <h2 style="margin:0 0 10px 0; border:none; padding:0;">🏠 Helyiségek Hőveszteségi Rangsora</h2>
+                    <div id="an-rooms-estimate-note" style="display:none; font-size:0.78rem; padding:7px 10px; border-radius:6px; margin-bottom:10px;"></div>
                     <div style="overflow-x:auto;">
                         <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
                             <thead>
@@ -353,20 +370,58 @@ window.AnalysisViewModule = (() => {
         }).join("");
     }
 
-    function renderRoomRanking(rooms) {
+    function renderRoomRanking(rooms, bm = {}) {
         const tbody = document.getElementById("an-rooms-rank-tbody");
+        const noteEl = document.getElementById("an-rooms-estimate-note");
         if (!tbody) return;
 
         if (!rooms || rooms.length === 0) {
+            if (noteEl) noteEl.style.display = "none";
             tbody.innerHTML = `<tr><td colspan="5" style="padding:10px; color:var(--muted);">Nincs fűtött helyiség rögzítve.</td></tr>`;
             return;
         }
 
+        const estCount = rooms.filter((r) => Boolean(r.is_estimated)).length;
+        const showLevels = Number(bm.heated_floors || 1) > 1 || rooms.some((r) => Number(r.floor_level || 0) !== 0);
+
+        if (noteEl) {
+            if (estCount > 0) {
+                noteEl.style.display = "block";
+                noteEl.style.background = "rgba(245, 158, 11, 0.12)";
+                noteEl.style.border = "1px solid rgba(245, 158, 11, 0.35)";
+                noteEl.style.color = "#fbbf24";
+                noteEl.textContent = `⚠️ Becsült helyiségenkénti értékek (${estCount}/${rooms.length} fűtött helyiségnél hiányzik a pontos külső fal- vagy lábazathossz — a Beállítások → Épület & Helyiségek fülön pontosítható).`;
+            } else {
+                noteEl.style.display = "block";
+                noteEl.style.background = "rgba(34, 197, 94, 0.10)";
+                noteEl.style.border = "1px solid rgba(34, 197, 94, 0.32)";
+                noteEl.style.color = "#4ade80";
+                noteEl.textContent = "✅ Pontos helyiséggeometria: minden fűtött helyiség külső fal- és lábazathossza rögzítve.";
+            }
+        }
+
         tbody.innerHTML = rooms.map((r, idx) => {
             const isTop = idx === 0 && r.specific_wk_m2 > 0;
+            const lvlBadge = showLevels
+                ? `<span class="badge" style="font-size:0.68rem; padding:1px 6px; margin-right:5px;">${esc(fmtFloorBadge(r.floor_level))}</span>`
+                : "";
+
+            let estBadge = "";
+            if (r.is_estimated) {
+                const estParts = [];
+                if (r.ext_wall_estimated) estParts.push("külső falhossz");
+                if (r.plinth_estimated) estParts.push("lábazathossz");
+                const estTip = `Becsült: ${estParts.join(" és ") || "geometria"}`;
+                estBadge = ` <span class="badge" title="${esc(estTip)}" style="font-size:0.68rem; padding:1px 6px; margin-left:4px; background:rgba(245,158,11,0.16); border-color:rgba(245,158,11,0.45); color:#fbbf24;">Becsült</span>`;
+            }
+
+            const bBelow = BOUNDARY_LABELS[r.below_boundary] || r.below_boundary || "—";
+            const bAbove = BOUNDARY_LABELS[r.above_boundary] || r.above_boundary || "—";
+            const breakdownTip = `Alul: ${bBelow} • Felül: ${bAbove} • Fal: ${fmtNum(r.h_wall_wk, 1)} W/K, Födém: ${fmtNum(r.h_roof_wk, 1)} W/K, Padló: ${fmtNum(r.h_floor_wk, 1)} W/K, Lábazat: ${fmtNum(r.h_plinth_wk, 1)} W/K`;
+
             return `
-                <tr style="border-bottom:1px solid rgba(148,163,184,0.15);">
-                    <td style="padding:7px; font-weight:600;">${isTop ? "🔥 " : ""}${esc(r.name)} <span style="color:var(--muted); font-weight:400;">(${r.area_m2} m²)</span></td>
+                <tr title="${esc(breakdownTip)}" style="border-bottom:1px solid rgba(148,163,184,0.15);">
+                    <td style="padding:7px; font-weight:600;">${lvlBadge}${isTop ? "🔥 " : ""}${esc(r.name)} <span style="color:var(--muted); font-weight:400;">(${r.area_m2} m²)</span>${estBadge}</td>
                     <td style="padding:7px; font-weight:700; ${isTop ? "color:#fb923c;" : ""}">${fmtNum(r.specific_wk_m2, 2, " W/m²K")}</td>
                     <td style="padding:7px;">${fmtNum(r.h_total_wk, 2, " W/K")}</td>
                     <td style="padding:7px; color:var(--muted);">${r.share_pct}%</td>
@@ -536,8 +591,9 @@ window.AnalysisViewModule = (() => {
             const smp = d.sampling || {};
             const cum = smp.cumulative_kwh || {};
 
+            const floorsLabel = bm.heated_floors ? ` • ${bm.heated_floors} fűtött szint` : "";
             document.getElementById("an-confidence-sub").textContent =
-                `${smp.confidence_label || ""} • Fűtött terület: ${bm.heated_area_m2 || 0} m² (${bm.heated_volume_m3 || 0} m³)`;
+                `${smp.confidence_label || ""} • Fűtött terület: ${bm.heated_area_m2 || 0} m² (${bm.heated_volume_m3 || 0} m³)${floorsLabel}`;
 
             const sampleBadge = document.getElementById("an-sample-badge");
             if (sampleBadge) {
@@ -600,7 +656,7 @@ window.AnalysisViewModule = (() => {
             renderSamplingSummary(smp);
             renderSystemBreakdown(econ, rat);
             renderEnvelopeAudit(d.envelope_audit || []);
-            renderRoomRanking(d.room_ranking || []);
+            renderRoomRanking(d.room_ranking || [], bm);
             renderRecommendations(d.recommendations || []);
 
             if (manualClick && typeof showToast === "function") {

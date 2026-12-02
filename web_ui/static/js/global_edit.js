@@ -30,6 +30,21 @@ window.GlobalEditModule = (() => {
         area_m2: "Felület / Alapterület (m²)",
         ceiling_height: "Belmagasság (m)",
         ceiling_height_m: "Belmagasság (m)",
+        heated_floors: "Fűtött szintek száma",
+        floor_level: "Szint (pl. -1 = Pince, 0 = Földszint, 1 = 1. emelet)",
+        below_boundary: "Alatta lévő tér",
+        below_layer_id: "Alsó rétegrend (padló / födém)",
+        above_boundary: "Fölötte lévő tér",
+        above_layer_id: "Felső rétegrend (födém / tető)",
+        ext_wall_length_m: "Külső fal hossza (m) — üres = becsült, 0 = belső helyiség",
+        plinth_length_m: "Lábazat hossza (m) — üres = becsült, 0 = nincs lábazat",
+        role: "Rétegrend szerepe",
+        structure_material: "Tartószerkezet anyaga",
+        structure_cm: "Tartószerkezet vastagsága (cm)",
+        insulation_type: "Hőszigetelés anyaga",
+        insulation_cm: "Hőszigetelés vastagsága (cm)",
+        screed_cm: "Aljzatbeton / esztrich vastagsága (cm)",
+        custom_u_value: "Egyedi U-érték felülírás (W/m²K, opcionális)",
         volume_m3: "Légtérfogat (m³)",
         volume_l: "Térfogat (liter)",
         emitter_type: "Hőleadó jellege",
@@ -94,14 +109,57 @@ window.GlobalEditModule = (() => {
         air_gap_mode: [
             { value: "closed", label: "Zárt légrés (R = 0,18 m²K/W)" },
             { value: "slightly_ventilated", label: "Enyhén szellőző légrés (R = 0,09 m²K/W)" }
+        ],
+        role: [
+            { value: "ground_floor", label: "Talajon fekvő padló" },
+            { value: "basement_ceiling", label: "Pince / garázs feletti födém" },
+            { value: "intermediate", label: "Szintek közötti (közbenső) födém" },
+            { value: "roof_slab", label: "Zárófödém / tető" }
+        ],
+        structure_material: [
+            { value: "concrete", label: "Vasbeton / monolit" },
+            { value: "beam_brick", label: "Betongerenda + béléstest" },
+            { value: "wood", label: "Fafödém" },
+            { value: "lightweight", label: "Könnyűszerkezetes" },
+            { value: "lean_concrete", label: "Szerelőbeton / kavicságy" }
+        ],
+        insulation_type: [
+            { value: "none", label: "Nincs szigetelés" },
+            { value: "eps", label: "EPS (fehér polisztirol)" },
+            { value: "graphite_eps", label: "Grafitos EPS" },
+            { value: "xps", label: "XPS (zártcellás)" },
+            { value: "rockwool", label: "Kőzetgyapot" },
+            { value: "glasswool", label: "Üveggyapot" },
+            { value: "cellulose", label: "Fújt cellulóz" },
+            { value: "pur", label: "Szórt PUR / PIR hab" }
+        ],
+        below_boundary: [
+            { value: "auto", label: "Automatikus (szint alapján)" },
+            { value: "ground", label: "Talaj (b = 0,50)" },
+            { value: "unheated", label: "Fűtetlen tér / pince / garázs (b = 0,60)" },
+            { value: "heated", label: "Fűtött szint (b = 0)" },
+            { value: "exterior", label: "Külső tér / áthajtó (b = 1,0)" }
+        ],
+        above_boundary: [
+            { value: "auto", label: "Automatikus (szint alapján)" },
+            { value: "unheated", label: "Fűtetlen padlás (b = 0,92)" },
+            { value: "heated", label: "Fűtött szint (b = 0)" },
+            { value: "exterior", label: "Külső tér / lapostető (b = 1,0)" }
+        ],
+        is_heated: [
+            { value: "1", label: "Igen (fűtött helyiség)" },
+            { value: "0", label: "Nem (fűtetlen, pl. pincegarázs)" }
         ]
     };
 
     const OPTIONAL_LOOKUP_EMPTY_LABELS = {
-        secondary_window_type_id: "— Szimpla (nincs belső nyílászáró) —"
+        secondary_window_type_id: "— Szimpla (nincs belső nyílászáró) —",
+        below_layer_id: "— Alapértelmezett (épület általános) —",
+        above_layer_id: "— Alapértelmezett (épület általános) —"
     };
 
     const DELETE_FN_TO_TABLE = [
+        { regex: /deleteSlabLayer\(\s*(\d+)\s*\)/, table: "slab_layers" },
         { regex: /deleteWindowType\(\s*(\d+)\s*\)/, table: "window_types" },
         { regex: /deleteHeatEmitter\(\s*(\d+)\s*\)/, table: "heat_emitters" },
         { regex: /deleteEmitter\(\s*(\d+)\s*\)/, table: "heat_emitters" },
@@ -246,6 +304,10 @@ window.GlobalEditModule = (() => {
             setFieldVisible("air_gap_mode", hasSec);
             // Az opening_type mezőt a backend automatikusan szinkronizálja a window_type_id-ből
             setFieldVisible("opening_type", false);
+        } else if (table === "slab_layers") {
+            const insEl = form.elements["insulation_type"];
+            const hasIns = Boolean(insEl && insEl.value && insEl.value !== "none");
+            setFieldVisible("insulation_cm", hasIns);
         }
     }
 
@@ -290,6 +352,16 @@ window.GlobalEditModule = (() => {
             const secEl = form.elements["secondary_window_type_id"];
             if (secEl) {
                 secEl.addEventListener("change", () => syncEditFormVisibility(table));
+            }
+        } else if (table === "slab_layers") {
+            const insEl = form.elements["insulation_type"];
+            if (insEl) {
+                insEl.addEventListener("change", () => {
+                    if (insEl.value === "none" && form.elements["insulation_cm"]) {
+                        form.elements["insulation_cm"].value = "0";
+                    }
+                    syncEditFormVisibility(table);
+                });
             }
         }
         syncEditFormVisibility(table);
@@ -410,6 +482,7 @@ window.GlobalEditModule = (() => {
         const reloaders = [
             "loadAllSettings",
             "loadBuilding",
+            "loadSlabLayers",
             "loadWindowTypes",
             "loadHeatEmitters",
             "loadHeatGenerators",

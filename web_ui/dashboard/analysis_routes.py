@@ -126,18 +126,34 @@ def _split_opaque_losses(
     b_floor: float,
     heated_area_m2: float,
     heated_volume_m3: float,
+    heated_floors: int = 1,
+    h_wall_cal: Optional[float] = None,
+    h_roof_cal: Optional[float] = None,
+    h_floor_cal: Optional[float] = None,
 ) -> Tuple[float, float, float]:
-    """A tényleges U-értékek és felületarányok alapján osztja fel az opak hőveszteséget (fal, födém, padló)."""
+    """A kalibrált vagy U-érték/felületarány alapú bontással osztja fel az opak hőveszteséget (fal, födém, padló)."""
     opaque_non_plinth = max(0.0, h_envelope_wk - h_plinth_wk)
     if opaque_non_plinth <= 0.0:
         return 0.0, 0.0, 0.0
 
+    if h_wall_cal is not None and h_roof_cal is not None and h_floor_cal is not None:
+        cw = max(0.0, float(h_wall_cal))
+        cr = max(0.0, float(h_roof_cal))
+        cf = max(0.0, float(h_floor_cal))
+        cal_sum = cw + cr + cf
+        if cal_sum > 0.01:
+            scale = opaque_non_plinth / cal_sum
+            return cw * scale, cr * scale, cf * scale
+
     if heated_area_m2 > 1.0 and u_wall is not None and u_roof is not None and u_floor is not None:
+        raw_floors = safe_float(heated_floors)
+        n_floors = max(1, int(round(raw_floors))) if (raw_floors is not None and raw_floors >= 1) else 1
+        footprint_area_m2 = heated_area_m2 / n_floors
         avg_h = (heated_volume_m3 / heated_area_m2) if heated_volume_m3 > 1.0 else 2.8
-        ext_wall_area = 4.0 * math.sqrt(heated_area_m2) * avg_h
+        ext_wall_area = 4.0 * math.sqrt(footprint_area_m2) * avg_h * n_floors
         raw_wall = max(0.0, ext_wall_area * u_wall)
-        raw_roof = max(0.0, heated_area_m2 * u_roof * b_roof)
-        raw_floor = max(0.0, heated_area_m2 * u_floor * b_floor)
+        raw_roof = max(0.0, footprint_area_m2 * u_roof * b_roof)
+        raw_floor = max(0.0, footprint_area_m2 * u_floor * b_floor)
         raw_sum = raw_wall + raw_roof + raw_floor
         if raw_sum > 0.01:
             scale = opaque_non_plinth / raw_sum
@@ -563,7 +579,7 @@ def _build_recommendations(
     floor_ins_cm = safe_float(building_cfg.get("floor_insulation_cm")) or 0.0
 
     # 1. Külső falazat
-    if u_wall is not None and u_wall > U_TARGETS["wall"]:
+    if u_wall is not None and u_wall > U_TARGETS["wall"] and h_wall_part > 0.1:
         is_poor = u_wall > U_TARGETS["wall"] * 1.35
         target_goal = 0.20 if u_wall <= 0.32 else U_TARGETS["wall"]
         excess_ratio = max(0.0, (u_wall - target_goal) / u_wall)
@@ -591,7 +607,7 @@ def _build_recommendations(
         }, investments_map, blended_price))
 
     # 2. Zárófödém / Tető
-    if u_roof is not None and u_roof > U_TARGETS["roof"]:
+    if u_roof is not None and u_roof > U_TARGETS["roof"] and h_roof_part > 0.1:
         is_poor = u_roof > U_TARGETS["roof"] * 1.35
         target_goal = 0.12 if u_roof <= 0.24 else U_TARGETS["roof"]
         excess_ratio = max(0.0, (u_roof - target_goal) / u_roof)
@@ -619,7 +635,7 @@ def _build_recommendations(
         }, investments_map, blended_price))
 
     # 3. Padló & Lábazat
-    floor_needs_fix = u_floor is not None and u_floor > U_TARGETS["floor"]
+    floor_needs_fix = u_floor is not None and u_floor > U_TARGETS["floor"] and h_floor_part > 0.1
     plinth_needs_fix = (h_plinth > 20.0) and (plinth_ins_cm < 8.0)
 
     if floor_needs_fix or plinth_needs_fix:
@@ -1109,6 +1125,20 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
     b_floor = safe_float(sys_cal.get("b_floor_factor")) or 0.50
     avg_win_u = openings_diag.get("avg_u")
 
+    raw_eff_floors = safe_float(sys_cal.get("effective_heated_floors"))
+    raw_cfg_floors = safe_float(building_cfg.get("heated_floors"))
+    if raw_eff_floors is not None and raw_eff_floors >= 1:
+        heated_floors = max(1, int(round(raw_eff_floors)))
+    elif raw_cfg_floors is not None and raw_cfg_floors >= 1:
+        heated_floors = max(1, int(round(raw_cfg_floors)))
+    else:
+        heated_floors = 1
+
+    geometry_mode = str(sys_cal.get("geometry_mode") or "building_auto")
+    h_wall_cal = safe_float(sys_cal.get("h_wall_wk"))
+    h_roof_cal = safe_float(sys_cal.get("h_roof_wk"))
+    h_floor_cal = safe_float(sys_cal.get("h_floor_wk"))
+
     h_wall_part, h_roof_part, h_floor_part = _split_opaque_losses(
         h_envelope_wk=h_envelope_wk,
         h_plinth_wk=h_plinth_wk,
@@ -1119,6 +1149,10 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         b_floor=b_floor,
         heated_area_m2=heated_area_m2,
         heated_volume_m3=heated_volume_m3,
+        heated_floors=heated_floors,
+        h_wall_cal=h_wall_cal,
+        h_roof_cal=h_roof_cal,
+        h_floor_cal=h_floor_cal,
     )
 
     def _audit_row(name: str, actual: Optional[float], target: float, h_part_wk: float) -> Dict[str, Any]:
@@ -1141,13 +1175,26 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
             "share_pct": share_pct,
         }
 
+    wall_row = _audit_row("Külső falazat", u_wall, U_TARGETS["wall"], round(h_wall_part, 1))
+    if h_wall_part <= 0.05 and geometry_mode != "building_auto":
+        wall_row["actual_u"] = None
+        wall_row["status"] = "good"
+
+    roof_row = _audit_row("Zárófödém / Tető", u_roof, U_TARGETS["roof"], round(h_roof_part, 1))
+    if h_roof_part <= 0.05 and geometry_mode != "building_auto":
+        roof_row["actual_u"] = None
+        roof_row["status"] = "good"
+
     floor_plinth_row = _audit_row(
         "Padló & Lábazat",
         u_floor,
         U_TARGETS["floor"],
         round(h_floor_part + h_plinth_wk, 1),
     )
-    if h_plinth_wk > 35.0:
+    if (h_floor_part + h_plinth_wk) <= 0.05 and geometry_mode != "building_auto":
+        floor_plinth_row["actual_u"] = None
+        floor_plinth_row["status"] = "good"
+    elif h_plinth_wk > 35.0:
         floor_plinth_row["status"] = "poor"
     elif h_plinth_wk > 20.0 and floor_plinth_row["status"] == "good":
         floor_plinth_row["status"] = "moderate"
@@ -1168,8 +1215,8 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
             win_status = "good"
 
     envelope_audit = [
-        _audit_row("Külső falazat", u_wall, U_TARGETS["wall"], round(h_wall_part, 1)),
-        _audit_row("Zárófödém / Tető", u_roof, U_TARGETS["roof"], round(h_roof_part, 1)),
+        wall_row,
+        roof_row,
         floor_plinth_row,
         {
             "component": "Nyílászárók (ablakok, ajtók)",
@@ -1200,8 +1247,17 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         r_op = safe_float(rc.get("h_opaque_wk")) or 0.0
         r_win = safe_float(rc.get("h_windows_wk")) or 0.0
         r_vent = safe_float(rc.get("h_vent_wk")) or 0.0
+        r_wall = safe_float(rc.get("h_wall_wk")) or 0.0
+        r_roof = safe_float(rc.get("h_roof_wk")) or 0.0
+        r_floor = safe_float(rc.get("h_floor_wk")) or 0.0
+        r_plinth = safe_float(rc.get("h_plinth_wk")) or 0.0
         r_spec = round(r_h / r_area, 2) if r_area > 0 else 0.0
         r_share = round((r_h / h_effective_wk) * 100.0, 1) if h_effective_wk > 0 else 0.0
+
+        raw_lvl = safe_float(rc.get("floor_level") if rc.get("floor_level") is not None else r.get("floor_level"))
+        r_level = int(round(raw_lvl)) if raw_lvl is not None else 0
+        ext_wall_est = bool(rc.get("ext_wall_estimated", 1))
+        plinth_est = bool(rc.get("plinth_estimated", 1))
 
         parts = [("Burok", r_op), ("Ablakok", r_win), ("Szellőzés", r_vent)]
         parts.sort(key=lambda x: x[1], reverse=True)
@@ -1211,14 +1267,25 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
             "room_id": rid,
             "name": r.get("name") or f"Helyiség #{rid}",
             "area_m2": round(r_area, 1),
+            "floor_level": r_level,
+            "below_boundary": str(rc.get("below_boundary") or r.get("below_boundary") or "auto"),
+            "above_boundary": str(rc.get("above_boundary") or r.get("above_boundary") or "auto"),
+            "h_wall_wk": round(r_wall, 2),
+            "h_roof_wk": round(r_roof, 2),
+            "h_floor_wk": round(r_floor, 2),
+            "h_plinth_wk": round(r_plinth, 2),
             "h_total_wk": round(r_h, 2),
             "specific_wk_m2": r_spec,
             "share_pct": r_share,
             "design_loss_w": round(r_h * 36.0, 0),
             "dominant_loss": dom_reason,
+            "ext_wall_estimated": ext_wall_est,
+            "plinth_estimated": plinth_est,
+            "is_estimated": bool(ext_wall_est or plinth_est),
         })
 
     room_ranking.sort(key=lambda x: x["specific_wk_m2"], reverse=True)
+    estimated_rooms_count = sum(1 for rm in room_ranking if rm["is_estimated"])
 
     water_emitters_count = len(static.get("room_emitters") or [])
 
@@ -1265,6 +1332,10 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         "building_metrics": {
             "heated_area_m2": round(heated_area_m2, 1),
             "heated_volume_m3": round(heated_volume_m3, 1),
+            "heated_floors": heated_floors,
+            "geometry_mode": geometry_mode,
+            "estimated_rooms_count": estimated_rooms_count,
+            "heated_rooms_count": len(room_ranking),
             "h_model_wk": round(h_model_wk, 2),
             "h_effective_wk": h_effective_wk,
             "specific_wk_m2": specific_wk_m2,

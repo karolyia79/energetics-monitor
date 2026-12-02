@@ -19,6 +19,10 @@
           "def": "REAL DEFAULT 2.7"
         },
         {
+          "name": "heated_floors",
+          "def": "INTEGER DEFAULT 1"
+        },
+        {
           "name": "wall_material",
           "def": "TEXT DEFAULT 'brick_old'"
         },
@@ -349,6 +353,50 @@
         }
       ]
     },
+    "slab_layers": {
+      "columns": [
+        {
+          "name": "id",
+          "def": "INTEGER PRIMARY KEY AUTOINCREMENT"
+        },
+        {
+          "name": "name",
+          "def": "TEXT NOT NULL"
+        },
+        {
+          "name": "role",
+          "def": "TEXT DEFAULT 'intermediate'"
+        },
+        {
+          "name": "structure_material",
+          "def": "TEXT DEFAULT 'concrete'"
+        },
+        {
+          "name": "structure_cm",
+          "def": "REAL DEFAULT 20"
+        },
+        {
+          "name": "insulation_type",
+          "def": "TEXT DEFAULT 'none'"
+        },
+        {
+          "name": "insulation_cm",
+          "def": "REAL DEFAULT 0"
+        },
+        {
+          "name": "screed_cm",
+          "def": "REAL DEFAULT 6"
+        },
+        {
+          "name": "custom_u_value",
+          "def": "REAL DEFAULT NULL"
+        },
+        {
+          "name": "note",
+          "def": "TEXT DEFAULT ''"
+        }
+      ]
+    },
     "rooms": {
       "columns": [
         {
@@ -362,7 +410,47 @@
         {
           "name": "area_m2",
           "def": "REAL DEFAULT 0"
+        },
+        {
+          "name": "floor_level",
+          "def": "INTEGER DEFAULT 0"
+        },
+        {
+          "name": "is_heated",
+          "def": "INTEGER DEFAULT 1"
+        },
+        {
+          "name": "ceiling_height_m",
+          "def": "REAL DEFAULT NULL"
+        },
+        {
+          "name": "below_boundary",
+          "def": "TEXT DEFAULT 'auto'"
+        },
+        {
+          "name": "below_layer_id",
+          "def": "INTEGER DEFAULT NULL"
+        },
+        {
+          "name": "above_boundary",
+          "def": "TEXT DEFAULT 'auto'"
+        },
+        {
+          "name": "above_layer_id",
+          "def": "INTEGER DEFAULT NULL"
+        },
+        {
+          "name": "ext_wall_length_m",
+          "def": "REAL DEFAULT NULL"
+        },
+        {
+          "name": "plinth_length_m",
+          "def": "REAL DEFAULT NULL"
         }
+      ],
+      "constraints": [
+        "FOREIGN KEY (below_layer_id) REFERENCES slab_layers(id) ON DELETE SET NULL",
+        "FOREIGN KEY (above_layer_id) REFERENCES slab_layers(id) ON DELETE SET NULL"
       ]
     },
     "room_openings": {

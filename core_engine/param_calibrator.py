@@ -74,8 +74,72 @@ def ensure_opening_schema(conn: sqlite3.Connection) -> None:
         pass
 
 
+def ensure_building_structure_schema(conn: sqlite3.Connection) -> None:
+    """Biztonságosan létrehozza a slab_layers táblát és bővíti a building_settings / rooms táblákat."""
+    try:
+        bs_exists = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='building_settings'"
+        ).fetchone()
+        if bs_exists:
+            bs_cols = {r[1] for r in conn.execute("PRAGMA table_info(building_settings)").fetchall()}
+            if "heated_floors" not in bs_cols:
+                conn.execute("ALTER TABLE building_settings ADD COLUMN heated_floors INTEGER DEFAULT 1")
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS slab_layers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                role TEXT DEFAULT 'intermediate',
+                structure_material TEXT DEFAULT 'concrete',
+                structure_cm REAL DEFAULT 20,
+                insulation_type TEXT DEFAULT 'none',
+                insulation_cm REAL DEFAULT 0,
+                screed_cm REAL DEFAULT 6,
+                custom_u_value REAL DEFAULT NULL,
+                note TEXT DEFAULT ''
+            )
+        """)
+
+        sl_cols = {r[1] for r in conn.execute("PRAGMA table_info(slab_layers)").fetchall()}
+        for cname, cdef in [
+            ("role", "TEXT DEFAULT 'intermediate'"),
+            ("structure_material", "TEXT DEFAULT 'concrete'"),
+            ("structure_cm", "REAL DEFAULT 20"),
+            ("insulation_type", "TEXT DEFAULT 'none'"),
+            ("insulation_cm", "REAL DEFAULT 0"),
+            ("screed_cm", "REAL DEFAULT 6"),
+            ("custom_u_value", "REAL DEFAULT NULL"),
+            ("note", "TEXT DEFAULT ''"),
+        ]:
+            if cname not in sl_cols:
+                conn.execute(f"ALTER TABLE slab_layers ADD COLUMN {cname} {cdef}")
+
+        rm_exists = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='rooms'"
+        ).fetchone()
+        if rm_exists:
+            rm_cols = {r[1] for r in conn.execute("PRAGMA table_info(rooms)").fetchall()}
+            for cname, cdef in [
+                ("floor_level", "INTEGER DEFAULT 0"),
+                ("is_heated", "INTEGER DEFAULT 1"),
+                ("ceiling_height_m", "REAL DEFAULT NULL"),
+                ("below_boundary", "TEXT DEFAULT 'auto'"),
+                ("below_layer_id", "INTEGER DEFAULT NULL"),
+                ("above_boundary", "TEXT DEFAULT 'auto'"),
+                ("above_layer_id", "INTEGER DEFAULT NULL"),
+                ("ext_wall_length_m", "REAL DEFAULT NULL"),
+                ("plinth_length_m", "REAL DEFAULT NULL"),
+            ]:
+                if cname not in rm_cols:
+                    conn.execute(f"ALTER TABLE rooms ADD COLUMN {cname} {cdef}")
+        conn.commit()
+    except sqlite3.Error:
+        pass
+
+
 def ensure_calibration_tables(conn: sqlite3.Connection) -> None:
     ensure_opening_schema(conn)
+    ensure_building_structure_schema(conn)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS hvac_math_params (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -142,10 +206,28 @@ def ensure_calibration_tables(conn: sqlite3.Connection) -> None:
             h_total_wk REAL DEFAULT 0.0,
             thermal_mass_kwh_k REAL DEFAULT 0.0,
             building_time_constant_h REAL DEFAULT 0.0,
-            total_solar_aperture_m2 REAL DEFAULT 0.0
+            total_solar_aperture_m2 REAL DEFAULT 0.0,
+            h_wall_wk REAL DEFAULT 0.0,
+            h_roof_wk REAL DEFAULT 0.0,
+            h_floor_wk REAL DEFAULT 0.0,
+            effective_heated_floors INTEGER DEFAULT 1,
+            estimated_rooms_count INTEGER DEFAULT 0,
+            geometry_mode TEXT DEFAULT 'building_auto'
         )
     """)
     conn.execute("INSERT OR IGNORE INTO calibrated_system_params (id) VALUES (1)")
+
+    sys_cols = {r[1] for r in conn.execute("PRAGMA table_info(calibrated_system_params)").fetchall()}
+    for cname, cdef in [
+        ("h_wall_wk", "REAL DEFAULT 0.0"),
+        ("h_roof_wk", "REAL DEFAULT 0.0"),
+        ("h_floor_wk", "REAL DEFAULT 0.0"),
+        ("effective_heated_floors", "INTEGER DEFAULT 1"),
+        ("estimated_rooms_count", "INTEGER DEFAULT 0"),
+        ("geometry_mode", "TEXT DEFAULT 'building_auto'"),
+    ]:
+        if cname not in sys_cols:
+            conn.execute(f"ALTER TABLE calibrated_system_params ADD COLUMN {cname} {cdef}")
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS calibrated_emitter_params (
@@ -168,15 +250,40 @@ def ensure_calibration_tables(conn: sqlite3.Connection) -> None:
             area_m2 REAL DEFAULT 0.0,
             volume_m3 REAL DEFAULT 0.0,
             is_heated INTEGER DEFAULT 1,
+            floor_level INTEGER DEFAULT 0,
+            below_boundary TEXT DEFAULT 'auto',
+            above_boundary TEXT DEFAULT 'auto',
+            h_wall_wk REAL DEFAULT 0.0,
+            h_roof_wk REAL DEFAULT 0.0,
+            h_floor_wk REAL DEFAULT 0.0,
+            h_plinth_wk REAL DEFAULT 0.0,
             h_opaque_wk REAL DEFAULT 0.0,
             h_windows_wk REAL DEFAULT 0.0,
             h_vent_wk REAL DEFAULT 0.0,
             h_total_wk REAL DEFAULT 0.0,
             solar_aperture_m2 REAL DEFAULT 0.0,
             installed_active_kw REAL DEFAULT 0.0,
-            installed_passive_kw REAL DEFAULT 0.0
+            installed_passive_kw REAL DEFAULT 0.0,
+            ext_wall_estimated INTEGER DEFAULT 1,
+            plinth_estimated INTEGER DEFAULT 1
         )
     """)
+
+    rm_cal_cols = {r[1] for r in conn.execute("PRAGMA table_info(calibrated_room_params)").fetchall()}
+    for cname, cdef in [
+        ("floor_level", "INTEGER DEFAULT 0"),
+        ("below_boundary", "TEXT DEFAULT 'auto'"),
+        ("above_boundary", "TEXT DEFAULT 'auto'"),
+        ("h_wall_wk", "REAL DEFAULT 0.0"),
+        ("h_roof_wk", "REAL DEFAULT 0.0"),
+        ("h_floor_wk", "REAL DEFAULT 0.0"),
+        ("h_plinth_wk", "REAL DEFAULT 0.0"),
+        ("ext_wall_estimated", "INTEGER DEFAULT 1"),
+        ("plinth_estimated", "INTEGER DEFAULT 1"),
+    ]:
+        if cname not in rm_cal_cols:
+            conn.execute(f"ALTER TABLE calibrated_room_params ADD COLUMN {cname} {cdef}")
+
     conn.commit()
 
 
@@ -466,6 +573,97 @@ def compute_effective_opening_specs(
         "primary_u_w": p["u_w"],
         "secondary_u_w": s["u_w"],
         "air_gap_mode": mode,
+    }
+
+
+def compute_slab_layer_thermal_specs(layer: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Szint-rétegzés (talajpadló, pincefödém, közbenső födém, zárófödém)
+    épületfizikai U-érték [W/m²K] és aktív hőtároló tömeg [kJ/m²K] számítása.
+    """
+    role = str(layer.get("role") or "intermediate").strip().lower()
+    if role not in ("ground_floor", "basement_ceiling", "intermediate", "roof_slab"):
+        role = "intermediate"
+
+    struct_mat = str(layer.get("structure_material") or "concrete").strip().lower()
+    struct_cm = max(0.0, _to_float(layer.get("structure_cm")) if _to_float(layer.get("structure_cm")) is not None else 20.0)
+    ins_type = str(layer.get("insulation_type") or "none").strip().lower()
+    ins_cm = max(0.0, _to_float(layer.get("insulation_cm")) or 0.0)
+    screed_cm = max(0.0, _to_float(layer.get("screed_cm")) if _to_float(layer.get("screed_cm")) is not None else 6.0)
+    custom_u = _to_float(layer.get("custom_u_value"))
+
+    if ins_type in ("none", "nincs", ""):
+        ins_cm = 0.0
+
+    # Tartószerkezet egyenértékű hővezetési tényezője és térfogati hőkapacitása
+    if any(k in struct_mat for k in ("beam", "gerenda", "ceramic", "béléstest", "tégla", "brick")):
+        lam_struct = 0.75
+        rho_c_struct = 1350.0
+    elif any(k in struct_mat for k in ("wood", "fa", "timber")):
+        lam_struct = 0.35
+        rho_c_struct = 700.0
+    elif any(k in struct_mat for k in ("lightweight", "könnyű", "gipsz", "drywall")):
+        lam_struct = 0.30
+        rho_c_struct = 350.0
+    elif any(k in struct_mat for k in ("lean", "szerelő", "kavics", "gravel")):
+        lam_struct = 1.25
+        rho_c_struct = 1800.0
+    else:
+        lam_struct = 1.60
+        rho_c_struct = 2100.0
+
+    # Hőszigetelés λ-értéke (összhangban az épületburok modelljével)
+    if any(k in ins_type for k in ("pur", "pir", "grafit", "graphite")):
+        lam_ins = 0.032
+    elif "xps" in ins_type:
+        lam_ins = 0.034
+    elif any(k in ins_type for k in ("kőzet", "rock", "mineral")):
+        lam_ins = 0.037
+    elif "eps" in ins_type or "cellul" in ins_type:
+        lam_ins = 0.038
+    else:
+        lam_ins = 0.039
+
+    r_struct = (struct_cm / 100.0) / lam_struct if struct_cm > 0 else 0.0
+    r_ins = (ins_cm / 100.0) / lam_ins if ins_cm > 0 else 0.0
+    r_screed = (screed_cm / 100.0) / 1.40 if screed_cm > 0 else 0.0
+
+    if role == "ground_floor":
+        # R_si (0.17) + talaj/kavicságy egyenértékű ellenállás (0.45)
+        r_surface = 0.17 + 0.45
+    elif role == "roof_slab":
+        # Felfelé irányuló hőáram (R_si = 0.10) + padlástér (R_se = 0.10)
+        r_surface = 0.20
+    else:
+        # Lefelé / vízszintes elválasztás fűtetlen vagy fűtött terek felé (R_si = 0.17, R_se = 0.17)
+        r_surface = 0.34
+
+    r_total = max(0.15, r_surface + r_struct + r_ins + r_screed)
+    if custom_u is not None and custom_u > 0.01:
+        u_val = round(custom_u, 3)
+        u_source = "custom"
+    else:
+        u_val = round(1.0 / r_total, 3)
+        u_source = "calculated"
+
+    # Aktív hőtároló kapacitás [kJ/(m²·K)] (EN ISO 13786 effektív mélység közelítéssel)
+    screed_eff_m = min(0.08, screed_cm / 100.0)
+    struct_eff_m = min(0.10, struct_cm / 100.0)
+    cap_screed = screed_eff_m * 2000.0
+    cap_struct = struct_eff_m * rho_c_struct
+    if role == "ground_floor" and ins_cm >= 3.0:
+        # Szigetelés feletti aljzatbeton vesz részt főként a napi hőtárolásban
+        cap_kj_m2k = cap_screed + 45.0
+    else:
+        cap_kj_m2k = cap_screed + cap_struct * 0.75 + 25.0
+    cap_kj_m2k = round(min(320.0, max(40.0, cap_kj_m2k)), 1)
+
+    return {
+        "role": role,
+        "r_total": round(r_total, 3),
+        "u_value": u_val,
+        "u_source": u_source,
+        "thermal_cap_kj_m2k": cap_kj_m2k,
     }
 
 
@@ -1057,16 +1255,38 @@ def _calibrate_windows(conn: sqlite3.Connection) -> Dict[str, Any]:
             total_sol_ap += sol_item
             total_win_area += area
 
+        # Nyílászáró szélességének meghatározása a külső fal hosszából való automatikus levonáshoz
+        w_cm_p = _to_float(primary_eff.get("width_cm")) or 0.0
+        w_m_p = (w_cm_p / 100.0) if w_cm_p > 0 else (_to_float(primary_eff.get("width_m")) or 0.0)
+        if w_m_p <= 0.0 and sec_wt:
+            w_cm_s = _to_float(sec_wt.get("width_cm")) or 0.0
+            w_m_p = (w_cm_s / 100.0) if w_cm_s > 0 else (_to_float(sec_wt.get("width_m")) or 0.0)
+        if w_m_p <= 0.0 and single_area > 0.0:
+            op_t = str(specs.get("opening_type") or "window").lower()
+            h_cm_p = _to_float(primary_eff.get("height_cm")) or 0.0
+            h_m_p = (h_cm_p / 100.0) if h_cm_p > 0 else (_to_float(primary_eff.get("height_m")) or 0.0)
+            if op_t == "door":
+                w_m_p = min(1.1, max(0.75, math.sqrt(single_area * 0.48)))
+            elif op_t == "garage_door":
+                h_ref = h_m_p if h_m_p > 0.3 else 2.1
+                w_m_p = max(1.0, single_area / h_ref)
+            elif h_m_p > 0.3:
+                w_m_p = single_area / h_m_p
+            else:
+                w_m_p = math.sqrt(single_area)
+        op_width_total = max(0.0, w_m_p * qty)
+
         if rid is not None:
             rid_int = int(rid)
             entry = by_room.setdefault(
                 rid_int,
-                {"h_windows_wk": 0.0, "solar_aperture_m2": 0.0, "area_m2": 0.0},
+                {"h_windows_wk": 0.0, "solar_aperture_m2": 0.0, "area_m2": 0.0, "openings_width_m": 0.0},
             )
             if is_room_heated:
                 entry["h_windows_wk"] += h_item
                 entry["solar_aperture_m2"] += sol_item
                 entry["area_m2"] += area
+                entry["openings_width_m"] += op_width_total
 
         display_name = str(wt.get("name") or "Nyílászáró")
         if sec_wt:
@@ -1205,19 +1425,95 @@ def _calibrate_envelope_and_rooms(
     else:
         psi_plinth = round(max(0.10, 0.75 / (1.0 + 0.35 * plinth_ins_cm)), 3)
 
+    slab_layers_raw = _read_rows(conn, "slab_layers")
+    slab_layer_map: Dict[int, Dict[str, Any]] = {}
+    for sl in slab_layers_raw:
+        if sl.get("id") is not None:
+            sl_id = int(sl["id"])
+            sl_specs = compute_slab_layer_thermal_specs(sl)
+            slab_layer_map[sl_id] = {**sl, **sl_specs}
+
+    def _parse_level(raw_lvl: Any) -> int:
+        val = _to_float(raw_lvl)
+        return int(round(val)) if val is not None else 0
+
+    def _norm_boundary(raw_b: Any, allowed: tuple) -> str:
+        s = str(raw_b or "auto").strip().lower()
+        return s if s in allowed else "auto"
+
     heated_rooms = [r for r in rooms if r.get("is_heated", 1) not in (0, False, "0")]
     total_area = sum(_to_float(r.get("area_m2") or r.get("area")) or 0.0 for r in heated_rooms)
     if total_area <= 0:
         total_area = _to_float(b.get("heated_area_m2") or b.get("area_m2")) or 120.0
 
-    perimeter_m = 4.0 * math.sqrt(total_area)
+    raw_floors = _to_float(b.get("heated_floors"))
+    heated_floors = max(1, int(round(raw_floors))) if (raw_floors is not None and raw_floors >= 1) else 1
+
+    # Szintenkénti alapterület-térkép a helyiségek alapján
+    level_heated_area: Dict[int, float] = {}
+    level_unheated_area: Dict[int, float] = {}
+    for r in rooms:
+        lvl = _parse_level(r.get("floor_level"))
+        r_area = _to_float(r.get("area_m2") or r.get("area")) or 0.0
+        r_heated = r.get("is_heated", 1) not in (0, False, "0")
+        if r_heated:
+            level_heated_area[lvl] = level_heated_area.get(lvl, 0.0) + r_area
+        else:
+            level_unheated_area[lvl] = level_unheated_area.get(lvl, 0.0) + r_area
+
+    distinct_heated_levels = sorted(level_heated_area.keys())
+    has_explicit_room_levels = (
+        len(distinct_heated_levels) > 1
+        or any(lvl != 0 for lvl in level_heated_area)
+        or any(lvl != 0 for lvl in level_unheated_area)
+    )
+    has_explicit_room_details = any(
+        _norm_boundary(r.get("below_boundary"), ("auto", "ground", "unheated", "heated", "exterior")) != "auto"
+        or _norm_boundary(r.get("above_boundary"), ("auto", "unheated", "heated", "exterior")) != "auto"
+        or (r.get("below_layer_id") is not None and str(r.get("below_layer_id")).strip() != "")
+        or (r.get("above_layer_id") is not None and str(r.get("above_layer_id")).strip() != "")
+        or (_to_float(r.get("ext_wall_length_m")) is not None)
+        or (_to_float(r.get("plinth_length_m")) is not None)
+        for r in heated_rooms
+    )
+
+    # Ha nincs helyiségszintű szint- vagy határolás-konfiguráció, az 1. lépéses (building_auto)
+    # modell fut változatlanul (N = 1 és N > 1 esetén is 100% visszafelé kompatibilis).
+    use_step1_fractional = (not has_explicit_room_levels) and (not has_explicit_room_details)
+    effective_heated_floors = (
+        len(distinct_heated_levels)
+        if (has_explicit_room_levels and len(distinct_heated_levels) >= 1)
+        else heated_floors
+    )
+
+    footprint_area = total_area / heated_floors
+    perimeter_m = 4.0 * math.sqrt(footprint_area)
     h_plinth_total = perimeter_m * psi_plinth
     ach = _to_float(b.get("air_change_rate")) or 0.35
 
     room_results: List[Dict[str, Any]] = []
+    sum_h_wall = 0.0
+    sum_h_roof = 0.0
+    sum_h_floor = 0.0
+    sum_h_plinth = 0.0
     sum_h_env = 0.0
     sum_h_vent = 0.0
     sum_vol = 0.0
+    sum_ext_wall_area = 0.0
+    sum_slab_cap_kj_k = 0.0
+    any_custom_slab_cap = False
+
+    # Területsúlyozott effektív födém- és padló U-értékek az audit/javaslatokhoz
+    exposed_roof_area_sum = 0.0
+    exposed_roof_u_area_sum = 0.0
+    exposed_roof_b_area_sum = 0.0
+    exposed_floor_area_sum = 0.0
+    exposed_floor_u_area_sum = 0.0
+    exposed_floor_b_area_sum = 0.0
+    any_custom_roof_layer = False
+    any_custom_floor_layer = False
+
+    estimated_rooms_count = 0
 
     for r in rooms:
         rid = int(r["id"])
@@ -1226,29 +1522,211 @@ def _calibrate_envelope_and_rooms(
         height = _to_float(r.get("ceiling_height_m") or r.get("ceiling_height")) or _to_float(b.get("ceiling_height_m")) or 2.8
         vol = area * height
         is_heated = 1 if r.get("is_heated", 1) not in (0, False, "0") else 0
+        floor_level = _parse_level(r.get("floor_level"))
+
+        below_raw = _norm_boundary(r.get("below_boundary"), ("auto", "ground", "unheated", "heated", "exterior"))
+        above_raw = _norm_boundary(r.get("above_boundary"), ("auto", "unheated", "heated", "exterior"))
+
+        below_layer_id_raw = r.get("below_layer_id")
+        above_layer_id_raw = r.get("above_layer_id")
+        below_layer = (
+            slab_layer_map.get(int(below_layer_id_raw))
+            if (below_layer_id_raw is not None and str(below_layer_id_raw).strip() != "")
+            else None
+        )
+        above_layer = (
+            slab_layer_map.get(int(above_layer_id_raw))
+            if (above_layer_id_raw is not None and str(above_layer_id_raw).strip() != "")
+            else None
+        )
+
+        explicit_wall_len = _to_float(r.get("ext_wall_length_m"))
+        explicit_plinth_len = _to_float(r.get("plinth_length_m"))
 
         share = (area / total_area) if (is_heated and total_area > 0) else 0.0
         r_win = win_data["by_room"].get(
             rid,
-            {"h_windows_wk": 0.0, "solar_aperture_m2": 0.0, "area_m2": 0.0},
+            {"h_windows_wk": 0.0, "solar_aperture_m2": 0.0, "area_m2": 0.0, "openings_width_m": 0.0},
         )
-        ext_wall_area = max(0.0, (perimeter_m * share) * height - r_win["area_m2"])
-
-        if is_heated:
-            h_opaque = (
-                (ext_wall_area * u_wall)
-                + (area * u_roof * b_roof)
-                + (area * u_floor * b_floor)
-                + (h_plinth_total * share)
-            )
-            h_win_room = r_win["h_windows_wk"]
-            h_vent = 0.34 * ach * vol
+        raw_win_width_m = _to_float(r_win.get("openings_width_m"))
+        if raw_win_width_m is not None:
+            room_openings_width_m = max(0.0, raw_win_width_m)
+        elif (r_win.get("area_m2") or 0.0) > 0.0:
+            room_openings_width_m = float(r_win["area_m2"]) / max(0.5, height)
         else:
+            room_openings_width_m = 0.0
+
+        # Határolás feloldása (auto -> tényleges épületfizikai határolás)
+        if not is_heated:
+            below_eff = below_raw
+            above_eff = above_raw
+            ext_wall_estimated = 0
+            plinth_estimated = 0
+            h_wall_room = 0.0
+            h_roof_room = 0.0
+            h_floor_room = 0.0
+            h_plinth_room = 0.0
             h_opaque = 0.0
             h_win_room = 0.0
             h_vent = 0.0
+        elif use_step1_fractional:
+            below_eff = "ground"
+            above_eff = "unheated"
+            ext_wall_estimated = 1
+            plinth_estimated = 1
+
+            net_wall_len_s1 = max(0.0, (perimeter_m * heated_floors * share) - room_openings_width_m)
+            ext_wall_area = max(0.0, net_wall_len_s1 * height)
+            roof_area_room = area / heated_floors
+            floor_area_room = area / heated_floors
+
+            h_wall_room = ext_wall_area * u_wall
+            h_roof_room = roof_area_room * u_roof * b_roof
+            h_floor_room = floor_area_room * u_floor * b_floor
+            h_plinth_room = h_plinth_total * share
+
+            h_opaque = h_wall_room + h_roof_room + h_floor_room + h_plinth_room
+            h_win_room = r_win["h_windows_wk"]
+            h_vent = 0.34 * ach * vol
+
+            sum_ext_wall_area += ext_wall_area
+            sum_slab_cap_kj_k += area * 180.0
+            exposed_roof_area_sum += roof_area_room
+            exposed_roof_u_area_sum += roof_area_room * u_roof
+            exposed_roof_b_area_sum += roof_area_room * b_roof
+            exposed_floor_area_sum += floor_area_room
+            exposed_floor_u_area_sum += floor_area_room * u_floor
+            exposed_floor_b_area_sum += floor_area_room * b_floor
+            estimated_rooms_count += 1
+        else:
+            # 1. Alsó határolás feloldása
+            if below_raw != "auto":
+                below_eff = below_raw
+                floor_frac = 1.0
+            elif has_explicit_room_levels:
+                if (floor_level - 1) in level_heated_area or (
+                    distinct_heated_levels and floor_level > distinct_heated_levels[0]
+                ):
+                    below_eff = "heated"
+                elif (floor_level - 1) in level_unheated_area:
+                    below_eff = "unheated"
+                else:
+                    below_eff = "ground"
+                floor_frac = 1.0
+            else:
+                below_eff = "ground"
+                floor_frac = (1.0 / heated_floors) if (below_layer is None and heated_floors > 1) else 1.0
+
+            # 2. Felső határolás feloldása
+            if above_raw != "auto":
+                above_eff = above_raw
+                roof_frac = 1.0
+            elif has_explicit_room_levels:
+                if (floor_level + 1) in level_heated_area or (
+                    distinct_heated_levels and floor_level < distinct_heated_levels[-1]
+                ):
+                    above_eff = "heated"
+                else:
+                    above_eff = "unheated"
+                roof_frac = 1.0
+            else:
+                above_eff = "unheated"
+                roof_frac = (1.0 / heated_floors) if (above_layer is None and heated_floors > 1) else 1.0
+
+            # 3. Külső fal hossza és felülete
+            lvl_area = level_heated_area.get(floor_level, 0.0)
+            if explicit_wall_len is not None:
+                ext_wall_len = max(0.0, explicit_wall_len)
+                ext_wall_estimated = 0
+            else:
+                ext_wall_estimated = 1
+                if has_explicit_room_levels and lvl_area > 0.0:
+                    lvl_perim = 4.0 * math.sqrt(lvl_area)
+                    ext_wall_len = lvl_perim * (area / lvl_area)
+                else:
+                    ext_wall_len = perimeter_m * heated_floors * share
+
+            net_wall_len = max(0.0, ext_wall_len - room_openings_width_m)
+            ext_wall_area = max(0.0, net_wall_len * height)
+            h_wall_room = ext_wall_area * u_wall
+
+            # 4. Lábazat hossza és vesztesége
+            if explicit_plinth_len is not None:
+                plinth_len = max(0.0, explicit_plinth_len)
+                plinth_estimated = 0
+            elif below_eff in ("heated", "exterior"):
+                plinth_len = 0.0
+                plinth_estimated = 0
+            else:
+                plinth_estimated = 1
+                if explicit_wall_len is not None:
+                    plinth_len = max(0.0, explicit_wall_len)
+                elif has_explicit_room_levels and lvl_area > 0.0:
+                    lvl_perim = 4.0 * math.sqrt(lvl_area)
+                    plinth_len = lvl_perim * (area / lvl_area)
+                else:
+                    plinth_len = perimeter_m * share
+
+            h_plinth_room = plinth_len * psi_plinth
+
+            # 5. Felső szerkezet (födém / tető) hővesztesége
+            if above_eff == "heated":
+                h_roof_room = 0.0
+            else:
+                roof_area_room = area * roof_frac
+                if above_layer is not None:
+                    u_roof_room = float(above_layer["u_value"])
+                    any_custom_roof_layer = True
+                else:
+                    u_roof_room = u_roof
+                b_roof_room = 1.00 if above_eff == "exterior" else b_roof
+                h_roof_room = roof_area_room * u_roof_room * b_roof_room
+                exposed_roof_area_sum += roof_area_room
+                exposed_roof_u_area_sum += roof_area_room * u_roof_room
+                exposed_roof_b_area_sum += roof_area_room * b_roof_room
+
+            # 6. Alsó szerkezet (padló / pincefödém) hővesztesége
+            if below_eff == "heated":
+                h_floor_room = 0.0
+            else:
+                floor_area_room = area * floor_frac
+                if below_layer is not None:
+                    u_floor_room = float(below_layer["u_value"])
+                    any_custom_floor_layer = True
+                else:
+                    u_floor_room = u_floor
+                if below_eff == "exterior":
+                    b_floor_room = 1.00
+                elif below_eff == "unheated":
+                    b_floor_room = 0.60
+                else:
+                    b_floor_room = b_floor
+                h_floor_room = floor_area_room * u_floor_room * b_floor_room
+                exposed_floor_area_sum += floor_area_room
+                exposed_floor_u_area_sum += floor_area_room * u_floor_room
+                exposed_floor_b_area_sum += floor_area_room * b_floor_room
+
+            h_opaque = h_wall_room + h_roof_room + h_floor_room + h_plinth_room
+            h_win_room = r_win["h_windows_wk"]
+            h_vent = 0.34 * ach * vol
+
+            sum_ext_wall_area += ext_wall_area
+            if below_layer is not None or above_layer is not None:
+                any_custom_slab_cap = True
+                c_below = float(below_layer["thermal_cap_kj_m2k"]) * 0.65 if below_layer is not None else 100.0
+                c_above = float(above_layer["thermal_cap_kj_m2k"]) * 0.45 if above_layer is not None else 80.0
+                sum_slab_cap_kj_k += area * (c_below + c_above)
+            else:
+                sum_slab_cap_kj_k += area * 180.0
+
+            if ext_wall_estimated or plinth_estimated:
+                estimated_rooms_count += 1
 
         h_room_tot = h_opaque + h_win_room + h_vent
+        sum_h_wall += h_wall_room
+        sum_h_roof += h_roof_room
+        sum_h_floor += h_floor_room
+        sum_h_plinth += h_plinth_room
         sum_h_env += h_opaque
         sum_h_vent += h_vent
         if is_heated:
@@ -1271,6 +1749,13 @@ def _calibrate_envelope_and_rooms(
             "area_m2": round(area, 2),
             "volume_m3": round(vol, 2),
             "is_heated": is_heated,
+            "floor_level": floor_level,
+            "below_boundary": below_eff,
+            "above_boundary": above_eff,
+            "h_wall_wk": round(h_wall_room, 2),
+            "h_roof_wk": round(h_roof_room, 2),
+            "h_floor_wk": round(h_floor_room, 2),
+            "h_plinth_wk": round(h_plinth_room, 2),
             "h_opaque_wk": round(h_opaque, 2),
             "h_windows_wk": round(h_win_room, 2),
             "h_vent_wk": round(h_vent, 2),
@@ -1278,26 +1763,68 @@ def _calibrate_envelope_and_rooms(
             "solar_aperture_m2": round(r_win["solar_aperture_m2"] if is_heated else 0.0, 2),
             "installed_active_kw": round(inst_act_kw, 3),
             "installed_passive_kw": round(inst_pas_kw, 3),
+            "ext_wall_estimated": ext_wall_estimated,
+            "plinth_estimated": plinth_estimated,
         })
+
+    if not heated_rooms:
+        sum_h_plinth = h_plinth_total
 
     h_total_wk = sum_h_env + win_data["total_h_windows_wk"] + sum_h_vent
 
-    ext_wall_total = max(
-        0.0,
-        perimeter_m * (sum_vol / total_area if total_area > 0 else 2.8) - win_data.get("total_window_area_m2", 0.0),
-    )
-    total_cap_kj_k = (ext_wall_total * cap_wall_kj_m2k) + (total_area * 180.0) + (sum_vol * 1.2)
+    if use_step1_fractional:
+        ext_wall_total = max(
+            0.0,
+            (perimeter_m * heated_floors) * (sum_vol / total_area if total_area > 0 else 2.8) - win_data.get("total_window_area_m2", 0.0),
+        )
+        slab_cap_total = total_area * 180.0
+    else:
+        ext_wall_total = sum_ext_wall_area
+        slab_cap_total = sum_slab_cap_kj_k if (heated_rooms and any_custom_slab_cap) else (total_area * 180.0)
+
+    total_cap_kj_k = (ext_wall_total * cap_wall_kj_m2k) + slab_cap_total + (sum_vol * 1.2)
     thermal_mass_kwh_k = total_cap_kj_k / 3600.0
     tau_hours = (thermal_mass_kwh_k * 1000.0 / h_total_wk) if h_total_wk > 1.0 else 0.0
 
+    u_roof_out = (
+        round(exposed_roof_u_area_sum / exposed_roof_area_sum, 3)
+        if (any_custom_roof_layer and exposed_roof_area_sum > 0.1)
+        else u_roof
+    )
+    b_roof_out = (
+        round(exposed_roof_b_area_sum / exposed_roof_area_sum, 3)
+        if (not use_step1_fractional and exposed_roof_area_sum > 0.1)
+        else b_roof
+    )
+    u_floor_out = (
+        round(exposed_floor_u_area_sum / exposed_floor_area_sum, 3)
+        if (any_custom_floor_layer and exposed_floor_area_sum > 0.1)
+        else u_floor
+    )
+    b_floor_out = (
+        round(exposed_floor_b_area_sum / exposed_floor_area_sum, 3)
+        if (not use_step1_fractional and exposed_floor_area_sum > 0.1)
+        else b_floor
+    )
+
+    if use_step1_fractional:
+        geometry_mode = "building_auto"
+    elif estimated_rooms_count == 0 and heated_rooms:
+        geometry_mode = "room_detailed"
+    else:
+        geometry_mode = "room_partial"
+
     return {
         "u_wall_wm2k": u_wall,
-        "u_roof_wm2k": u_roof,
-        "b_roof_factor": b_roof,
-        "u_floor_wm2k": u_floor,
-        "b_floor_factor": b_floor,
+        "u_roof_wm2k": u_roof_out,
+        "b_roof_factor": b_roof_out,
+        "u_floor_wm2k": u_floor_out,
+        "b_floor_factor": b_floor_out,
         "psi_plinth_wmk": psi_plinth,
-        "h_plinth_wk": round(h_plinth_total, 2),
+        "h_wall_wk": round(sum_h_wall, 2),
+        "h_roof_wk": round(sum_h_roof, 2),
+        "h_floor_wk": round(sum_h_floor, 2),
+        "h_plinth_wk": round(sum_h_plinth, 2),
         "h_envelope_wk": round(sum_h_env, 2),
         "h_windows_wk": win_data["total_h_windows_wk"],
         "h_ventilation_wk": round(sum_h_vent, 2),
@@ -1305,6 +1832,9 @@ def _calibrate_envelope_and_rooms(
         "thermal_mass_kwh_k": round(thermal_mass_kwh_k, 2),
         "building_time_constant_h": round(tau_hours, 1),
         "total_solar_aperture_m2": win_data["total_solar_aperture_m2"],
+        "effective_heated_floors": effective_heated_floors,
+        "estimated_rooms_count": estimated_rooms_count,
+        "geometry_mode": geometry_mode,
         "rooms": room_results,
     }
 
@@ -1348,7 +1878,13 @@ def run_full_calibration(db_path: str = DB_PATH, include_ha_history: bool = Fals
                 h_total_wk = ?,
                 thermal_mass_kwh_k = ?,
                 building_time_constant_h = ?,
-                total_solar_aperture_m2 = ?
+                total_solar_aperture_m2 = ?,
+                h_wall_wk = ?,
+                h_roof_wk = ?,
+                h_floor_wk = ?,
+                effective_heated_floors = ?,
+                estimated_rooms_count = ?,
+                geometry_mode = ?
             WHERE id = 1
             """,
             (
@@ -1376,6 +1912,12 @@ def run_full_calibration(db_path: str = DB_PATH, include_ha_history: bool = Fals
                 env_data["thermal_mass_kwh_k"],
                 env_data["building_time_constant_h"],
                 env_data["total_solar_aperture_m2"],
+                env_data["h_wall_wk"],
+                env_data["h_roof_wk"],
+                env_data["h_floor_wk"],
+                env_data["effective_heated_floors"],
+                env_data["estimated_rooms_count"],
+                env_data["geometry_mode"],
             ),
         )
 
@@ -1443,9 +1985,12 @@ def run_full_calibration(db_path: str = DB_PATH, include_ha_history: bool = Fals
                 """
                 INSERT INTO calibrated_room_params (
                     room_id, room_name, area_m2, volume_m3, is_heated,
+                    floor_level, below_boundary, above_boundary,
+                    h_wall_wk, h_roof_wk, h_floor_wk, h_plinth_wk,
                     h_opaque_wk, h_windows_wk, h_vent_wk, h_total_wk,
-                    solar_aperture_m2, installed_active_kw, installed_passive_kw
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    solar_aperture_m2, installed_active_kw, installed_passive_kw,
+                    ext_wall_estimated, plinth_estimated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rm["room_id"],
@@ -1453,6 +1998,13 @@ def run_full_calibration(db_path: str = DB_PATH, include_ha_history: bool = Fals
                     rm["area_m2"],
                     rm["volume_m3"],
                     rm["is_heated"],
+                    rm["floor_level"],
+                    rm["below_boundary"],
+                    rm["above_boundary"],
+                    rm["h_wall_wk"],
+                    rm["h_roof_wk"],
+                    rm["h_floor_wk"],
+                    rm["h_plinth_wk"],
                     rm["h_opaque_wk"],
                     rm["h_windows_wk"],
                     rm["h_vent_wk"],
@@ -1460,6 +2012,8 @@ def run_full_calibration(db_path: str = DB_PATH, include_ha_history: bool = Fals
                     rm["solar_aperture_m2"],
                     rm["installed_active_kw"],
                     rm["installed_passive_kw"],
+                    rm["ext_wall_estimated"],
+                    rm["plinth_estimated"],
                 ),
             )
 

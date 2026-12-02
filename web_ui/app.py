@@ -16,6 +16,8 @@ from web_ui.security import SecurityMiddleware, allowed_hosts, terminal_enabled
 from core_engine.param_calibrator import (
     compute_effective_opening_specs,
     compute_opening_thermal_specs,
+    compute_slab_layer_thermal_specs,
+    ensure_building_structure_schema,
     ensure_opening_schema,
 )
 
@@ -101,6 +103,7 @@ class BuildingSettingsModel(BaseModel):
     address: str
     total_area_m2: float
     ceiling_height_m: Optional[float] = 2.7
+    heated_floors: Optional[int] = 1
 
 class BuildingEnvelopeModel(BaseModel):
     wall_material: str
@@ -169,9 +172,42 @@ class SolarSettingsModel(BaseModel):
     battery_soc_min: float
     battery_soh: float
 
+class SlabLayerCreateModel(BaseModel):
+    name: str
+    role: Optional[str] = "intermediate"
+    structure_material: Optional[str] = "concrete"
+    structure_cm: Optional[float] = 20.0
+    insulation_type: Optional[str] = "none"
+    insulation_cm: Optional[float] = 0.0
+    screed_cm: Optional[float] = 6.0
+    custom_u_value: Optional[float] = None
+    note: Optional[str] = ""
+
 class RoomCreateModel(BaseModel):
     name: str
     area_m2: float = 0
+    floor_level: Optional[int] = 0
+    is_heated: Optional[int] = 1
+    ceiling_height_m: Optional[float] = None
+    below_boundary: Optional[str] = "auto"
+    below_layer_id: Optional[int] = None
+    above_boundary: Optional[str] = "auto"
+    above_layer_id: Optional[int] = None
+    ext_wall_length_m: Optional[float] = None
+    plinth_length_m: Optional[float] = None
+
+class RoomUpdateModel(BaseModel):
+    name: Optional[str] = None
+    area_m2: Optional[float] = None
+    floor_level: Optional[int] = 0
+    is_heated: Optional[int] = 1
+    ceiling_height_m: Optional[float] = None
+    below_boundary: Optional[str] = "auto"
+    below_layer_id: Optional[int] = None
+    above_boundary: Optional[str] = "auto"
+    above_layer_id: Optional[int] = None
+    ext_wall_length_m: Optional[float] = None
+    plinth_length_m: Optional[float] = None
 
 class RoomOpeningAssignModel(BaseModel):
     room_id: int
@@ -205,19 +241,127 @@ def serve_index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 # --- Épület alapok ---
+def _ensure_building_floors_column(conn: sqlite3.Connection) -> None:
+    ensure_building_structure_schema(conn)
+
+
+def _normalize_slab_layer_payload(sl: SlabLayerCreateModel) -> Dict[str, Any]:
+    name = (sl.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="A rétegrend megnevezése kötelező")
+
+    role = (sl.role or "intermediate").strip().lower()
+    if role not in ("ground_floor", "basement_ceiling", "intermediate", "roof_slab"):
+        role = "intermediate"
+
+    structure_material = (sl.structure_material or "concrete").strip().lower() or "concrete"
+    structure_cm = max(0.0, float(sl.structure_cm)) if sl.structure_cm is not None else 20.0
+
+    insulation_type = (sl.insulation_type or "none").strip().lower() or "none"
+    if insulation_type in ("none", "nincs"):
+        insulation_type = "none"
+        insulation_cm = 0.0
+    else:
+        insulation_cm = max(0.0, float(sl.insulation_cm)) if sl.insulation_cm is not None else 0.0
+
+    screed_cm = max(0.0, float(sl.screed_cm)) if sl.screed_cm is not None else 6.0
+
+    custom_u_value = None
+    if sl.custom_u_value is not None:
+        cu = float(sl.custom_u_value)
+        if cu > 0.01:
+            custom_u_value = round(cu, 3)
+
+    return {
+        "name": name,
+        "role": role,
+        "structure_material": structure_material,
+        "structure_cm": round(structure_cm, 2),
+        "insulation_type": insulation_type,
+        "insulation_cm": round(insulation_cm, 2),
+        "screed_cm": round(screed_cm, 2),
+        "custom_u_value": custom_u_value,
+        "note": (sl.note or "").strip(),
+    }
+
+
+def _normalize_room_structure_fields(conn: sqlite3.Connection, data: Any) -> Dict[str, Any]:
+    floor_level = int(data.floor_level) if data.floor_level is not None else 0
+    floor_level = max(-5, min(20, floor_level))
+
+    is_heated = 0 if data.is_heated in (0, False, "0") else 1
+
+    ceiling_height_m = None
+    if data.ceiling_height_m is not None:
+        ch = float(data.ceiling_height_m)
+        if ch > 0.5:
+            ceiling_height_m = round(ch, 2)
+
+    below_boundary = str(data.below_boundary or "auto").strip().lower()
+    if below_boundary not in ("auto", "ground", "unheated", "heated", "exterior"):
+        below_boundary = "auto"
+
+    above_boundary = str(data.above_boundary or "auto").strip().lower()
+    if above_boundary not in ("auto", "unheated", "heated", "exterior"):
+        above_boundary = "auto"
+
+    def _resolve_layer_id(raw_id: Any, label: str) -> Optional[int]:
+        if raw_id is None or str(raw_id).strip() == "":
+            return None
+        lid = int(raw_id)
+        if lid <= 0:
+            return None
+        exists = conn.execute("SELECT id FROM slab_layers WHERE id = ?", (lid,)).fetchone()
+        if not exists:
+            raise HTTPException(status_code=404, detail=f"A kiválasztott {label} rétegrend nem található")
+        return lid
+
+    below_layer_id = _resolve_layer_id(data.below_layer_id, "alsó")
+    above_layer_id = _resolve_layer_id(data.above_layer_id, "felső")
+
+    ext_wall_length_m = None
+    if data.ext_wall_length_m is not None:
+        ext_wall_length_m = round(max(0.0, float(data.ext_wall_length_m)), 2)
+
+    plinth_length_m = None
+    if data.plinth_length_m is not None:
+        plinth_length_m = round(max(0.0, float(data.plinth_length_m)), 2)
+
+    return {
+        "floor_level": floor_level,
+        "is_heated": is_heated,
+        "ceiling_height_m": ceiling_height_m,
+        "below_boundary": below_boundary,
+        "below_layer_id": below_layer_id,
+        "above_boundary": above_boundary,
+        "above_layer_id": above_layer_id,
+        "ext_wall_length_m": ext_wall_length_m,
+        "plinth_length_m": plinth_length_m,
+    }
+
+
 @app.get("/api/settings/building")
 def get_building_settings():
     conn = get_db()
+    _ensure_building_floors_column(conn)
     row = conn.execute("SELECT * FROM building_settings WHERE id = 1").fetchone()
     conn.close()
-    return dict(row)
+    res = dict(row) if row else {}
+    try:
+        floors_val = int(res.get("heated_floors")) if res.get("heated_floors") is not None else 1
+    except (TypeError, ValueError):
+        floors_val = 1
+    res["heated_floors"] = max(1, floors_val)
+    return res
 
 @app.post("/api/settings/building")
 def save_building_settings(data: BuildingSettingsModel):
+    heated_floors = max(1, int(data.heated_floors)) if data.heated_floors is not None else 1
     conn = get_db()
+    _ensure_building_floors_column(conn)
     conn.execute(
-        "UPDATE building_settings SET address = ?, total_area_m2 = ?, ceiling_height_m = ? WHERE id = 1",
-        (data.address, data.total_area_m2, data.ceiling_height_m),
+        "UPDATE building_settings SET address = ?, total_area_m2 = ?, ceiling_height_m = ?, heated_floors = ? WHERE id = 1",
+        (data.address, data.total_area_m2, data.ceiling_height_m, heated_floors),
     )
     conn.commit()
     conn.close()
@@ -242,6 +386,56 @@ def save_building_envelope(data: BuildingEnvelopeModel):
             data.plinth_insulation_cm, data.floor_insulation_cm
         ),
     )
+    conn.commit()
+    conn.close()
+    return {"status": "ok"}
+
+# --- Szint-rétegzés (Födémek & Padlók katalógus) ---
+@app.get("/api/settings/slab-layers")
+def get_slab_layers():
+    conn = get_db()
+    ensure_building_structure_schema(conn)
+    rows = []
+    for r in conn.execute("SELECT * FROM slab_layers ORDER BY id").fetchall():
+        d = dict(r)
+        specs = compute_slab_layer_thermal_specs(d)
+        d["estimated_u"] = specs["u_value"]
+        d["u_source"] = specs["u_source"]
+        d["r_total"] = specs["r_total"]
+        d["thermal_cap_kj_m2k"] = specs["thermal_cap_kj_m2k"]
+        rows.append(d)
+    conn.close()
+    return rows
+
+@app.post("/api/settings/slab-layers")
+def add_slab_layer(sl: SlabLayerCreateModel):
+    norm = _normalize_slab_layer_payload(sl)
+    conn = get_db()
+    ensure_building_structure_schema(conn)
+    cur = conn.execute(
+        """INSERT INTO slab_layers
+           (name, role, structure_material, structure_cm,
+            insulation_type, insulation_cm, screed_cm, custom_u_value, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            norm["name"], norm["role"], norm["structure_material"], norm["structure_cm"],
+            norm["insulation_type"], norm["insulation_cm"], norm["screed_cm"],
+            norm["custom_u_value"], norm["note"],
+        ),
+    )
+    conn.commit()
+    new_id = cur.lastrowid
+    conn.close()
+    return {"id": new_id, "status": "ok"}
+
+@app.delete("/api/settings/slab-layers/{layer_id}")
+def delete_slab_layer(layer_id: int):
+    conn = get_db()
+    ensure_building_structure_schema(conn)
+    # Migrált adatbázisokon nem feltétlen él az ON DELETE SET NULL FK a rooms táblán, ezért kézzel is nullázzuk
+    conn.execute("UPDATE rooms SET below_layer_id = NULL WHERE below_layer_id = ?", (layer_id,))
+    conn.execute("UPDATE rooms SET above_layer_id = NULL WHERE above_layer_id = ?", (layer_id,))
+    conn.execute("DELETE FROM slab_layers WHERE id = ?", (layer_id,))
     conn.commit()
     conn.close()
     return {"status": "ok"}
@@ -472,7 +666,14 @@ def save_solar_settings(data: SolarSettingsModel):
 def get_rooms_full():
     conn = get_db()
     ensure_opening_schema(conn)
+    ensure_building_structure_schema(conn)
     rooms = [dict(r) for r in conn.execute("SELECT * FROM rooms ORDER BY id").fetchall()]
+    slab_layers_by_id = {}
+    for sl in conn.execute("SELECT * FROM slab_layers").fetchall():
+        d = dict(sl)
+        d["estimated_u"] = compute_slab_layer_thermal_specs(d)["u_value"]
+        slab_layers_by_id[int(d["id"])] = d
+
     wt_by_id = {
         int(w["id"]): dict(w)
         for w in conn.execute("SELECT * FROM window_types").fetchall()
@@ -523,6 +724,21 @@ def get_rooms_full():
     conn.close()
 
     for room in rooms:
+        room["floor_level"] = int(room.get("floor_level") or 0)
+        room["is_heated"] = 0 if room.get("is_heated", 1) in (0, False, "0") else 1
+        room["below_boundary"] = str(room.get("below_boundary") or "auto")
+        room["above_boundary"] = str(room.get("above_boundary") or "auto")
+
+        b_lid = room.get("below_layer_id")
+        b_layer = slab_layers_by_id.get(int(b_lid)) if b_lid is not None else None
+        room["below_layer_name"] = b_layer["name"] if b_layer else None
+        room["below_layer_u"] = b_layer["estimated_u"] if b_layer else None
+
+        a_lid = room.get("above_layer_id")
+        a_layer = slab_layers_by_id.get(int(a_lid)) if a_lid is not None else None
+        room["above_layer_name"] = a_layer["name"] if a_layer else None
+        room["above_layer_u"] = a_layer["estimated_u"] if a_layer else None
+
         room["openings"] = [o for o in openings if o["room_id"] == room["id"]]
         room["emitters"] = [e for e in emitters if e["room_id"] == room["id"]]
         room["generators"] = [g for g in generators if g["room_id"] == room["id"]]
@@ -533,11 +749,75 @@ def add_room(room: RoomCreateModel):
     if not room.name.strip():
         raise HTTPException(status_code=400, detail="A helyiség neve kötelező")
     conn = get_db()
-    cur = conn.execute("INSERT INTO rooms (name, area_m2) VALUES (?, ?)", (room.name.strip(), room.area_m2))
-    conn.commit()
-    new_id = cur.lastrowid
-    conn.close()
-    return {"id": new_id, "status": "ok"}
+    try:
+        ensure_building_structure_schema(conn)
+        st = _normalize_room_structure_fields(conn, room)
+        cur = conn.execute(
+            """INSERT INTO rooms
+               (name, area_m2, floor_level, is_heated, ceiling_height_m,
+                below_boundary, below_layer_id, above_boundary, above_layer_id,
+                ext_wall_length_m, plinth_length_m)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                room.name.strip(),
+                max(0.0, float(room.area_m2 or 0.0)),
+                st["floor_level"],
+                st["is_heated"],
+                st["ceiling_height_m"],
+                st["below_boundary"],
+                st["below_layer_id"],
+                st["above_boundary"],
+                st["above_layer_id"],
+                st["ext_wall_length_m"],
+                st["plinth_length_m"],
+            ),
+        )
+        conn.commit()
+        new_id = cur.lastrowid
+        return {"id": new_id, "status": "ok"}
+    finally:
+        conn.close()
+
+@app.put("/api/settings/rooms/{room_id}")
+def update_room_structure(room_id: int, room: RoomUpdateModel):
+    conn = get_db()
+    try:
+        ensure_building_structure_schema(conn)
+        existing = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="A helyiség nem található")
+        ex = dict(existing)
+
+        new_name = room.name.strip() if (room.name is not None and room.name.strip()) else ex["name"]
+        new_area = max(0.0, float(room.area_m2)) if room.area_m2 is not None else float(ex.get("area_m2") or 0.0)
+        st = _normalize_room_structure_fields(conn, room)
+
+        conn.execute(
+            """UPDATE rooms SET
+                name = ?, area_m2 = ?, floor_level = ?, is_heated = ?,
+                ceiling_height_m = ?, below_boundary = ?, below_layer_id = ?,
+                above_boundary = ?, above_layer_id = ?,
+                ext_wall_length_m = ?, plinth_length_m = ?
+               WHERE id = ?""",
+            (
+                new_name,
+                new_area,
+                st["floor_level"],
+                st["is_heated"],
+                st["ceiling_height_m"],
+                st["below_boundary"],
+                st["below_layer_id"],
+                st["above_boundary"],
+                st["above_layer_id"],
+                st["ext_wall_length_m"],
+                st["plinth_length_m"],
+                room_id,
+            ),
+        )
+        conn.commit()
+        return {"status": "ok"}
+    finally:
+        conn.close()
 
 @app.delete("/api/settings/rooms/{room_id}")
 def delete_room(room_id: int):
@@ -655,6 +935,7 @@ def force_db_sync():
         conn = get_db()
         try:
             ensure_opening_schema(conn)
+            ensure_building_structure_schema(conn)
         finally:
             conn.close()
         return {"status": "ok", "message": "Séma sikeresen szinkronizálva."}

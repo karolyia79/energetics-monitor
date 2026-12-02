@@ -3,7 +3,7 @@ import sqlite3
 from typing import Any, Dict
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from core_engine.param_calibrator import ensure_opening_schema
+from core_engine.param_calibrator import ensure_building_structure_schema, ensure_opening_schema
 
 router = APIRouter(prefix="/api/settings", tags=["Settings Global Edit"])
 
@@ -11,6 +11,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "data", "energy_analytics.db")
 
 EDITABLE_TABLES = {
+    "slab_layers": "Szint-rétegzés szerkesztése",
     "window_types": "Nyílászáró típus szerkesztése",
     "heat_emitters": "Hőleadó szerkesztése",
     "heat_generators": "Hőtermelő szerkesztése",
@@ -23,6 +24,8 @@ EDITABLE_TABLES = {
 
 FK_LOOKUP_MAP = {
     "room_id": ("rooms", "name"),
+    "below_layer_id": ("slab_layers", "name"),
+    "above_layer_id": ("slab_layers", "name"),
     "window_type_id": ("window_types", "name"),
     "secondary_window_type_id": ("window_types", "name"),
     "opening_type_id": ("window_types", "name"),
@@ -70,6 +73,8 @@ def get_settings_item(table: str, item_id: int):
     try:
         if table in ("window_types", "room_openings"):
             ensure_opening_schema(conn)
+        elif table in ("slab_layers", "rooms"):
+            ensure_building_structure_schema(conn)
 
         cols_info = conn.execute(f"PRAGMA table_info({table})").fetchall()
         if not cols_info:
@@ -120,6 +125,8 @@ def update_settings_item(table: str, item_id: int, payload: ItemUpdatePayload):
     try:
         if table in ("window_types", "room_openings"):
             ensure_opening_schema(conn)
+        elif table in ("slab_layers", "rooms"):
+            ensure_building_structure_schema(conn)
 
         cols_info = conn.execute(f"PRAGMA table_info({table})").fetchall()
         valid_cols = {
@@ -173,6 +180,48 @@ def update_settings_item(table: str, item_id: int, payload: ItemUpdatePayload):
                 h_f = float(str(h_val).replace(",", "."))
                 if w_f > 0 and h_f > 0 and (a_val in (None, "") or float(str(a_val).replace(",", ".")) <= 0):
                     incoming["area_m2"] = round((w_f / 100.0) * (h_f / 100.0), 3)
+
+        # Szint-rétegzés normalizálás
+        if table == "slab_layers":
+            role_val = str(incoming.get("role") or "intermediate").strip().lower()
+            if role_val not in ("ground_floor", "basement_ceiling", "intermediate", "roof_slab"):
+                role_val = "intermediate"
+            incoming["role"] = role_val
+
+            ins_type = str(incoming.get("insulation_type") or "none").strip().lower()
+            if ins_type in ("none", "nincs", ""):
+                incoming["insulation_type"] = "none"
+                incoming["insulation_cm"] = 0
+            else:
+                incoming["insulation_type"] = ins_type
+
+            cu_raw = incoming.get("custom_u_value")
+            if cu_raw in ("", None):
+                incoming["custom_u_value"] = None
+            else:
+                cu_f = float(str(cu_raw).replace(",", "."))
+                incoming["custom_u_value"] = round(cu_f, 3) if cu_f > 0.01 else None
+
+        # Helyiség szint, határolás és opcionális rétegrend / falhossz normalizálás
+        if table == "rooms":
+            for fk_col in ("below_layer_id", "above_layer_id"):
+                if fk_col in incoming and incoming[fk_col] in ("", None, 0, "0"):
+                    incoming[fk_col] = None
+
+            if "below_boundary" in incoming:
+                bb = str(incoming.get("below_boundary") or "auto").strip().lower()
+                incoming["below_boundary"] = bb if bb in ("auto", "ground", "unheated", "heated", "exterior") else "auto"
+
+            if "above_boundary" in incoming:
+                ab = str(incoming.get("above_boundary") or "auto").strip().lower()
+                incoming["above_boundary"] = ab if ab in ("auto", "unheated", "heated", "exterior") else "auto"
+
+            if "is_heated" in incoming:
+                incoming["is_heated"] = 0 if incoming["is_heated"] in (0, False, "0", "false", "False") else 1
+
+            if "ceiling_height_m" in incoming and incoming["ceiling_height_m"] not in ("", None):
+                ch_f = float(str(incoming["ceiling_height_m"]).replace(",", "."))
+                incoming["ceiling_height_m"] = round(ch_f, 2) if ch_f > 0.5 else None
 
         # Helyiség-nyílászáró dupla opció és opening_type szinkronizálás
         if table == "room_openings":

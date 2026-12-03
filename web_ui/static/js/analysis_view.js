@@ -71,6 +71,12 @@ window.AnalysisViewModule = (() => {
         if (window.RoiViewModule && typeof window.RoiViewModule.hideRoiView === "function") {
             window.RoiViewModule.hideRoiView();
         }
+        if (window.EnergyCostsViewModule && typeof window.EnergyCostsViewModule.hideEnergyCostsView === "function") {
+            window.EnergyCostsViewModule.hideEnergyCostsView();
+        }
+        if (window.ChartsViewModule && typeof window.ChartsViewModule.hideChartsView === "function") {
+            window.ChartsViewModule.hideChartsView();
+        }
 
         const sidebarNav = document.getElementById("ha-sidebar-nav");
         if (sidebarNav) {
@@ -108,7 +114,8 @@ window.AnalysisViewModule = (() => {
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                     <span id="an-sample-badge" class="badge" style="padding:6px 12px;">⏳ Betöltés...</span>
-                    <button type="button" class="btn btn-secondary" onclick="RoiViewModule && RoiViewModule.showRoiView()">💰 Energiaárak & Megtérülés</button>
+                    <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule && EnergyCostsViewModule.showEnergyCostsView()">🧾 Energiaköltségek</button>
+                    <button type="button" class="btn btn-secondary" onclick="RoiViewModule && RoiViewModule.showRoiView()">💰 Megtérülés</button>
                     <button type="button" class="btn btn-secondary" onclick="window.open('/api/reports/analysis.pdf', '_blank')">📄 PDF Riport</button>
                     <button type="button" id="an-recalc-btn" class="btn" onclick="AnalysisViewModule.refresh(true)">🔄 Újraszámítás</button>
                 </div>
@@ -306,8 +313,21 @@ window.AnalysisViewModule = (() => {
                     <div style="font-size:0.72rem; color:var(--muted);">Átlag akku SoC: ${avg.battery_soc !== null && avg.battery_soc !== undefined ? avg.battery_soc + "%" : "—"}</div>
                 </div>
             </div>
+            ${(Number(cum.gas_consumed_m3 || 0) > 0 || sampling.gas_meter_used) ? `
+                <div style="background:var(--ha-bg-subpanel); border:1px solid var(--ha-border); border-radius:8px; padding:9px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div>
+                        <div style="font-size:0.74rem; color:var(--muted);">🔥 Halmozott gázfogyasztás / gázfűtési hő</div>
+                        <div style="font-size:0.98rem; font-weight:700; margin-top:2px;">
+                            ${fmtNum(cum.gas_consumed_m3, 2, " m³")} / ${fmtNum(cum.gas_thermal_kwh, 1, " kWh")}
+                        </div>
+                    </div>
+                    <div style="font-size:0.72rem; color:var(--muted); text-align:right;">
+                        ${sampling.gas_dedup_applied ? "✅ Vízkör + gázóra duplaszámolás kizárva" : "Gázóra integrálva a hőmérlegbe"}
+                    </div>
+                </div>
+            ` : ""}
             <div style="font-size:0.78rem; color:var(--muted);">
-                ${esc(sampling.confidence_label || "")} (${sampling.samples_count || 0} minta, ${sampling.days_count || 0} nap).
+                ${esc(sampling.confidence_label || "")} (${sampling.samples_count || 0} minta, ${sampling.days_count || 0} nap)${sampling.thermal_source_label ? ` • Forrás: ${esc(sampling.thermal_source_label)}` : ""}.
             </div>
             ${sampling.measurement_incomplete ? `
                 <div style="margin-top:7px; padding:7px 9px; border-radius:6px; font-size:0.76rem; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.38); color:#fbbf24;">
@@ -330,6 +350,11 @@ window.AnalysisViewModule = (() => {
         const totalHeatKwh = Math.round(Number((rat && rat.annual_net_heat_kwh) || 0)).toLocaleString("hu-HU");
         const pvUsedKwh = Math.round(Number((econ && econ.pv_used_heating_elec_kwh) || 0)).toLocaleString("hu-HU");
         const heatingPrimaryKwh = Math.round(Number((econ && econ.heating_primary_kwh) || 0)).toLocaleString("hu-HU");
+        const gasM3 = Number((econ && econ.gas_heating_m3) || 0);
+        const footerInputParts = [];
+        if (gasM3 > 0.1) footerInputParts.push(`Gáz: ~${fmtNum(gasM3, 1, " m³")}`);
+        footerInputParts.push(`PV fedezet: ${pvUsedKwh} kWh vill.`);
+        const footerInputText = footerInputParts.join(" • ");
 
         bdTbody.innerHTML = rows.map((it) => `
             <tr style="border-bottom:1px solid rgba(148,163,184,0.15);">
@@ -346,7 +371,7 @@ window.AnalysisViewModule = (() => {
                 <td style="padding:7px;">ÖSSZESEN (Fűtés)</td>
                 <td style="padding:7px;">100%</td>
                 <td style="padding:7px;">${totalHeatKwh} kWh/év</td>
-                <td style="padding:7px;">PV fedezet: ${pvUsedKwh} kWh vill.</td>
+                <td style="padding:7px;">${footerInputText}</td>
                 <td style="padding:7px;">${heatingPrimaryKwh} kWh</td>
                 <td style="padding:7px;">${fmtNum(econ && econ.blended_ft_per_kwh, 1, " Ft/kWh")}</td>
                 <td style="padding:7px;">${fmtFt(econ && econ.annual_heating_cost_ft)}</td>
@@ -642,8 +667,8 @@ window.AnalysisViewModule = (() => {
             if (smp.measurement_incomplete) {
                 measStr = "Hiányos mérés (nem beépítve)";
             } else if (smp.measured_h_wk !== null && smp.measured_h_wk !== undefined) {
-                const estTag = smp.thermal_estimated ? " (becsült COP)" : "";
-                measStr = `${smp.measured_h_wk} W/K${estTag}`;
+                const srcTag = smp.thermal_estimated ? " (becsült COP)" : (smp.gas_meter_used ? " (gázóra)" : "");
+                measStr = `${smp.measured_h_wk} W/K${srcTag}`;
             }
             document.getElementById("an-kpi-hwk-main").textContent = `${fmtNum(bm.h_effective_wk, 1, " W/K")} (${fmtNum(bm.specific_wk_m2, 2, " W/m²K")})`;
             document.getElementById("an-kpi-hwk-sub").textContent = smp.measurement_incomplete

@@ -52,6 +52,9 @@ window.RoiViewModule = (() => {
         if (window.AnalysisViewModule && typeof window.AnalysisViewModule.hideAnalysisView === "function") {
             window.AnalysisViewModule.hideAnalysisView();
         }
+        if (window.EnergyCostsViewModule && typeof window.EnergyCostsViewModule.hideEnergyCostsView === "function") {
+            window.EnergyCostsViewModule.hideEnergyCostsView();
+        }
         if (window.ChartsViewModule && typeof window.ChartsViewModule.hideChartsView === "function") {
             window.ChartsViewModule.hideChartsView();
         }
@@ -78,10 +81,11 @@ window.RoiViewModule = (() => {
                 <div>
                     <h1 style="margin:0; font-size:1.35rem; font-weight:600;">💰 Energiaárak, Fűtési Mix & Megtérülés (ROI)</h1>
                     <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
-                        A valós fa/klíma/direkt fűtési megoszlás, a téli napelem-elszámolás és a beruházási költségek (anyag + munkadíj) központi beállítása.
+                        A valós fa / gáz / klíma / direkt fűtési megoszlás, a téli napelem-elszámolás és a beruházási költségek (anyag + munkadíj) központi beállítása.
                     </div>
                 </div>
-                <div style="display:flex; gap:8px; align-items:center;">
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule && EnergyCostsViewModule.showEnergyCostsView()">🧾 Energiaköltségek & Rezsi</button>
                     <button type="button" class="btn btn-secondary" onclick="AnalysisViewModule && AnalysisViewModule.showAnalysisView()">📊 Ugrás az Elemzéshez</button>
                     <button type="button" class="btn" onclick="RoiViewModule.refresh()">🔄 Frissítés</button>
                 </div>
@@ -92,12 +96,12 @@ window.RoiViewModule = (() => {
                 <div class="card" style="margin:0;">
                     <div style="font-size:0.82rem; color:var(--muted);">🔥 Súlyozott hasznos hőár</div>
                     <div id="roi-kpi-unit-price" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— Ft/kWh</div>
-                    <div id="roi-kpi-unit-sub" style="font-size:0.79rem; color:var(--muted);">Fa: — • Klíma: — • Direkt: —</div>
+                    <div id="roi-kpi-unit-sub" style="font-size:0.79rem; color:var(--muted);">Fa: — • Gáz: — • Klíma: — • Direkt: —</div>
                 </div>
                 <div class="card" style="margin:0;">
                     <div style="font-size:0.82rem; color:var(--muted);">🧾 Becsült éves fűtési költség</div>
                     <div id="roi-kpi-annual-cost" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— Ft/év</div>
-                    <div id="roi-kpi-annual-sub" style="font-size:0.79rem; color:var(--muted);">Tűzifa: — q • Hálózati villany: — kWh</div>
+                    <div id="roi-kpi-annual-sub" style="font-size:0.79rem; color:var(--muted);">Tűzifa: — q • Gáz: — m³ • Villany: — kWh</div>
                 </div>
                 <div class="card" style="margin:0;">
                     <div style="font-size:0.82rem; color:var(--muted);">🛠️ Rögzített beruházási terv</div>
@@ -114,11 +118,16 @@ window.RoiViewModule = (() => {
             <!-- Energiaárak, Fűtési Mix és PV elszámolás -->
             <div class="card" style="margin-bottom:16px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">⚙️ Fűtési Megoszlás, PV-elszámolás & Energiaárak</h2>
+                    <div>
+                        <h2 style="margin:0; border:none; padding:0;">⚙️ 4-ágú Fűtési Megoszlás, PV-elszámolás & Energiaárak</h2>
+                        <div style="font-size:0.77rem; color:var(--muted); margin-top:2px;">
+                            A gáz-, tűzifa- és villanyárak automatikusan szinkronizálódnak az <strong>Energiaköltségek</strong> rezsi monitorral.
+                        </div>
+                    </div>
                     <button type="button" id="roi-save-settings-btn" class="btn" onclick="RoiViewModule.saveSettings()">💾 Beállítások mentése & Újraszámítás</button>
                 </div>
 
-                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:12px;">
+                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
                     <div>
                         <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Fűtési mix forrása</label>
                         <select id="roi-mix-mode" onchange="RoiViewModule.updateMixHint()" style="width:100%;">
@@ -131,6 +140,11 @@ window.RoiViewModule = (() => {
                         <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Fatüzelés / puffer fűtési arány (%)</label>
                         <input id="roi-wood-share" type="number" min="0" max="100" step="5" value="75" oninput="RoiViewModule.updateMixHint()" style="width:100%;">
                         <div id="roi-mix-hint" style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Maradék 20% klíma • 5% direkt villany</div>
+                    </div>
+                    <div>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Gázkazán / földgáz fűtési arány (%)</label>
+                        <input id="roi-gas-share" type="number" min="0" max="100" step="5" value="0" oninput="RoiViewModule.updateMixHint()" style="width:100%;">
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Gázkazános háznál külön ágként számol</div>
                     </div>
                     <div>
                         <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Direkt elektromos fűtés arány (SCOP=1, %)</label>
@@ -161,7 +175,7 @@ window.RoiViewModule = (() => {
                         <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Légszáraz keményfa: ~3,8–4,2 kWh/kg</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Kazán + puffer szezonális hatásfok (%)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Vegyeskazán + puffer hatásfok (%)</label>
                         <input id="roi-boiler-eff" type="number" min="35" max="98" step="1" value="75" style="width:100%;">
                     </div>
                     <div>
@@ -184,6 +198,62 @@ window.RoiViewModule = (() => {
                     <div>
                         <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Villamos energia primer tényező (e_vill)</label>
                         <input id="roi-elec-pf" type="number" min="0.5" max="4.0" step="0.1" value="2.50" style="width:100%;">
+                    </div>
+                    <div>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Földgáz primer tényező (e_gáz)</label>
+                        <input id="roi-gas-pf" type="number" min="0.1" max="3.0" step="0.05" value="1.00" style="width:100%;">
+                    </div>
+                </div>
+
+                <!-- Földgáz / Gázkazán sávos paraméterek -->
+                <div class="sub-form-panel" style="margin-top:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                        <div style="font-size:0.84rem; font-weight:700; color:#fb923c;">🔥 Földgáz / Gázkazán árazás, fűtőérték és kedvezményes keret</div>
+                        <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:var(--text);">
+                            <input id="roi-gas-tier" type="checkbox" checked style="width:auto;">
+                            🇭🇺 Magyar sávos gázkeret aktív (63 645 MJ/év + nagycsaládos)
+                        </label>
+                    </div>
+                    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap:10px;">
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Kedvezményes / alap ár (Ft/m³)</label>
+                            <input id="roi-gas-p1" type="number" min="0" step="1" value="102" style="width:100%;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Keret feletti (piaci) ár (Ft/m³)</label>
+                            <input id="roi-gas-p2" type="number" min="0" step="1" value="747" style="width:100%;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Éves kedvezményes keret (MJ)</label>
+                            <input id="roi-gas-limit-mj" type="number" min="0" step="100" value="63645" style="width:100%;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Nagycsaládos gyermekek (db)</label>
+                            <input id="roi-gas-children" type="number" min="0" max="15" step="1" value="0" style="width:100%;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Számla átváltás (MJ/m³)</label>
+                            <input id="roi-gas-mj-m3" type="number" min="15" max="60" step="0.1" value="34.0" oninput="RoiViewModule.onGasMjChanged()" style="width:100%;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Fűtőérték alapja (Hu / Hs)</label>
+                            <select id="roi-gas-basis" style="width:100%;">
+                                <option value="lhv">Alsó fűtőérték (Hu)</option>
+                                <option value="hhv">Felső fűtőérték (Hs)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Fűtőérték (kWh/m³)</label>
+                            <input id="roi-gas-cal-kwh" type="number" min="4" max="20" step="0.01" value="9.44" style="width:100%;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Gázkazán hatásfoka (%)</label>
+                            <input id="roi-gas-eff" type="number" min="35" max="110" step="0.5" value="92" style="width:100%;">
+                        </div>
+                        <div>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Nem fűtési gáz (HMV+főzés, m³/nap)</label>
+                            <input id="roi-gas-nonheat" type="number" min="0" step="0.1" value="0" style="width:100%;">
+                        </div>
                     </div>
                 </div>
             </div>
@@ -222,10 +292,22 @@ window.RoiViewModule = (() => {
         `;
     }
 
+    function onGasMjChanged() {
+        const mjEl = document.getElementById("roi-gas-mj-m3");
+        const calEl = document.getElementById("roi-gas-cal-kwh");
+        if (mjEl && calEl) {
+            const mj = Number(mjEl.value) || 34.0;
+            if (mj >= 15 && mj <= 60) {
+                calEl.value = (mj / 3.6).toFixed(2);
+            }
+        }
+    }
+
     function updateMixHint() {
         try {
             const modeEl = document.getElementById("roi-mix-mode");
             const inp = document.getElementById("roi-wood-share");
+            const gEl = document.getElementById("roi-gas-share");
             const dEl = document.getElementById("roi-direct-share");
             const hint = document.getElementById("roi-mix-hint");
             const autoStatus = document.getElementById("roi-auto-mix-status");
@@ -233,23 +315,39 @@ window.RoiViewModule = (() => {
 
             const mode = modeEl ? modeEl.value : "manual";
             const w = Math.min(100, Math.max(0, Number(inp.value) || 0));
-            const d = Math.min(100 - w, Math.max(0, Number(dEl ? dEl.value : 0) || 0));
-            const ac = Math.max(0, 100 - w - d);
+            const g = Math.min(100, Math.max(0, Number(gEl ? gEl.value : 0) || 0));
+            const d = Math.min(100, Math.max(0, Number(dEl ? dEl.value : 0) || 0));
+            const sumWgd = w + g + d;
+            const ac = Math.max(0, 100 - sumWgd);
             const isAutoValid = Boolean(lastTelemetryMix && lastTelemetryMix.is_valid);
 
-            inp.style.opacity = mode === "auto" && isAutoValid ? "0.6" : "1";
-            if (dEl) dEl.style.opacity = mode === "auto" && isAutoValid ? "0.6" : "1";
+            const dim = mode === "auto" && isAutoValid ? "0.6" : "1";
+            inp.style.opacity = dim;
+            if (gEl) gEl.style.opacity = dim;
+            if (dEl) dEl.style.opacity = dim;
 
-            hint.textContent = mode === "auto"
-                ? `Tartalék manuális: ${Math.round(w)}% fa / ${Math.round(ac)}% klíma / ${Math.round(d)}% direkt`
-                : `Klíma: ${Math.round(ac)}% • Direkt villany: ${Math.round(d)}%`;
+            if (sumWgd > 100) {
+                hint.innerHTML = `<span style="color:#fbbf24;">Összeg ${Math.round(sumWgd)}% — mentéskor arányosan 100%-ra skálázódik</span>`;
+            } else {
+                hint.textContent = mode === "auto"
+                    ? `Tartalék manuális: ${Math.round(w)}% fa / ${Math.round(g)}% gáz / ${Math.round(ac)}% klíma / ${Math.round(d)}% direkt`
+                    : `Klíma: ${Math.round(ac)}% • Gáz: ${Math.round(g)}% • Direkt: ${Math.round(d)}%`;
+            }
 
             if (autoStatus) {
                 if (!lastTelemetryMix || !lastTelemetryMix.total_heat_kwh) {
                     autoStatus.textContent = "Még nincs elég fűtési minta — tartalék manuális arány aktív";
                 } else if (isAutoValid) {
+                    const wPct = lastTelemetryMix.measured_wood_share_pct ?? 0;
+                    const gPct = lastTelemetryMix.measured_gas_share_pct ?? 0;
+                    const acPct = lastTelemetryMix.measured_ac_share_pct ?? 0;
                     const dirPct = lastTelemetryMix.measured_direct_share_pct ?? 0;
-                    autoStatus.innerHTML = `<span style="color:#4ade80;">Mért (${lastTelemetryMix.hours_sampled} óra): <strong>${lastTelemetryMix.measured_wood_share_pct}% fa / ${lastTelemetryMix.measured_ac_share_pct}% klíma / ${dirPct}% direkt</strong></span>`;
+                    const parts = [];
+                    if (wPct > 0) parts.push(`${wPct}% fa`);
+                    if (gPct > 0) parts.push(`${gPct}% gáz`);
+                    if (acPct > 0) parts.push(`${acPct}% klíma`);
+                    if (dirPct > 0) parts.push(`${dirPct}% direkt`);
+                    autoStatus.innerHTML = `<span style="color:#4ade80;">Mért (${lastTelemetryMix.hours_sampled} óra): <strong>${parts.join(" / ") || "0%"}</strong></span>`;
                 } else {
                     autoStatus.textContent = `Gyűjtés alatt (${lastTelemetryMix.hours_sampled} óra, ${lastTelemetryMix.total_heat_kwh} kWh) — min. 24 óra és 20 kWh kell`;
                 }
@@ -375,8 +473,14 @@ window.RoiViewModule = (() => {
                 const el = document.getElementById(id);
                 if (el && v !== undefined && v !== null) el.value = v;
             };
+            const setChk = (id, v) => {
+                const el = document.getElementById(id);
+                if (el) el.checked = Boolean(v);
+            };
+
             setVal("roi-mix-mode", s.mix_mode || "auto");
-            setVal("roi-wood-share", s.wood_share_pct);
+            setVal("roi-wood-share", s.wood_share_pct ?? 75);
+            setVal("roi-gas-share", s.gas_share_pct ?? 0);
             setVal("roi-direct-share", s.direct_elec_share_pct ?? 5);
             setVal("roi-pv-mode", s.pv_billing_mode);
             setVal("roi-pv-winter-pct", s.pv_winter_heating_share_pct);
@@ -388,18 +492,44 @@ window.RoiViewModule = (() => {
             setVal("roi-pv-feedin", s.pv_feedin_ft_per_kwh);
             setVal("roi-wood-pf", s.wood_primary_factor);
             setVal("roi-elec-pf", s.elec_primary_factor);
+            setVal("roi-gas-pf", s.gas_primary_factor ?? 1.0);
+
+            setChk("roi-gas-tier", s.gas_tier_enabled !== false);
+            setVal("roi-gas-p1", s.gas_price_tier1_ft_per_m3 ?? 102);
+            setVal("roi-gas-p2", s.gas_price_tier2_ft_per_m3 ?? 747);
+            setVal("roi-gas-limit-mj", s.gas_tier1_limit_mj ?? 63645);
+            setVal("roi-gas-children", s.gas_family_children ?? 0);
+            setVal("roi-gas-mj-m3", s.gas_mj_per_m3 ?? 34.0);
+            setVal("roi-gas-basis", s.gas_calorific_basis || "lhv");
+            setVal("roi-gas-cal-kwh", s.gas_calorific_kwh_per_m3 ?? 9.44);
+            setVal("roi-gas-eff", s.gas_boiler_eff_pct ?? 92);
+            setVal("roi-gas-nonheat", s.gas_non_heating_m3_per_day ?? 0);
+
             updateMixHint();
 
             document.getElementById("roi-kpi-unit-price").textContent =
                 econ.blended_ft_per_kwh !== undefined ? `${Number(econ.blended_ft_per_kwh).toFixed(1)} Ft/kWh` : "— Ft/kWh";
-            document.getElementById("roi-kpi-unit-sub").textContent =
-                `Fa: ${econ.wood_ft_per_kwh ?? "—"} • Klíma: ${econ.ac_effective_ft_per_kwh ?? "—"} • Direkt: ${econ.direct_effective_ft_per_kwh ?? "—"} Ft/kWh`;
+            const unitParts = [];
+            if ((econ.wood_share_pct || 0) > 0 || (econ.wood_heat_kwh || 0) > 0) unitParts.push(`Fa: ${econ.wood_ft_per_kwh ?? "—"}`);
+            if ((econ.gas_share_pct || 0) > 0 || (econ.gas_heat_kwh || 0) > 0) unitParts.push(`Gáz: ${econ.gas_ft_per_kwh ?? "—"}`);
+            if ((econ.ac_share_pct || 0) > 0 || (econ.ac_heat_kwh || 0) > 0) unitParts.push(`Klíma: ${econ.ac_effective_ft_per_kwh ?? "—"}`);
+            if ((econ.direct_elec_share_pct || 0) > 0 || (econ.direct_heat_kwh || 0) > 0) unitParts.push(`Direkt: ${econ.direct_effective_ft_per_kwh ?? "—"}`);
+            document.getElementById("roi-kpi-unit-sub").textContent = unitParts.length > 0
+                ? `${unitParts.join(" • ")} Ft/kWh`
+                : `Fa: ${econ.wood_ft_per_kwh ?? "—"} • Gáz: ${econ.gas_ft_per_kwh ?? "—"} • Klíma: ${econ.ac_effective_ft_per_kwh ?? "—"} Ft/kWh`;
 
             document.getElementById("roi-kpi-annual-cost").textContent =
                 econ.annual_heating_cost_ft !== undefined ? `${fmtFt(econ.annual_heating_cost_ft)}/év` : "— Ft/év";
             const gridElecTot = Math.round((Number(econ.grid_ac_elec_kwh) || 0) + (Number(econ.grid_direct_elec_kwh) || 0));
-            document.getElementById("roi-kpi-annual-sub").textContent =
-                `Tűzifa: ~${econ.wood_quintals_y ?? 0} q (${fmtFt(econ.annual_wood_cost_ft || 0)}) • Hálózati villany: ${gridElecTot} kWh (PV: ${econ.pv_used_heating_elec_kwh ?? 0} kWh)`;
+            const annualParts = [];
+            if ((econ.wood_quintals_y || 0) > 0) annualParts.push(`Fa: ~${econ.wood_quintals_y} q (${fmtFt(econ.annual_wood_cost_ft || 0)})`);
+            if ((econ.gas_heating_m3 || 0) > 0) annualParts.push(`Gáz: ~${econ.gas_heating_m3} m³ (${fmtFt(econ.annual_gas_cost_ft || 0)})`);
+            if (gridElecTot > 0 || (econ.pv_used_heating_elec_kwh || 0) > 0) {
+                annualParts.push(`Villany: ${gridElecTot} kWh (PV: ${econ.pv_used_heating_elec_kwh ?? 0} kWh)`);
+            }
+            document.getElementById("roi-kpi-annual-sub").textContent = annualParts.length > 0
+                ? annualParts.join(" • ")
+                : "Nincs számított fűtési hőigény";
 
             const rows = [];
             const seen = new Set();
@@ -454,6 +584,7 @@ window.RoiViewModule = (() => {
             const payload = {
                 mix_mode: document.getElementById("roi-mix-mode").value || "auto",
                 wood_share_pct: Number(document.getElementById("roi-wood-share").value) || 0,
+                gas_share_pct: Number(document.getElementById("roi-gas-share").value) || 0,
                 direct_elec_share_pct: Number(document.getElementById("roi-direct-share").value) || 0,
                 pv_billing_mode: document.getElementById("roi-pv-mode").value || "gross",
                 pv_winter_heating_share_pct: Number(document.getElementById("roi-pv-winter-pct").value) || 0,
@@ -465,6 +596,17 @@ window.RoiViewModule = (() => {
                 pv_feedin_ft_per_kwh: Number(document.getElementById("roi-pv-feedin").value) || 0,
                 wood_primary_factor: Number(document.getElementById("roi-wood-pf").value) || 0.6,
                 elec_primary_factor: Number(document.getElementById("roi-elec-pf").value) || 2.5,
+                gas_primary_factor: Number(document.getElementById("roi-gas-pf").value) || 1.0,
+                gas_mj_per_m3: Number(document.getElementById("roi-gas-mj-m3").value) || 34.0,
+                gas_calorific_basis: document.getElementById("roi-gas-basis").value || "lhv",
+                gas_calorific_kwh_per_m3: Number(document.getElementById("roi-gas-cal-kwh").value) || 9.44,
+                gas_boiler_eff_pct: Number(document.getElementById("roi-gas-eff").value) || 92.0,
+                gas_non_heating_m3_per_day: Number(document.getElementById("roi-gas-nonheat").value) || 0,
+                gas_tier_enabled: Boolean(document.getElementById("roi-gas-tier").checked),
+                gas_tier1_limit_mj: Number(document.getElementById("roi-gas-limit-mj").value) || 63645.0,
+                gas_family_children: parseInt(document.getElementById("roi-gas-children").value, 10) || 0,
+                gas_price_tier1_ft_per_m3: Number(document.getElementById("roi-gas-p1").value) || 0,
+                gas_price_tier2_ft_per_m3: Number(document.getElementById("roi-gas-p2").value) || 0,
             };
 
             const res = await fetch("/api/roi/settings", {
@@ -474,7 +616,7 @@ window.RoiViewModule = (() => {
             });
             if (res.ok) {
                 if (typeof showToast === "function") {
-                    showToast("✅ Energiaárak, fűtési mix és PV-elszámolás elmentve.");
+                    showToast("✅ Energiaárak, 4-ágú fűtési mix és PV-elszámolás elmentve.");
                 }
                 await refresh();
             }
@@ -587,5 +729,5 @@ window.RoiViewModule = (() => {
         setTimeout(init, 100);
     }
 
-    return { showRoiView, hideRoiView, refresh, saveSettings, saveAllInvestments, updateMixHint };
+    return { showRoiView, hideRoiView, refresh, saveSettings, saveAllInvestments, updateMixHint, onGasMjChanged };
 })();

@@ -73,6 +73,18 @@ window.SystemGeneralModule = (() => {
     let updateStatusTimer = null;
     let reconnectTimer = null;
 
+    let securityState = {
+        auth_enabled: true,
+        authenticated: false,
+        is_default_password: true,
+        username: "admin",
+        terminal_enabled: false,
+        terminal_db_enabled: false,
+        terminal_env_override: false,
+        updated_at: "",
+    };
+    let pendingSecurityModal = null;
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -231,6 +243,107 @@ window.SystemGeneralModule = (() => {
 
     function buildGeneralPanelHtml() {
         return `
+            <div class="card" id="sys-gen-security-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:14px;">
+                    <div>
+                        <h2 style="margin:0; border:none; padding:0;">🔐 Biztonság, Jelszóvédelem & Terminál Hozzáférés</h2>
+                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted, var(--muted));">
+                            Belépési jelszó kezelése, a jelszavas védelem és a beépített terminál biztonságos ki-/bekapcsolása.
+                        </p>
+                    </div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span id="sys-sec-status-badge" class="badge" style="padding:5px 11px;">⏳ Ellenőrzés...</span>
+                        <button type="button" id="sys-sec-logout-btn" class="btn btn-secondary" style="display:none; padding:6px 12px; font-size:0.82rem;" onclick="SystemGeneralModule.logoutSession()">
+                            🔒 Kijelentkezés
+                        </button>
+                    </div>
+                </div>
+
+                <div id="sys-sec-default-alert" style="display:none; margin-bottom:14px; padding:12px 14px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.48); color:#fbbf24; font-size:0.85rem; line-height:1.5;">
+                    ⚠️ <strong>Alapértelmezett jelszó (<code>admin</code> / <code>admin1234</code>) van használatban!</strong><br>
+                    Kérjük, változtasd meg a jelszót legalább 8 karakteres egyedi jelszóra. Amíg az alapjelszó aktív, a jelszavas beléptetés <strong>nem kapcsolható ki</strong> és a beépített terminál <strong>nem engedélyezhető</strong>.
+                </div>
+
+                <!-- 1. Jelszócsere űrlap -->
+                <div class="sub-form-panel" style="margin-top:0; margin-bottom:14px;">
+                    <div style="font-size:0.88rem; font-weight:700; color:var(--accent); margin-bottom:10px;">
+                        🔑 Jelszó és felhasználónév megváltoztatása
+                    </div>
+                    <form id="sys-sec-pw-form" onsubmit="SystemGeneralModule.submitPasswordChange(event)" autocomplete="off">
+                        <div class="grid-4" style="gap:10px;">
+                            <div class="field">
+                                <label for="sys-sec-username">Felhasználónév</label>
+                                <input type="text" id="sys-sec-username" autocomplete="username" placeholder="admin" minlength="3" maxlength="40" required>
+                            </div>
+                            <div class="field">
+                                <label for="sys-sec-cur-pw">Jelenlegi jelszó</label>
+                                <input type="password" id="sys-sec-cur-pw" autocomplete="current-password" placeholder="Jelenlegi jelszó" required>
+                            </div>
+                            <div class="field">
+                                <label for="sys-sec-new-pw">Új jelszó (min. 8 karakter)</label>
+                                <input type="password" id="sys-sec-new-pw" autocomplete="new-password" placeholder="Új egyedi jelszó" minlength="8" required>
+                            </div>
+                            <div class="field">
+                                <label for="sys-sec-confirm-pw">Új jelszó megerősítése</label>
+                                <input type="password" id="sys-sec-confirm-pw" autocomplete="new-password" placeholder="Új jelszó újra" minlength="8" required>
+                            </div>
+                        </div>
+                        <div id="sys-sec-pw-msg" style="display:none; margin-top:10px; padding:8px 11px; border-radius:6px; font-size:0.82rem; font-weight:600;"></div>
+                        <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <span style="font-size:0.76rem; color:var(--muted);">
+                                A jelszó sózott <code>PBKDF2-SHA256</code> lenyomatként tárolódik; csere után a többi böngésző munkamenete érvénytelenné válik.
+                            </span>
+                            <button type="submit" id="sys-sec-pw-btn" class="btn">🔑 Jelszó megváltoztatása</button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- 2. Biztonsági kapcsolók -->
+                <div class="grid-2" style="gap:12px;">
+                    <div style="background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:14px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                            <div>
+                                <div style="font-weight:700; font-size:0.92rem;">🛡️ Jelszavas beléptetés</div>
+                                <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;">
+                                    Védi a webes felületet és az összes API végpontot.
+                                </div>
+                            </div>
+                            <label id="sys-sec-auth-switch-wrap" style="display:inline-flex; align-items:center; cursor:pointer; user-select:none;">
+                                <input type="checkbox" id="sys-sec-auth-checkbox" style="display:none;" onchange="SystemGeneralModule.onAuthToggleRequested(this.checked)">
+                                <span id="sys-sec-auth-track" style="position:relative; display:inline-block; width:48px; height:26px; border-radius:999px; background:var(--ha-primary, #0ea5e9); transition:background 0.2s ease;">
+                                    <span id="sys-sec-auth-thumb" style="position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#ffffff; transition:transform 0.2s ease; box-shadow:0 1px 3px rgba(0,0,0,0.4);"></span>
+                                </span>
+                            </label>
+                        </div>
+                        <div style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:5px;">
+                            <div><span id="sys-sec-auth-badge" class="badge badge-central" style="padding:4px 9px;">🟢 Aktív</span></div>
+                            <div id="sys-sec-auth-lock-note" style="font-size:0.75rem; color:var(--muted);"></div>
+                        </div>
+                    </div>
+
+                    <div style="background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:14px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                            <div>
+                                <div style="font-weight:700; font-size:0.92rem;">💻 Beépített terminálparancsok</div>
+                                <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;">
+                                    Rendszerparancsok futtatása a Terminál fülről (magas kockázat).
+                                </div>
+                            </div>
+                            <label id="sys-sec-term-switch-wrap" style="display:inline-flex; align-items:center; cursor:pointer; user-select:none;">
+                                <input type="checkbox" id="sys-sec-term-checkbox" style="display:none;" onchange="SystemGeneralModule.onTerminalToggleRequested(this.checked)">
+                                <span id="sys-sec-term-track" style="position:relative; display:inline-block; width:48px; height:26px; border-radius:999px; background:rgba(148,163,184,0.28); transition:background 0.2s ease;">
+                                    <span id="sys-sec-term-thumb" style="position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#ffffff; transition:transform 0.2s ease; box-shadow:0 1px 3px rgba(0,0,0,0.4);"></span>
+                                </span>
+                            </label>
+                        </div>
+                        <div style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:5px;">
+                            <div><span id="sys-sec-term-badge" class="badge" style="padding:4px 9px;">🔒 Letiltva</span></div>
+                            <div id="sys-sec-term-lock-note" style="font-size:0.75rem; color:var(--muted);"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
                     <div>
@@ -267,6 +380,506 @@ window.SystemGeneralModule = (() => {
                 <div id="sys-gen-skins-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap:14px;"></div>
             </div>
         `;
+    }
+
+
+    function ensureSecurityModalDom() {
+        if (document.getElementById("sys-sec-modal")) return;
+        const modal = document.createElement("div");
+        modal.id = "sys-sec-modal";
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.style.cssText =
+            "position:fixed; inset:0; z-index:10100; display:none; align-items:center; justify-content:center; padding:18px; background:rgba(9,13,22,0.74); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px);";
+
+        modal.innerHTML = `
+            <div id="sys-sec-modal-box" style="width:100%; max-width:460px; background:var(--card, #1c232d); border:1px solid var(--border, #2d3748); border-radius:12px; padding:22px; box-shadow:0 22px 55px rgba(0,0,0,0.6); color:var(--text, #e2e8f0);">
+                <h3 id="sys-sec-modal-title" style="margin:0 0 10px 0; font-size:1.08rem;">⚠️ Biztonsági megerősítés</h3>
+                <div id="sys-sec-modal-warning" style="padding:11px 13px; border-radius:8px; font-size:0.83rem; line-height:1.5; margin-bottom:14px;"></div>
+
+                <label id="sys-sec-modal-risk-wrap" style="display:flex; align-items:flex-start; gap:9px; font-size:0.83rem; cursor:pointer; color:var(--text); margin-bottom:14px; user-select:none;">
+                    <input type="checkbox" id="sys-sec-modal-risk-chk" style="margin-top:3px; width:auto;">
+                    <span id="sys-sec-modal-risk-label">Megértettem és vállalom a fenti biztonsági kockázatot.</span>
+                </label>
+
+                <div class="field" style="margin-bottom:12px;">
+                    <label for="sys-sec-modal-pw">Aktuális jelszó megadása (kötelező)</label>
+                    <input type="password" id="sys-sec-modal-pw" autocomplete="current-password" placeholder="Add meg az aktuális jelszavad..." onkeydown="if(event.key==='Enter'){event.preventDefault();SystemGeneralModule.confirmSecurityModal();}">
+                </div>
+
+                <div id="sys-sec-modal-err" style="display:none; margin-bottom:12px; padding:8px 10px; border-radius:6px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.45); color:#f87171; font-size:0.81rem; font-weight:600;"></div>
+
+                <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:6px;">
+                    <button type="button" class="btn btn-secondary" onclick="SystemGeneralModule.closeSecurityModal()">Mégse</button>
+                    <button type="button" id="sys-sec-modal-confirm-btn" class="btn" onclick="SystemGeneralModule.confirmSecurityModal()">Megerősítés</button>
+                </div>
+            </div>
+        `;
+
+        modal.addEventListener("click", (ev) => {
+            if (ev.target === modal) {
+                closeSecurityModal();
+            }
+        });
+        document.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape" && pendingSecurityModal) {
+                closeSecurityModal();
+            }
+        });
+
+        document.body.appendChild(modal);
+    }
+
+    function updateSecurityUiState(statusData) {
+        if (statusData && typeof statusData === "object") {
+            securityState = Object.assign({}, securityState, statusData);
+        }
+
+        const isDefault = Boolean(securityState.is_default_password);
+        const authEn = Boolean(securityState.auth_enabled);
+        const termEn = Boolean(securityState.terminal_enabled);
+        const termDbEn = Boolean(securityState.terminal_db_enabled);
+        const termEnv = Boolean(securityState.terminal_env_override);
+        const authed = Boolean(securityState.authenticated);
+
+        const badge = document.getElementById("sys-sec-status-badge");
+        const logoutBtn = document.getElementById("sys-sec-logout-btn");
+        const defAlert = document.getElementById("sys-sec-default-alert");
+        const userInp = document.getElementById("sys-sec-username");
+
+        if (badge) {
+            if (isDefault) {
+                badge.className = "badge badge-win";
+                badge.style.background = "";
+                badge.style.color = "";
+                badge.textContent = "⚠️ Alapértelmezett jelszó aktív";
+            } else if (authEn) {
+                badge.className = "badge badge-central";
+                badge.style.background = "";
+                badge.style.color = "";
+                badge.textContent = `🔒 Védett (${securityState.username || "admin"})`;
+            } else {
+                badge.className = "badge";
+                badge.style.background = "rgba(239,68,68,0.18)";
+                badge.style.color = "#f87171";
+                badge.textContent = "⚠️ Jelszóvédelem kikapcsolva";
+            }
+        }
+
+        if (logoutBtn) {
+            logoutBtn.style.display = (authEn && authed) ? "inline-flex" : "none";
+        }
+        if (defAlert) {
+            defAlert.style.display = isDefault ? "block" : "none";
+        }
+        if (userInp && !userInp.matches(":focus") && securityState.username) {
+            userInp.value = securityState.username;
+        }
+
+        // Jelszavas beléptetés kapcsoló
+        const authChk = document.getElementById("sys-sec-auth-checkbox");
+        const authWrap = document.getElementById("sys-sec-auth-switch-wrap");
+        const authTrack = document.getElementById("sys-sec-auth-track");
+        const authThumb = document.getElementById("sys-sec-auth-thumb");
+        const authBadge = document.getElementById("sys-sec-auth-badge");
+        const authNote = document.getElementById("sys-sec-auth-lock-note");
+
+        if (authChk) {
+            authChk.checked = authEn;
+            authChk.disabled = isDefault;
+        }
+        if (authWrap) {
+            authWrap.style.opacity = isDefault ? "0.45" : "1";
+            authWrap.style.cursor = isDefault ? "not-allowed" : "pointer";
+            authWrap.title = isDefault ? "Előbb változtasd meg az alapértelmezett jelszót!" : "";
+        }
+        if (authTrack) {
+            authTrack.style.background = authEn ? "var(--ha-primary, #0ea5e9)" : "rgba(148,163,184,0.28)";
+        }
+        if (authThumb) {
+            authThumb.style.transform = authEn ? "translateX(22px)" : "translateX(0px)";
+        }
+        if (authBadge) {
+            if (authEn) {
+                authBadge.className = "badge badge-central";
+                authBadge.style.background = "";
+                authBadge.style.color = "";
+                authBadge.textContent = "🟢 Jelszavas beléptetés aktív";
+            } else {
+                authBadge.className = "badge";
+                authBadge.style.background = "rgba(239,68,68,0.18)";
+                authBadge.style.color = "#f87171";
+                authBadge.textContent = "⚠️ Kikapcsolva (nyitott hozzáférés)";
+            }
+        }
+        if (authNote) {
+            authNote.textContent = isDefault
+                ? "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem kapcsolható ki."
+                : (authEn
+                    ? "Kikapcsolásához az aktuális jelszó és biztonsági jóváhagyás szükséges."
+                    : "Bármikor visszakapcsolható az aktuális jelszó megadásával.");
+        }
+
+        // Terminál kapcsoló
+        const termChk = document.getElementById("sys-sec-term-checkbox");
+        const termWrap = document.getElementById("sys-sec-term-switch-wrap");
+        const termTrack = document.getElementById("sys-sec-term-track");
+        const termThumb = document.getElementById("sys-sec-term-thumb");
+        const termBadge = document.getElementById("sys-sec-term-badge");
+        const termNote = document.getElementById("sys-sec-term-lock-note");
+
+        if (termChk) {
+            termChk.checked = termEn;
+            termChk.disabled = isDefault;
+        }
+        if (termWrap) {
+            termWrap.style.opacity = isDefault ? "0.45" : "1";
+            termWrap.style.cursor = isDefault ? "not-allowed" : "pointer";
+            termWrap.title = isDefault ? "Előbb változtasd meg az alapértelmezett jelszót!" : "";
+        }
+        if (termTrack) {
+            termTrack.style.background = termEn ? "#f59e0b" : "rgba(148,163,184,0.28)";
+        }
+        if (termThumb) {
+            termThumb.style.transform = termEn ? "translateX(22px)" : "translateX(0px)";
+        }
+        if (termBadge) {
+            if (termEn) {
+                termBadge.className = "badge badge-win";
+                termBadge.textContent = termEnv && !termDbEn
+                    ? "⚠️ Engedélyezve (ENERGY_ENABLE_TERMINAL=1)"
+                    : "⚠️ Terminál engedélyezve";
+            } else {
+                termBadge.className = "badge";
+                termBadge.textContent = "🔒 Letiltva (ajánlott)";
+            }
+        }
+        if (termNote) {
+            if (isDefault) {
+                termNote.textContent = "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem engedélyezhető.";
+            } else if (termEnv && !termDbEn) {
+                termNote.textContent = "A szerveren az ENERGY_ENABLE_TERMINAL=1 környezeti változó felülbírálja a tiltást.";
+            } else if (termEn) {
+                termNote.textContent = "⚠️ Webes shell parancsfuttatás aktív — használat után ajánlott letiltani.";
+            } else {
+                termNote.textContent = "Engedélyezéséhez az aktuális jelszó és biztonsági jóváhagyás szükséges.";
+            }
+        }
+    }
+
+    async function refreshSecurityStatus() {
+        try {
+            if (window.AuthOverlayModule && typeof window.AuthOverlayModule.refreshStatus === "function") {
+                const st = await window.AuthOverlayModule.refreshStatus(false);
+                updateSecurityUiState(st);
+                return st;
+            }
+            const res = await fetch(`/api/auth/status?_t=${Date.now()}`, { cache: "no-store" });
+            if (res.ok) {
+                const st = await res.json();
+                updateSecurityUiState(st);
+                return st;
+            }
+        } catch (err) {
+            console.error("Biztonsági állapot lekérdezési hiba:", err);
+        }
+        return securityState;
+    }
+
+    function setPwMessage(msg, isError = false) {
+        const el = document.getElementById("sys-sec-pw-msg");
+        if (!el) return;
+        if (!msg) {
+            el.style.display = "none";
+            el.textContent = "";
+            return;
+        }
+        el.style.display = "block";
+        el.textContent = msg;
+        if (isError) {
+            el.style.background = "rgba(239,68,68,0.14)";
+            el.style.border = "1px solid rgba(239,68,68,0.45)";
+            el.style.color = "#f87171";
+        } else {
+            el.style.background = "rgba(16,185,129,0.14)";
+            el.style.border = "1px solid rgba(16,185,129,0.45)";
+            el.style.color = "#34d399";
+        }
+    }
+
+    async function submitPasswordChange(ev) {
+        if (ev) ev.preventDefault();
+        setPwMessage("");
+
+        const userInp = document.getElementById("sys-sec-username");
+        const curInp = document.getElementById("sys-sec-cur-pw");
+        const newInp = document.getElementById("sys-sec-new-pw");
+        const confInp = document.getElementById("sys-sec-confirm-pw");
+        const btn = document.getElementById("sys-sec-pw-btn");
+
+        const newUsername = (userInp ? userInp.value : "").trim();
+        const curPw = curInp ? curInp.value : "";
+        const newPw = newInp ? newInp.value : "";
+        const confPw = confInp ? confInp.value : "";
+
+        if (newUsername.length < 3) {
+            setPwMessage("A felhasználónév legalább 3 karakter hosszú legyen.", true);
+            return;
+        }
+        if (!curPw) {
+            setPwMessage("Add meg a jelenlegi jelszavad!", true);
+            return;
+        }
+        if (newPw.length < 8) {
+            setPwMessage("Az új jelszónak legalább 8 karakter hosszúnak kell lennie.", true);
+            return;
+        }
+        if (newPw === "admin1234") {
+            setPwMessage("Az új jelszó nem lehet az alapértelmezett (admin1234) jelszó.", true);
+            return;
+        }
+        if (newPw !== confPw) {
+            setPwMessage("Az új jelszó és a megerősítés nem egyezik.", true);
+            return;
+        }
+
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "⏳ Mentés...";
+        }
+
+        try {
+            const res = await fetch("/api/auth/change-password", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({
+                    current_password: curPw,
+                    new_password: newPw,
+                    new_username: newUsername,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                setPwMessage(data.detail || "Nem sikerült megváltoztatni a jelszót.", true);
+                return;
+            }
+
+            if (curInp) curInp.value = "";
+            if (newInp) newInp.value = "";
+            if (confInp) confInp.value = "";
+
+            setPwMessage("✅ A jelszó sikeresen megváltoztatva! A biztonsági kapcsolók feloldódtak.", false);
+            if (typeof showToast === "function") {
+                showToast("✅ Jelszó sikeresen megváltoztatva!");
+            }
+            await refreshSecurityStatus();
+        } catch (err) {
+            setPwMessage(`Hálózati hiba: ${err.message}`, true);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = "🔑 Jelszó megváltoztatása";
+            }
+        }
+    }
+
+    function openSecurityModal(feature, targetEnabled) {
+        ensureSecurityModalDom();
+        pendingSecurityModal = { feature, targetEnabled: Boolean(targetEnabled) };
+
+        const modal = document.getElementById("sys-sec-modal");
+        const box = document.getElementById("sys-sec-modal-box");
+        const titleEl = document.getElementById("sys-sec-modal-title");
+        const warnEl = document.getElementById("sys-sec-modal-warning");
+        const riskWrap = document.getElementById("sys-sec-modal-risk-wrap");
+        const riskChk = document.getElementById("sys-sec-modal-risk-chk");
+        const riskLbl = document.getElementById("sys-sec-modal-risk-label");
+        const pwInp = document.getElementById("sys-sec-modal-pw");
+        const errEl = document.getElementById("sys-sec-modal-err");
+        const confirmBtn = document.getElementById("sys-sec-modal-confirm-btn");
+
+        const isHighRisk =
+            (feature === "auth" && !targetEnabled) ||
+            (feature === "terminal" && targetEnabled);
+
+        if (feature === "auth" && !targetEnabled) {
+            titleEl.textContent = "⚠️ Biztonsági kockázat — Jelszóvédelem kikapcsolása";
+            warnEl.innerHTML =
+                "<strong>FIGYELEM! Ez jelentős biztonsági kockázattal jár.</strong><br>" +
+                "Ha kikapcsolod a jelszavas beléptetést, bárki, aki eléri ezt a hálózati címet (helyi hálózaton vagy internetről), jelszó nélkül megtekintheti az adatokat és módosíthatja az alkalmazás beállításait.<br>" +
+                "Csak teljesen zárt, megbízható hálózatban kapcsold ki!";
+            riskLbl.textContent = "Megértettem a biztonsági kockázatot, és vállalom a jelszavas beléptetés kikapcsolását.";
+            confirmBtn.textContent = "⚠️ Védelem kikapcsolása";
+            confirmBtn.className = "btn btn-danger-solid";
+        } else if (feature === "auth" && targetEnabled) {
+            titleEl.textContent = "🔒 Jelszavas beléptetés bekapcsolása";
+            warnEl.innerHTML =
+                "A webes felület és az API végpontok ismét csak felhasználónévvel és jelszóval lesznek elérhetők.<br>" +
+                "A bekapcsoláshoz erősítsd meg az aktuális jelszavad.";
+            riskLbl.textContent = "Megerősítem a jelszavas védelem bekapcsolását.";
+            confirmBtn.textContent = "🔒 Védelem bekapcsolása";
+            confirmBtn.className = "btn";
+        } else if (feature === "terminal" && targetEnabled) {
+            titleEl.textContent = "🚨 Magas biztonsági kockázat — Terminál engedélyezése";
+            warnEl.innerHTML =
+                "<strong>FIGYELEM! A beépített terminál teljes parancssori (shell) hozzáférést ad a kiszolgáló géphez.</strong><br>" +
+                "A Terminál fülről tetszőleges operációs rendszer parancs futtatható, amellyel fájlok törölhetők, módosíthatók vagy idegen programok indíthatók.<br>" +
+                "Csak akkor engedélyezd, ha valóban szükséged van rá, és erős jelszó védi a felületet!";
+            riskLbl.textContent = "Megértettem, hogy a terminál teljes hozzáférést ad a géphez, és vállalom a biztonsági kockázatot.";
+            confirmBtn.textContent = "⚠️ Terminál engedélyezése";
+            confirmBtn.className = "btn btn-danger-solid";
+        } else {
+            titleEl.textContent = "🛡️ Beépített terminál letiltása";
+            warnEl.innerHTML =
+                "A webes terminálparancsok futtatása le lesz tiltva (ajánlott alapállapot).<br>" +
+                "A módosításhoz add meg az aktuális jelszavad.";
+            riskLbl.textContent = "Megerősítem a terminál letiltását.";
+            confirmBtn.textContent = "🛡️ Terminál letiltása";
+            confirmBtn.className = "btn";
+        }
+
+        if (isHighRisk) {
+            warnEl.style.background = "rgba(239,68,68,0.13)";
+            warnEl.style.border = "1px solid rgba(239,68,68,0.45)";
+            warnEl.style.color = "#fca5a5";
+            if (box) box.style.borderColor = "rgba(239,68,68,0.55)";
+            if (riskWrap) riskWrap.style.display = "flex";
+        } else {
+            warnEl.style.background = "rgba(14,165,233,0.10)";
+            warnEl.style.border = "1px solid rgba(14,165,233,0.38)";
+            warnEl.style.color = "var(--text, #e2e8f0)";
+            if (box) box.style.borderColor = "var(--border, #2d3748)";
+            if (riskWrap) riskWrap.style.display = "none";
+        }
+
+        if (riskChk) riskChk.checked = !isHighRisk;
+        if (pwInp) pwInp.value = "";
+        if (errEl) {
+            errEl.style.display = "none";
+            errEl.textContent = "";
+        }
+        if (modal) modal.style.display = "flex";
+        setTimeout(() => {
+            if (pwInp) pwInp.focus();
+        }, 60);
+    }
+
+    function closeSecurityModal() {
+        pendingSecurityModal = null;
+        const modal = document.getElementById("sys-sec-modal");
+        const pwInp = document.getElementById("sys-sec-modal-pw");
+        if (pwInp) pwInp.value = "";
+        if (modal) modal.style.display = "none";
+        updateSecurityUiState();
+    }
+
+    async function confirmSecurityModal() {
+        if (!pendingSecurityModal) return;
+        const { feature, targetEnabled } = pendingSecurityModal;
+
+        const riskChk = document.getElementById("sys-sec-modal-risk-chk");
+        const pwInp = document.getElementById("sys-sec-modal-pw");
+        const errEl = document.getElementById("sys-sec-modal-err");
+        const btn = document.getElementById("sys-sec-modal-confirm-btn");
+
+        const isHighRisk =
+            (feature === "auth" && !targetEnabled) ||
+            (feature === "terminal" && targetEnabled);
+        const riskAck = Boolean(riskChk && riskChk.checked);
+        const pw = pwInp ? pwInp.value : "";
+
+        const showModalErr = (msg) => {
+            if (!errEl) return;
+            errEl.textContent = msg;
+            errEl.style.display = "block";
+        };
+
+        if (isHighRisk && !riskAck) {
+            showModalErr("A folytatáshoz pipáld be a biztonsági kockázat elfogadását!");
+            return;
+        }
+        if (!pw) {
+            showModalErr("Add meg az aktuális jelszavad a módosításhoz!");
+            if (pwInp) pwInp.focus();
+            return;
+        }
+
+        if (errEl) errEl.style.display = "none";
+        const origText = btn ? btn.textContent : "";
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "⏳ Feldolgozás...";
+        }
+
+        const endpoint = feature === "auth" ? "/api/auth/toggle-auth" : "/api/auth/toggle-terminal";
+        try {
+            const res = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({
+                    enabled: targetEnabled,
+                    current_password: pw,
+                    risk_acknowledged: riskAck || !isHighRisk,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                showModalErr(data.detail || "A módosítás sikertelen.");
+                if (pwInp) {
+                    pwInp.value = "";
+                    pwInp.focus();
+                }
+                return;
+            }
+
+            closeSecurityModal();
+            await refreshSecurityStatus();
+            if (typeof showToast === "function") {
+                showToast(`✅ ${data.message || "Beállítás frissítve."}`);
+            }
+        } catch (err) {
+            showModalErr(`Hálózati hiba: ${err.message}`);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = origText;
+            }
+        }
+    }
+
+    function onAuthToggleRequested(desiredChecked) {
+        // Vizuálisan visszaállítjuk az aktuális szerverállapotra, amíg a modális megerősítés le nem zajlik
+        updateSecurityUiState();
+        if (securityState.is_default_password) {
+            if (typeof showToast === "function") {
+                showToast("⚠️ Előbb változtasd meg az alapértelmezett jelszót (admin1234)!");
+            }
+            return;
+        }
+        openSecurityModal("auth", Boolean(desiredChecked));
+    }
+
+    function onTerminalToggleRequested(desiredChecked) {
+        updateSecurityUiState();
+        if (securityState.is_default_password) {
+            if (typeof showToast === "function") {
+                showToast("⚠️ Előbb változtasd meg az alapértelmezett jelszót (admin1234)!");
+            }
+            return;
+        }
+        openSecurityModal("terminal", Boolean(desiredChecked));
+    }
+
+    function logoutSession() {
+        if (window.AuthOverlayModule && typeof window.AuthOverlayModule.logout === "function") {
+            window.AuthOverlayModule.logout();
+            return;
+        }
+        fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).then(() => {
+            window.location.reload();
+        });
     }
 
     function buildUpdatePanelHtml() {
@@ -640,6 +1253,8 @@ window.SystemGeneralModule = (() => {
         generalPanelEl.style.display = "block";
         updateLiveUiState();
         renderSkinCards();
+        updateSecurityUiState(window.__eaAuthStatus || null);
+        refreshSecurityStatus();
     }
 
     function hideGeneralTab() {
@@ -784,6 +1399,16 @@ window.SystemGeneralModule = (() => {
             renderUpdateInfo(window.__eaUpdateStatus);
         }
 
+        // Szinkron az auth_overlay.js biztonsági állapotával
+        window.addEventListener("ea-auth-status", (ev) => {
+            if (ev && ev.detail) {
+                updateSecurityUiState(ev.detail);
+            }
+        });
+        if (window.__eaAuthStatus) {
+            updateSecurityUiState(window.__eaAuthStatus);
+        }
+
         showGeneralTab();
     }
 
@@ -813,5 +1438,12 @@ window.SystemGeneralModule = (() => {
         startUpdateApply,
         getSavedSkin,
         isLiveRefreshEnabled,
+        refreshSecurityStatus,
+        submitPasswordChange,
+        onAuthToggleRequested,
+        onTerminalToggleRequested,
+        confirmSecurityModal,
+        closeSecurityModal,
+        logoutSession,
     };
 })();

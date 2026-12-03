@@ -3,7 +3,13 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter
 
-from core_engine.ha_processor import detect_unmeasured_heat_sources, ensure_telemetry_tables
+from core_engine.ha_processor import (
+    compute_gas_useful_heat_kwh,
+    compute_meter_delta,
+    detect_unmeasured_heat_sources,
+    ensure_telemetry_tables,
+    load_gas_heating_params,
+)
 from core_engine.heating_physics import (
     ensure_hvac_power_tables,
     estimate_cop_for_outdoor_temp,
@@ -19,8 +25,13 @@ from core_engine.param_calibrator import (
     run_full_calibration,
 )
 from web_ui.dashboard.common import load_dashboard_context, safe_float
+from web_ui.dashboard.energy_costs_routes import (
+    ensure_energy_cost_tables,
+    load_energy_cost_settings,
+)
 from web_ui.dashboard.roi_routes import (
     attach_roi_to_rec,
+    classify_heat_generators,
     compute_heating_economics,
     compute_telemetry_heating_mix,
     ensure_roi_tables,
@@ -416,8 +427,10 @@ def _analyze_telemetry_samples(
     tot_grid_imp_kwh = sum(safe_float(d.get("grid_import_kwh")) or 0.0 for d in daily_rows)
     tot_grid_exp_kwh = sum(safe_float(d.get("grid_export_kwh")) or 0.0 for d in daily_rows)
     tot_hvac_elec_kwh = sum(safe_float(d.get("hvac_elec_kwh")) or 0.0 for d in daily_rows)
+    tot_gas_consumed_m3 = sum(safe_float(d.get("gas_consumed_m3")) or 0.0 for d in daily_rows)
+    tot_gas_thermal_kwh = sum(safe_float(d.get("gas_thermal_kwh")) or 0.0 for d in daily_rows)
 
-    # Konfigurációs szintű hiányos hőmérés ellenőrzése (pl. vízoldali mérés nélküli gázkazán, kandalló)
+    # Konfigurációs szintű hiányos hőmérés ellenőrzése (gázórás gázkazán már mértnek számít)
     cfg_unmeasured, unmeasured_reasons = detect_unmeasured_heat_sources(conn)
 
     # Becsült SCOP régi (hvac_thermal_kw nélküli) mintákhoz
@@ -438,24 +451,22 @@ def _analyze_telemetry_samples(
         except sqlite3.Error:
             gen_list = []
 
-    def _g_blob(g: Dict[str, Any]) -> str:
-        return " ".join(
-            str(g.get(k) or "")
-            for k in ("category", "generator_type", "sub_type", "name", "type")
-        ).lower()
+    gen_flags = classify_heat_generators(gen_list)
+    has_wood_cfg = gen_flags["has_wood"]
+    has_gas_cfg = gen_flags["has_gas"]
+    has_direct_cfg = gen_flags["has_direct_elec"]
+    has_ac_cfg = gen_flags["has_ac"]
 
-    has_direct_cfg = any(
-        any(k in _g_blob(g) for k in ("electric_convector", "infrared_panel", "electric_fan", "convector", "konvektor", "infrared", "infra", "hősugárzó", "resistive"))
-        for g in gen_list
-    )
-    has_ac_cfg = any(
-        (not any(k in _g_blob(g) for k in ("electric_convector", "infrared_panel", "electric_fan", "convector", "konvektor", "infrared", "infra", "hősugárzó")))
-        and (
-            str(g.get("category") or "").strip().lower() in ("ac", "heat_pump")
-            or any(k in _g_blob(g) for k in ("klíma", "klima", "aux", "hőszivattyú", "heat_pump"))
-        )
-        for g in gen_list
-    )
+    gas_params = load_gas_heating_params(conn)
+    if roi_cfg:
+        if safe_float(roi_cfg.get("gas_calorific_kwh_per_m3")):
+            gas_params["gas_calorific_kwh_per_m3"] = float(roi_cfg["gas_calorific_kwh_per_m3"])
+        if safe_float(roi_cfg.get("gas_boiler_eff_pct")):
+            gas_params["gas_boiler_eff_pct"] = float(roi_cfg["gas_boiler_eff_pct"])
+        if roi_cfg.get("gas_non_heating_m3_per_day") is not None:
+            gas_params["gas_non_heating_m3_per_day"] = max(
+                0.0, float(safe_float(roi_cfg.get("gas_non_heating_m3_per_day")) or 0.0)
+            )
 
     snap_cols = {
         r[1] for r in conn.execute("PRAGMA table_info(telemetry_snapshots)").fetchall()
@@ -464,9 +475,11 @@ def _analyze_telemetry_samples(
     has_ac_pwr_col = "ac_power_w" in snap_cols
     has_dir_pwr_col = "direct_elec_power_w" in snap_cols
     has_unmeas_col = "unmeasured_heat" in snap_cols
+    has_gas_meter_col = "gas_meter_m3" in snap_cols
+    has_gas_delta_col = "gas_delta_m3" in snap_cols
 
     select_cols = ["ts_epoch", "outdoor_temp", "indoor_temp", "circuit_thermal_kw", "hvac_power_w"]
-    for c_opt in ("hvac_thermal_kw", "ac_power_w", "direct_elec_power_w", "unmeasured_heat"):
+    for c_opt in ("hvac_thermal_kw", "ac_power_w", "direct_elec_power_w", "unmeasured_heat", "gas_meter_m3", "gas_delta_m3"):
         if c_opt in snap_cols:
             select_cols.append(c_opt)
 
@@ -480,21 +493,22 @@ def _analyze_telemetry_samples(
     unmeasured_snap_count = 0
     skipped_legacy_ambiguous = 0
 
-    def _resolve_row_heat_kw(row: Dict[str, Any]) -> Tuple[Optional[float], str]:
+    def _resolve_row_heat_parts(row: Dict[str, Any]) -> Tuple[Optional[float], Optional[float], str]:
         """
-        Visszaadja a sor fűtési hőbevitelét (kW) és forrását ('measured' | 'estimated' | 'skip').
-        Elsődlegesen a hvac_thermal_kw értéket használja a hvac_power_w helyett, ne mellette.
+        Külön adja vissza a vízoldali (water_kw) és a helyi villamos/klímás (hvac_kw) fűtési hőbevitelt,
+        valamint a forrás jelölését ('measured' | 'estimated' | 'skip' | 'unmeasured').
+        A szétválasztás biztosítja, hogy a gázóra és a vízkör ne számolódjon duplán.
         """
         nonlocal unmeasured_snap_count, skipped_legacy_ambiguous
 
         t_out = safe_float(row.get("outdoor_temp"))
         t_in = safe_float(row.get("indoor_temp"))
         if t_out is None or t_in is None:
-            return None, "skip"
+            return None, None, "skip"
 
         if has_unmeas_col and row.get("unmeasured_heat") not in (None, "", 0, False, "0"):
             unmeasured_snap_count += 1
-            return None, "unmeasured"
+            return None, None, "unmeasured"
 
         water_kw = max(0.0, safe_float(row.get("circuit_thermal_kw")) or 0.0)
 
@@ -502,7 +516,7 @@ def _analyze_telemetry_samples(
         if has_thermal_col and row.get("hvac_thermal_kw") is not None:
             th_kw = safe_float(row.get("hvac_thermal_kw"))
             if th_kw is not None:
-                return water_kw + max(0.0, th_kw), "measured"
+                return water_kw, max(0.0, th_kw), "measured"
 
         dt_now = t_in - t_out
         hvac_w = max(0.0, safe_float(row.get("hvac_power_w")) or 0.0)
@@ -513,45 +527,42 @@ def _analyze_telemetry_samples(
         ):
             ac_w = max(0.0, safe_float(row.get("ac_power_w")) or 0.0)
             dir_w = max(0.0, safe_float(row.get("direct_elec_power_w")) or 0.0)
-            # Készenléti és hűtési fogyasztás kizárása
             ac_eff_w = ac_w if (ac_w >= 40.0 and dt_now >= 2.0) else 0.0
             dir_eff_w = dir_w if dir_w >= 15.0 else 0.0
-            # Fancoil ventilátor maradék (aktív vízoldali fűtés mellett)
             fan_rem_w = max(0.0, hvac_w - ac_w - dir_w)
             fan_eff_w = fan_rem_w if (water_kw > 0.0 and fan_rem_w >= 10.0) else 0.0
 
             cop_est = estimate_cop_for_outdoor_temp(ac_scop, t_out)
-            q_tot = water_kw + ((ac_eff_w / 1000.0) * cop_est) + (dir_eff_w / 1000.0) + (fan_eff_w / 1000.0)
+            hvac_kw = ((ac_eff_w / 1000.0) * cop_est) + (dir_eff_w / 1000.0) + (fan_eff_w / 1000.0)
             src = "estimated" if ac_eff_w > 0.0 else "measured"
-            return q_tot, src
+            return water_kw, hvac_kw, src
 
         # 3. Nagyon régi minta: csak hvac_power_w létezik
         if hvac_w < 40.0:
-            # Csak vízoldali fűtés vagy készenlét
-            return water_kw, "measured"
+            return water_kw, 0.0, "measured"
 
         if has_ac_cfg and not has_direct_cfg:
             if dt_now >= 2.0:
                 cop_est = estimate_cop_for_outdoor_temp(ac_scop, t_out)
-                return water_kw + ((hvac_w / 1000.0) * cop_est), "estimated"
-            return water_kw, "measured"
+                return water_kw, (hvac_w / 1000.0) * cop_est, "estimated"
+            return water_kw, 0.0, "measured"
 
         if has_direct_cfg and not has_ac_cfg:
-            return water_kw + (hvac_w / 1000.0), "estimated"
+            return water_kw, (hvac_w / 1000.0), "estimated"
 
         # Vegyes vagy ismeretlen régi minta COP-bontás nélkül -> kihagyjuk, új időszak indul
         skipped_legacy_ambiguous += 1
-        return None, "skip"
+        return None, None, "skip"
 
     # Összefüggő időszakokra bontás: adathiánynál, >30 perces ugrásnál vagy nem mérhető mintánál új időszak kezdődik
-    segments: List[List[Tuple[int, float, float, float, str]]] = []
-    cur_seg: List[Tuple[int, float, float, float, str]] = []
+    segments: List[List[Tuple[int, float, float, float, float, str, Optional[float], float]]] = []
+    cur_seg: List[Tuple[int, float, float, float, float, str, Optional[float], float]] = []
     prev_ep: Optional[int] = None
 
     for row in all_snaps:
         ep = int(row["ts_epoch"])
-        q_kw, row_src = _resolve_row_heat_kw(row)
-        if q_kw is None:
+        w_kw, hv_kw, row_src = _resolve_row_heat_parts(row)
+        if w_kw is None or hv_kw is None:
             if cur_seg:
                 segments.append(cur_seg)
                 cur_seg = []
@@ -563,7 +574,10 @@ def _analyze_telemetry_samples(
                 segments.append(cur_seg)
                 cur_seg = []
 
-        cur_seg.append((ep, float(row["indoor_temp"]), float(row["outdoor_temp"]), q_kw, row_src))
+        gm_val = safe_float(row.get("gas_meter_m3")) if has_gas_meter_col else None
+        gd_val = max(0.0, safe_float(row.get("gas_delta_m3")) or 0.0) if has_gas_delta_col else 0.0
+
+        cur_seg.append((ep, float(row["indoor_temp"]), float(row["outdoor_temp"]), w_kw, hv_kw, row_src, gm_val, gd_val))
         prev_ep = ep
 
     if cur_seg:
@@ -577,6 +591,8 @@ def _analyze_telemetry_samples(
     measured_hours = 0.0
     valid_segments_count = 0
     longest_segment_hours = 0.0
+    gas_meter_used = False
+    gas_dedup_applied = False
 
     for seg in segments:
         if len(seg) < 2:
@@ -592,7 +608,9 @@ def _analyze_telemetry_samples(
         t_left_end = t0 + w_sec
         t_right_start = t1 - w_sec
 
-        seg_q_kwh = 0.0
+        seg_water_kwh = 0.0
+        seg_hvac_kwh = 0.0
+        seg_gas_w_m3 = 0.0
         seg_dt_kh = 0.0
         seg_eff_h = 0.0
         seg_raw_h = 0.0
@@ -604,22 +622,38 @@ def _analyze_telemetry_samples(
         t_end_num = 0.0
         t_end_den = 0.0
 
+        last_gm: Optional[float] = seg[0][6]
+
         for i in range(1, len(seg)):
-            ep0, tin0, tout0, q0, src0 = seg[i - 1]
-            ep1, tin1, tout1, q1, src1 = seg[i]
+            ep0, tin0, tout0, w0, hv0, src0, _gm0, _gd0 = seg[i - 1]
+            ep1, tin1, tout1, w1, hv1, src1, gm1, gd1 = seg[i]
             dt_s = float(ep1 - ep0)
             if dt_s <= 0.0 or dt_s > 1800.0:
+                if gm1 is not None:
+                    last_gm = gm1
                 continue
             dt_h = dt_s / 3600.0
             seg_raw_h += dt_h
 
             w_avg = _trapezoid_window_avg_weight(float(ep0), float(ep1), t0, t1, w_sec)
-            q_avg = 0.5 * (q0 + q1)
+            water_avg = 0.5 * (w0 + w1)
+            hvac_avg = 0.5 * (hv0 + hv1)
             dt_avg = 0.5 * ((tin0 - tout0) + (tin1 - tout1))
 
-            seg_q_kwh += w_avg * q_avg * dt_h
+            seg_water_kwh += w_avg * water_avg * dt_h
+            seg_hvac_kwh += w_avg * hvac_avg * dt_h
             seg_dt_kh += w_avg * dt_avg * dt_h
             seg_eff_h += w_avg * dt_h
+
+            # Gázóra számláló különbsége (óracsere/nullázás védelemmel)
+            if gm1 is not None:
+                if last_gm is not None:
+                    g_step_m3, was_reset = compute_meter_delta(last_gm, gm1)
+                    if not was_reset and g_step_m3 > 0.0:
+                        seg_gas_w_m3 += w_avg * g_step_m3
+                last_gm = gm1
+            elif gd1 > 0.0:
+                seg_gas_w_m3 += w_avg * gd1
 
             if src0 == "estimated" or src1 == "estimated":
                 seg_est_h += w_avg * dt_h
@@ -655,6 +689,36 @@ def _analyze_telemetry_samples(
         if avg_seg_dt < 5.0:
             # Túl kicsi kinti–benti hőmérséklet-különbség (átmeneti / nyári időszak)
             continue
+
+        # Gázóra-alapú hasznos hő az összefüggő szakasz egészére (nem fűtési gáz levonásával)
+        _, seg_gas_kwh = compute_gas_useful_heat_kwh(seg_gas_w_m3, seg_eff_h, gas_params)
+
+        # Központi hőösszegzés: ha a gázóra és a vízkör ugyanannak a kazánnak a hőjét méri, csak az egyik számít bele
+        if has_gas_cfg and not has_wood_cfg:
+            if seg_water_kwh > 0.5 and seg_gas_kwh > 0.5:
+                seg_central_kwh = seg_water_kwh
+                gas_dedup_applied = True
+            elif seg_water_kwh > 0.5:
+                seg_central_kwh = seg_water_kwh
+            else:
+                seg_central_kwh = seg_gas_kwh
+                if seg_gas_kwh > 0.05:
+                    gas_meter_used = True
+        elif has_wood_cfg and has_gas_cfg:
+            if seg_water_kwh > 0.5 and seg_gas_kwh > 0.5:
+                seg_central_kwh = max(seg_water_kwh, seg_gas_kwh)
+                gas_dedup_applied = True
+                gas_meter_used = True
+            else:
+                seg_central_kwh = seg_water_kwh + seg_gas_kwh
+                if seg_gas_kwh > 0.05:
+                    gas_meter_used = True
+        else:
+            seg_central_kwh = seg_water_kwh + seg_gas_kwh
+            if seg_gas_kwh > 0.05:
+                gas_meter_used = True
+
+        seg_q_kwh = seg_central_kwh + seg_hvac_kwh
 
         t_in_start = (t_start_num / t_start_den) if t_start_den > 0.0 else seg[0][1]
         t_in_end = (t_end_num / t_end_den) if t_end_den > 0.0 else seg[-1][1]
@@ -720,6 +784,8 @@ def _analyze_telemetry_samples(
         thermal_source_label = "Vegyes (tárolt hő + régi mintákból becsült COP)"
     elif thermal_estimated:
         thermal_source_label = "Becsült (régi mintákból, COP-pal)"
+    elif gas_meter_used and measured_hours > 0.05:
+        thermal_source_label = "Mért / számolt fűtési hő (gázóra + villamos/vízkör)"
     elif measured_hours > 0.05:
         thermal_source_label = "Mért / számolt fűtési hő (hvac_thermal_kw)"
     else:
@@ -758,6 +824,8 @@ def _analyze_telemetry_samples(
         "measurement_incomplete_reasons": unmeasured_reasons,
         "thermal_estimated": thermal_estimated,
         "thermal_source_label": thermal_source_label,
+        "gas_meter_used": gas_meter_used,
+        "gas_dedup_applied": gas_dedup_applied,
         "gains_note": gains_note,
         "model_deviation_pct": model_deviation_pct,
         "averages": {
@@ -783,6 +851,8 @@ def _analyze_telemetry_samples(
             "grid_import_kwh": round(tot_grid_imp_kwh, 2),
             "grid_export_kwh": round(tot_grid_exp_kwh, 2),
             "hvac_elec_kwh": round(tot_hvac_elec_kwh, 2),
+            "gas_consumed_m3": round(tot_gas_consumed_m3, 2),
+            "gas_thermal_kwh": round(tot_gas_thermal_kwh, 2),
             "self_sufficiency_pct": self_sufficiency_avg_pct,
         },
     }
@@ -1220,10 +1290,8 @@ def _build_recommendations(
         }, investments_map, wood_price))
 
     # 10. PV + Hőszivattyú / Klíma Szinergia
-    has_ac_or_hp = any(
-        any(k in str(g.get("generator_type") or g.get("name") or "").lower() for k in ("ac", "klíma", "klima", "aux", "hőszivattyú", "heat_pump"))
-        for g in generators
-    )
+    rec_gen_flags = classify_heat_generators(generators)
+    has_ac_or_hp = rec_gen_flags["has_ac"]
     if pv_kwp > 0.5 and has_ac_or_hp:
         unused_winter_pv = max(
             0.0,
@@ -1231,6 +1299,8 @@ def _build_recommendations(
             - (safe_float(economics.get("pv_used_heating_elec_kwh")) or 0.0),
         )
         shiftable_heat_kwh = round(min(annual_net_heat_kwh * 0.12, max(600.0, unused_winter_pv * 2.5)), 0)
+        gas_price = safe_float(economics.get("gas_ft_per_kwh")) or blended_price
+        displaced_fuel_price = gas_price if (rec_gen_flags["has_gas"] and not rec_gen_flags["has_wood"]) else wood_price
         recs.append(attach_roi_to_rec({
             "rec_key": "pv_ac_synergy",
             "investable": True,
@@ -1243,12 +1313,12 @@ def _build_recommendations(
             ),
             "action": (
                 "HA automatizmussal indítsd el a klímás rásegítést (+1,0–1,5 °C előfűtés) napközben, amikor a PV termelés meghaladja "
-                "a ház terhelését és az akkumulátor töltöttsége magas — így este később kell begyújtani vagy kevesebb pufferhő fogy."
+                "a ház terhelését és az akkumulátor töltöttsége magas — így este kevesebb kazán- vagy gázüzem szükséges."
             ),
             "saving_label": f"~{int(shiftable_heat_kwh):,} kWh/év tüzelőanyag-kiváltás napos téli/átmeneti napokon".replace(",", " "),
             "saved_kwh_y": shiftable_heat_kwh,
             "impact_score": 74,
-        }, investments_map, max(1.0, wood_price - 2.0)))
+        }, investments_map, max(1.0, displaced_fuel_price - 2.0)))
 
     # 11. Empirikus telemetria diagnosztika (hiányos mérés + eltérés kiértékelése)
     if sampling.get("measurement_incomplete"):
@@ -1264,7 +1334,7 @@ def _build_recommendations(
                 "Emiatt a mért W/K érték mesterségesen alacsony lenne, ezért az elemzés kizárólag az épületfizikai modellel számol."
             ),
             "action": (
-                "Vízoldali hőtermelőhöz rendelj előremenő és visszatérő hőmérőt (HA Entitások), "
+                "Vízoldali kazánhoz rendelj előremenő és visszatérő hőmérőt, gázkazánhoz gázóraállás (gas_meter) entitást (HA Entitások), "
                 "helyi hőtermelőkhöz pedig párosíts fogyasztásmérőt vagy termosztát/kapcsoló entitást."
             ),
             "saving_label": "Torzításmentes épületfizikai alapbázis megőrzése",
@@ -1330,6 +1400,7 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         ensure_opening_schema(conn)
         ensure_hvac_power_tables(conn)
         ensure_roi_tables(conn)
+        ensure_energy_cost_tables(conn)
     finally:
         conn.close()
 
@@ -1361,11 +1432,16 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
             building_cfg = {}
 
         roi_cfg = load_roi_settings(conn)
+        energy_cost_cfg = load_energy_cost_settings(conn)
         investments_map = load_roi_investments(conn)
+        rooms_raw = static.get("rooms") or []
+        generators = static.get("heat_generators") or []
 
         telemetry_mix = compute_telemetry_heating_mix(
             conn,
             ac_seasonal_cop=safe_float(roi_cfg.get("ac_seasonal_cop")) or 3.2,
+            generators=generators,
+            roi_cfg=roi_cfg,
         )
 
         room_cals = {
@@ -1374,8 +1450,6 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         }
         h_model_wk = safe_float(sys_cal.get("h_total_wk")) or 0.0
         thermal_mass_kwh_k = safe_float(sys_cal.get("thermal_mass_kwh_k")) or 0.0
-        rooms_raw = static.get("rooms") or []
-        generators = static.get("heat_generators") or []
         sampling = _analyze_telemetry_samples(
             conn,
             h_model_wk,
@@ -1433,28 +1507,11 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
     net_annual_heat_kwh = max(0.0, gross_annual_heat_kwh - passive_solar_gain_kwh)
     specific_net_heat_kwh_m2y = round(net_annual_heat_kwh / area_safe, 1) if heated_area_m2 > 0 else 0.0
 
-    def _gen_blob(g: Dict[str, Any]) -> str:
-        return " ".join(
-            str(g.get(k) or "")
-            for k in ("category", "generator_type", "sub_type", "name", "type")
-        ).lower()
-
-    has_wood = any(
-        any(k in _gen_blob(g) for k in ("wood_boiler", "wood", "tűzifa", "tuzifa", "fatüzel", "vegyes", "pellet", "kazán", "kazan", "biomass"))
-        for g in generators
-    )
-    has_direct_elec = any(
-        any(k in _gen_blob(g) for k in ("electric_convector", "infrared_panel", "electric_fan", "convector", "konvektor", "infrared", "infra", "hősugárzó", "resistive"))
-        for g in generators
-    )
-    has_ac = any(
-        (not any(k in _gen_blob(g) for k in ("electric_convector", "infrared_panel", "electric_fan", "convector", "konvektor", "infrared", "infra", "hősugárzó")))
-        and (
-            str(g.get("category") or "").strip().lower() in ("ac", "heat_pump")
-            or any(k in _gen_blob(g) for k in ("klíma", "klima", "aux", "hőszivattyú", "heat_pump"))
-        )
-        for g in generators
-    )
+    gen_flags = classify_heat_generators(generators)
+    has_wood = gen_flags["has_wood"]
+    has_gas = gen_flags["has_gas"]
+    has_direct_elec = gen_flags["has_direct_elec"]
+    has_ac = gen_flags["has_ac"]
 
     economics = compute_heating_economics(
         roi_cfg=roi_cfg,
@@ -1464,6 +1521,8 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         pv_kwp=pv_kwp,
         net_annual_heat_kwh=net_annual_heat_kwh,
         telemetry_mix=telemetry_mix,
+        has_gas=has_gas,
+        energy_cost_cfg=energy_cost_cfg,
     )
 
     bat_cap_kwh = (

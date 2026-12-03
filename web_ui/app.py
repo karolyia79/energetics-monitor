@@ -12,7 +12,13 @@ from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from web_ui.db_migrator import sync_database
 from web_ui.logger import sys_logger, LOG_PATH
-from web_ui.security import SecurityMiddleware, allowed_hosts, terminal_enabled
+from web_ui.security import (
+    SecurityMiddleware,
+    allowed_hosts,
+    ensure_security_table,
+    security_router,
+    terminal_enabled,
+)
 from core_engine.param_calibrator import (
     compute_effective_opening_specs,
     compute_opening_thermal_specs,
@@ -26,6 +32,8 @@ app = FastAPI(title="Energy Analyzer API")
 app.add_middleware(SecurityMiddleware)
 if allowed_hosts():
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts())
+
+app.include_router(security_router)
 
 from web_ui.ha_routes import router as ha_router
 app.include_router(ha_router)
@@ -45,9 +53,16 @@ app.include_router(entity_grouping_routes.router)
 app.include_router(telemetry_routes.router)
 app.include_router(system_update_routes.router)
 
-from web_ui.dashboard import analysis_routes, roi_routes, charts_routes, pdf_report_routes
+from web_ui.dashboard import (
+    analysis_routes,
+    charts_routes,
+    energy_costs_routes,
+    pdf_report_routes,
+    roi_routes,
+)
 app.include_router(analysis_routes.router, prefix="/api", tags=["Analysis"])
 app.include_router(roi_routes.router, prefix="/api", tags=["ROI"])
+app.include_router(energy_costs_routes.router, prefix="/api", tags=["EnergyCosts"])
 app.include_router(charts_routes.router, prefix="/api", tags=["Charts"])
 app.include_router(pdf_report_routes.router, prefix="/api", tags=["Reports"])
 
@@ -79,6 +94,12 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 try:
     sync_database(DB_PATH, SCHEMA_PATH)
+    _sec_conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    _sec_conn.row_factory = sqlite3.Row
+    try:
+        ensure_security_table(_sec_conn)
+    finally:
+        _sec_conn.close()
 except Exception as e:
     sys_logger.critical(f"Indulási adatbázis-szinkronizációs hiba: {e}", exc_info=True)
     raise
@@ -936,6 +957,12 @@ def force_db_sync():
         try:
             ensure_opening_schema(conn)
             ensure_building_structure_schema(conn)
+            entity_grouping_routes.ensure_entity_grouping_schema(conn)
+            roi_routes.ensure_roi_tables(conn)
+            energy_costs_routes.ensure_energy_cost_tables(conn)
+            ensure_security_table(conn)
+            from core_engine.ha_processor import ensure_telemetry_tables
+            ensure_telemetry_tables(conn)
         finally:
             conn.close()
         return {"status": "ok", "message": "Séma sikeresen szinkronizálva."}
@@ -980,6 +1007,11 @@ def reset_db():
             if os.path.exists(p):
                 os.remove(p)
         sync_database(DB_PATH, SCHEMA_PATH)
+        conn_r = get_db()
+        try:
+            ensure_security_table(conn_r)
+        finally:
+            conn_r.close()
         sys_logger.warning("Az adatbázis teljes visszaállítása (reset) megtörtént a felhasználó által.")
         return {"status": "ok"}
     except Exception as e:
@@ -989,11 +1021,11 @@ def reset_db():
 @app.post("/api/system/terminal")
 def run_terminal_command(cmd: TerminalCommandModel):
     # Tetszőleges shell parancs futtatása = teljes hozzáférés a géphez.
-    # Csak kifejezett engedélyezéssel (ENERGY_ENABLE_TERMINAL=1) érhető el.
+    # Csak megváltoztatott jelszó melletti UI engedélyezéssel vagy ENERGY_ENABLE_TERMINAL=1 változóval érhető el.
     if not terminal_enabled():
         raise HTTPException(
             status_code=403,
-            detail="A beépített terminál le van tiltva. Engedélyezés: ENERGY_ENABLE_TERMINAL=1 környezeti változó.",
+            detail="A beépített terminál le van tiltva. Engedélyezés: Rendszerbeállítások → Általános fül (megváltoztatott jelszóval) vagy ENERGY_ENABLE_TERMINAL=1 környezeti változó.",
         )
     command = cmd.command.strip()
     if not command:

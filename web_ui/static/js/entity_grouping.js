@@ -3,7 +3,7 @@ window.EntityGroupingModule = (() => {
     let observer = null;
     let isEnhancing = false;
     let meta = {
-        groups: ["Napenergia", "Kazánház", "Alapadat", "Hálózati mérő"],
+        groups: ["Napenergia", "Kazánház", "Alapadat", "Hálózati mérő", "Közművek / Mérők"],
         rooms: [],
         room_emitters: [],
         room_generators: [],
@@ -28,6 +28,22 @@ window.EntityGroupingModule = (() => {
         { value: "door_contact", label: "🚪 Ajtó / Garázsajtó nyitásérzékelő (binary_sensor.*)" },
         { value: "device_temp", label: "📟 Eszköz belső hőmérő (csak tájékoztató)" },
         { value: "threshold_thermostat", label: "🎛️ Vezérlő küszöb-termosztát (puffer/retesz)" }
+    ];
+
+    const UTILITY_METER_ROLES = [
+        { value: "gas_meter", label: "🔥 Gázóraállás (m³, növekvő számláló)" },
+        { value: "water_meter", label: "💧 Vízóraállás (m³, növekvő számláló)" },
+        { value: "elec_meter", label: "⚡ Villanyóraállás (kWh, növekvő számláló)" }
+    ];
+
+    const UTILITY_GROUP_KEYS = [
+        "közművek / mérők",
+        "közművek / merok",
+        "kozmuvek / merok",
+        "közművek",
+        "kozmuvek",
+        "mérők",
+        "merok"
     ];
 
     const ROOM_ALIASES = {
@@ -79,10 +95,36 @@ window.EntityGroupingModule = (() => {
             .join("");
     }
 
-    function getTargetGroupsForGroup(groupName) {
+    function getTargetGroupsForGroup(groupName, roleValue = "") {
         const gLow = String(groupName || "").trim().toLowerCase();
+        const rLow = String(roleValue || "").trim().toLowerCase();
         const optGroups = [];
         const matchedRoom = findMatchingRoom(groupName);
+
+        if (rLow === "gas_meter") {
+            const centralGens = meta.central_generators || [];
+            const gasBoilers = centralGens.filter(cg => String(cg.category || "").toLowerCase() === "gas_boiler");
+            const otherCentral = centralGens.filter(cg => String(cg.category || "").toLowerCase() !== "gas_boiler");
+            if (gasBoilers.length > 0) {
+                optGroups.push({
+                    groupLabel: "Gázkazán (gázóra hozzárendelés)",
+                    items: gasBoilers.map(cg => ({
+                        val: `${cg.target_type}:${cg.target_id}`,
+                        label: cg.label
+                    }))
+                });
+            }
+            if (otherCentral.length > 0) {
+                optGroups.push({
+                    groupLabel: "Egyéb központi hőtermelők",
+                    items: otherCentral.map(cg => ({
+                        val: `${cg.target_type}:${cg.target_id}`,
+                        label: cg.label
+                    }))
+                });
+            }
+            return optGroups;
+        }
 
         if (matchedRoom) {
             const roomItems = [];
@@ -147,6 +189,16 @@ window.EntityGroupingModule = (() => {
                     items: centralItems
                 });
             }
+        } else if (UTILITY_GROUP_KEYS.includes(gLow)) {
+            if ((meta.central_generators || []).length > 0) {
+                optGroups.push({
+                    groupLabel: "Központi hőtermelők (pl. gázkazán)",
+                    items: (meta.central_generators || []).map(cg => ({
+                        val: `${cg.target_type}:${cg.target_id}`,
+                        label: cg.label
+                    }))
+                });
+            }
         } else if (!["napenergia", "alapadat", "hálózati mérő", "halozati mero"].includes(gLow)) {
             if ((meta.room_openings || []).length > 0) {
                 optGroups.push({
@@ -171,9 +223,9 @@ window.EntityGroupingModule = (() => {
         return optGroups;
     }
 
-    function populateTargetSelect(selectEl, groupName, selectedVal = "") {
+    function populateTargetSelect(selectEl, groupName, selectedVal = "", roleValue = "") {
         if (!selectEl) return;
-        const optGroups = getTargetGroupsForGroup(groupName);
+        const optGroups = getTargetGroupsForGroup(groupName, roleValue);
         let html = `<option value="">— Általános / Helyiség szintű —</option>`;
         let totalCount = 0;
         let foundSelected = !selectedVal;
@@ -205,6 +257,24 @@ window.EntityGroupingModule = (() => {
         roleSelect.dataset.extraRolesAdded = "1";
 
         const existingValues = new Set(Array.from(roleSelect.options).map(o => o.value));
+
+        const meterGrp = document.createElement("optgroup");
+        meterGrp.label = "Közmű mérőórák (növekvő számláló)";
+        let addedMeter = false;
+        UTILITY_METER_ROLES.forEach(r => {
+            if (!existingValues.has(r.value)) {
+                const opt = document.createElement("option");
+                opt.value = r.value;
+                opt.textContent = r.label;
+                meterGrp.appendChild(opt);
+                existingValues.add(r.value);
+                addedMeter = true;
+            }
+        });
+        if (addedMeter) {
+            roleSelect.appendChild(meterGrp);
+        }
+
         const grp = document.createElement("optgroup");
         grp.label = "Készülék, kapcsoló, nyitásérzékelő és termosztát";
 
@@ -215,6 +285,7 @@ window.EntityGroupingModule = (() => {
                 opt.value = r.value;
                 opt.textContent = r.label;
                 grp.appendChild(opt);
+                existingValues.add(r.value);
                 addedAny = true;
             }
         });
@@ -373,6 +444,23 @@ window.EntityGroupingModule = (() => {
                 const textInputs = Array.from(tr.querySelectorAll("input[type='text'], input:not([type])"));
                 const groupInput = textInputs.find(inp => !inp.classList.contains("ea-unit-input")) || textInputs[0];
 
+                if (roleSelect && roleSelect.dataset.eaRoleListener !== "1") {
+                    roleSelect.dataset.eaRoleListener = "1";
+                    roleSelect.addEventListener("change", () => {
+                        const newRole = roleSelect.value || "";
+                        if (
+                            ["gas_meter", "water_meter", "elec_meter"].includes(newRole) &&
+                            groupInput &&
+                            !groupInput.value.trim()
+                        ) {
+                            groupInput.value = "Közművek / Mérők";
+                        }
+                        const targetSel = tr.querySelector(".ea-target-select");
+                        const curGrp = groupInput ? groupInput.value : "";
+                        populateTargetSelect(targetSel, curGrp, targetSel ? targetSel.value : "", newRole);
+                    });
+                }
+
                 if (groupInput && !groupInput.classList.contains("ea-group-input")) {
                     groupInput.classList.add("ea-group-input");
                     groupInput.setAttribute("list", "ea-standard-groups");
@@ -394,16 +482,19 @@ window.EntityGroupingModule = (() => {
                             refreshToolbarFilterOptions();
                         }
                         const targetSel = tr.querySelector(".ea-target-select");
-                        populateTargetSelect(targetSel, norm, targetSel ? targetSel.value : "");
+                        const curRole = roleSelect ? roleSelect.value : "";
+                        populateTargetSelect(targetSel, norm, targetSel ? targetSel.value : "", curRole);
                     };
 
                     groupInput.addEventListener("change", onGroupChanged);
                     groupInput.addEventListener("input", () => {
                         const targetSel = tr.querySelector(".ea-target-select");
-                        populateTargetSelect(targetSel, groupInput.value, targetSel ? targetSel.value : "");
+                        const curRole = roleSelect ? roleSelect.value : "";
+                        populateTargetSelect(targetSel, groupInput.value, targetSel ? targetSel.value : "", curRole);
                     });
                 }
 
+                const curRoleVal = roleSelect ? roleSelect.value : (saved ? (saved.role || "") : "");
                 const existingTargetTd = tr.querySelector(".ea-target-td");
                 if (!existingTargetTd) {
                     const targetTd = document.createElement("td");
@@ -424,7 +515,7 @@ window.EntityGroupingModule = (() => {
                     const savedTargetVal = (saved && saved.target_type && saved.target_id)
                         ? `${saved.target_type}:${saved.target_id}`
                         : "";
-                    populateTargetSelect(targetSelect, curGroup, savedTargetVal);
+                    populateTargetSelect(targetSelect, curGroup, savedTargetVal, curRoleVal);
                 } else if (forceRefreshTargets) {
                     const targetSelect = existingTargetTd.querySelector(".ea-target-select");
                     if (targetSelect) {
@@ -432,7 +523,7 @@ window.EntityGroupingModule = (() => {
                         const curVal = targetSelect.value || ((saved && saved.target_type && saved.target_id)
                             ? `${saved.target_type}:${saved.target_id}`
                             : "");
-                        populateTargetSelect(targetSelect, curGroup, curVal);
+                        populateTargetSelect(targetSelect, curGroup, curVal, curRoleVal);
                     }
                 }
             });

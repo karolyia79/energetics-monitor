@@ -11,6 +11,7 @@ DEFAULT_SYSTEM_GROUPS = [
     "Kazánház",
     "Alapadat",
     "Hálózati mérő",
+    "Közművek / Mérők",
 ]
 
 GENERATOR_TYPE_LABELS = {
@@ -19,18 +20,29 @@ GENERATOR_TYPE_LABELS = {
     "heat_pump": "Hőszivattyú",
     "wood_boiler": "Vegyes/Fatüzelésű kazán",
     "gas_boiler": "Gázkazán",
+    "electric_boiler": "Elektromos kazán",
     "pellet_boiler": "Pellet kazán",
     "electric_convector": "Elektromos konvektor",
     "infrared_panel": "Infrapanel",
+    "electric_fan": "Elektromos befújós",
     "electric_heater": "Elektromos befújós",
     "electric_fan_heater": "Elektromos befújós",
-    "fireplace": "Kandalló / Kályha",
+    "fireplace": "Kandalló / Cserépkályha",
+}
+
+CENTRAL_GENERATOR_CATEGORIES = {
+    "gas_boiler",
+    "wood_boiler",
+    "electric_boiler",
+    "pellet_boiler",
+    "heat_pump",
 }
 
 EMITTER_TYPE_LABELS = {
     "radiator": "Radiátor",
     "fancoil": "Fancoil",
     "fan_coil": "Fancoil",
+    "underfloor": "Padlófűtés",
     "floor_heating": "Padlófűtés",
     "wall_heating": "Falfűtés",
     "ceiling_heating": "Mennyezetfűtés",
@@ -100,16 +112,21 @@ def _format_emitter_category(row_dict: Dict[str, Any]) -> str:
     return EMITTER_TYPE_LABELS.get(raw.lower(), raw)
 
 
-def _format_generator_category(row_dict: Dict[str, Any]) -> str:
-    raw = str(
-        row_dict.get("generator_type")
-        or row_dict.get("category")
+def _resolve_generator_category_code(row_dict: Dict[str, Any]) -> str:
+    """Elsődlegesen a category mező alapján azonosítja a hőtermelő típusát."""
+    return str(
+        row_dict.get("category")
+        or row_dict.get("generator_type")
         or row_dict.get("type")
         or ""
-    ).strip()
+    ).strip().lower()
+
+
+def _format_generator_category(row_dict: Dict[str, Any]) -> str:
+    raw = _resolve_generator_category_code(row_dict)
     if not raw:
         return "Hőtermelő"
-    return GENERATOR_TYPE_LABELS.get(raw.lower(), raw)
+    return GENERATOR_TYPE_LABELS.get(raw, raw)
 
 
 def _is_central_generator(row_dict: Dict[str, Any]) -> bool:
@@ -121,10 +138,12 @@ def _is_central_generator(row_dict: Dict[str, Any]) -> bool:
     ).strip().lower()
     if scope in ("central", "központi", "kozponti"):
         return True
+    if scope in ("room", "helyiség", "helyiseg"):
+        return False
     if row_dict.get("is_central") in (1, True, "1"):
         return True
-    cat_low = _format_generator_category(row_dict).lower()
-    return "kazán" in cat_low or "kazan" in cat_low
+    cat_code = _resolve_generator_category_code(row_dict)
+    return cat_code in CENTRAL_GENERATOR_CATEGORIES
 
 
 class EntityGroupingUpdateItem(BaseModel):
@@ -230,6 +249,7 @@ def get_grouping_metadata():
                     "target_type": "room_generator",
                     "target_id": int(rd["id"]),
                     "generator_id": gen_id,
+                    "category": _resolve_generator_category_code(gen_def),
                     "room_id": rid,
                     "room_name": rooms_by_id.get(rid, ""),
                     "label": f"{cat_lbl}: {gen_name} ({qty}×, {kw} kW)",
@@ -348,12 +368,15 @@ def get_grouping_metadata():
             })
 
         for gen_id, gen_def in generators_map.items():
+            cat_code = _resolve_generator_category_code(gen_def)
             cat_lbl = _format_generator_category(gen_def)
             gen_name = str(gen_def.get("name") or f"Hőtermelő #{gen_id}")
             kw = gen_def.get("power_kw") or 0
             item_obj = {
                 "target_type": "heat_generator",
                 "target_id": gen_id,
+                "category": cat_code,
+                "scope": str(gen_def.get("scope") or "").strip().lower(),
                 "label": f"{cat_lbl}: {gen_name} ({kw} kW)",
             }
             all_catalog_devices.append(item_obj)

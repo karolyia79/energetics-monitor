@@ -54,6 +54,25 @@ def normalize_energy_kwh(val: Optional[float], unit: str) -> Optional[float]:
         return val / 1000.0
     if u == "mwh":
         return val * 1000.0
+    if u == "mj":
+        return val / 3.6
+    return val
+
+
+def normalize_volume_m3(val: Optional[float], unit: str) -> Optional[float]:
+    if val is None:
+        return None
+    u = (unit or "").strip().lower().replace(" ", "")
+    if u in ("", "m³", "m3", "m^3", "cbm"):
+        return val
+    if u in ("l", "liter", "liters", "dm³", "dm3"):
+        return val / 1000.0
+    if u in ("hl",):
+        return val / 10.0
+    if u in ("ft³", "ft3"):
+        return val * 0.0283168466
+    if u in ("ccf",):
+        return val * 2.83168466
     return val
 
 
@@ -141,6 +160,7 @@ def load_dashboard_context() -> Dict[str, Any]:
             "num_val": num_val,
             "power_w": normalize_power_watts(num_val, unit),
             "energy_kwh": normalize_energy_kwh(num_val, unit),
+            "volume_m3": normalize_volume_m3(num_val, unit),
             "attributes": attrs,
             "online": live is not None and str(raw_state).lower() not in ("unavailable", "unknown"),
         }

@@ -247,6 +247,7 @@
         }
     </style>
     <link rel="stylesheet" href="/static/css/ha_theme.css?v=2">
+    <script src="/static/js/auth_overlay.js"></script>
 </head>
 <body>
 
@@ -1061,6 +1062,19 @@
     let rawLogCache = "";
 
     async function switchTopNav(view) {
+        if (window.AnalysisViewModule && typeof window.AnalysisViewModule.hideAnalysisView === 'function') {
+            window.AnalysisViewModule.hideAnalysisView();
+        }
+        if (window.RoiViewModule && typeof window.RoiViewModule.hideRoiView === 'function') {
+            window.RoiViewModule.hideRoiView();
+        }
+        if (window.EnergyCostsViewModule && typeof window.EnergyCostsViewModule.hideEnergyCostsView === 'function') {
+            window.EnergyCostsViewModule.hideEnergyCostsView();
+        }
+        if (window.ChartsViewModule && typeof window.ChartsViewModule.hideChartsView === 'function') {
+            window.ChartsViewModule.hideChartsView();
+        }
+
         document.getElementById('view-dashboard').style.display = (view === 'dashboard') ? 'block' : 'none';
         document.getElementById('view-entities').style.display = (view === 'entities') ? 'block' : 'none';
         document.getElementById('view-settings').style.display = (view === 'settings') ? 'block' : 'none';
@@ -1154,6 +1168,7 @@
     // --- SYSTEM SETTINGS ---
     async function loadDbInfo() {
         const res = await fetch('/api/system/db-info');
+        if (!res.ok) return;
         const data = await res.json();
         document.getElementById('db-meta-info').innerHTML =
             `Fájl: <code>${data.db_path}</code> &nbsp;|&nbsp; Méret: <strong>${data.size_kb} KB</strong>`;
@@ -1214,6 +1229,7 @@
 
     async function loadSystemLogs() {
         const res = await fetch('/api/system/logs');
+        if (!res.ok) return;
         const data = await res.json();
         rawLogCache = data.content || '';
         document.getElementById('log-size-badge').textContent = `${data.size_kb} KB`;
@@ -1286,6 +1302,7 @@
 
     async function loadBuilding() {
         const res = await fetch('/api/settings/building');
+        if (!res.ok) return;
         const data = await res.json();
         document.getElementById('b-address').value = data.address || '';
         document.getElementById('b-area').value = data.total_area_m2 || '';
@@ -1412,6 +1429,7 @@
 
     async function loadSlabLayers() {
         const res = await fetch('/api/settings/slab-layers');
+        if (!res.ok) return;
         slabLayersCache = await res.json();
         const list = document.getElementById('slab-layers-list');
         if (!list) return;
@@ -1673,6 +1691,7 @@
 
     async function loadWindowTypes() {
         const res = await fetch('/api/settings/window-types');
+        if (!res.ok) return;
         windowTypesCache = await res.json();
         const list = document.getElementById('window-types-list');
         list.innerHTML = '';
@@ -1772,6 +1791,7 @@
 
     async function loadHeatEmitters() {
         const res = await fetch('/api/settings/heat-emitters');
+        if (!res.ok) return;
         heatEmittersCache = await res.json();
         const list = document.getElementById('heat-emitters-list');
         list.innerHTML = '';
@@ -1851,6 +1871,7 @@
 
     async function loadHeatGenerators() {
         const res = await fetch('/api/settings/heat-generators');
+        if (!res.ok) return;
         heatGeneratorsCache = await res.json();
         const list = document.getElementById('heat-generators-list');
         list.innerHTML = '';
@@ -1952,6 +1973,7 @@
 
     async function loadHvacComponents() {
         const res = await fetch('/api/settings/hvac-components');
+        if (!res.ok) return;
         const items = await res.json();
         const list = document.getElementById('hvac-components-list');
         list.innerHTML = '';
@@ -2056,6 +2078,7 @@
     // --- NAPENERGIA ---
     async function loadSolar() {
         const res = await fetch('/api/settings/solar');
+        if (!res.ok) return;
         const data = await res.json();
         document.getElementById('sol-kwp').value = data.pv_kwp ?? '';
         document.getElementById('sol-tilt').value = data.pv_tilt_deg ?? 35;
@@ -2252,6 +2275,7 @@
 
     async function loadRooms() {
         const res = await fetch('/api/settings/rooms');
+        if (!res.ok) return;
         const rooms = await res.json();
         const container = document.getElementById('rooms-container');
         container.innerHTML = '';
@@ -2538,6 +2562,7 @@
 <script src="/static/js/ha_layout.js"></script>
 <script src="/static/js/analysis_view.js"></script>
 <script src="/static/js/roi_view.js"></script>
+<script src="/static/js/energy_costs_view.js"></script>
 <script src="/static/js/charts_view.js"></script>
 
 </body>

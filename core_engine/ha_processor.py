@@ -80,22 +80,33 @@ def ensure_telemetry_tables(conn: sqlite3.Connection) -> None:
     """)
 
     snap_cols = [r[1] for r in conn.execute("PRAGMA table_info(telemetry_snapshots)").fetchall()]
-    if "ac_power_w" not in snap_cols:
-        conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN ac_power_w REAL")
-    if "direct_elec_power_w" not in snap_cols:
-        conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN direct_elec_power_w REAL")
-    if "hvac_thermal_kw" not in snap_cols:
-        conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN hvac_thermal_kw REAL")
-    if "unmeasured_heat" not in snap_cols:
-        conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN unmeasured_heat INTEGER DEFAULT 0")
+    for col_name, col_def in (
+        ("ac_power_w", "REAL"),
+        ("direct_elec_power_w", "REAL"),
+        ("hvac_thermal_kw", "REAL"),
+        ("unmeasured_heat", "INTEGER DEFAULT 0"),
+        ("gas_meter_m3", "REAL"),
+        ("gas_delta_m3", "REAL DEFAULT 0.0"),
+        ("gas_thermal_kw", "REAL DEFAULT 0.0"),
+        ("water_meter_m3", "REAL"),
+        ("elec_meter_kwh", "REAL"),
+    ):
+        if col_name not in snap_cols:
+            conn.execute(f"ALTER TABLE telemetry_snapshots ADD COLUMN {col_name} {col_def}")
 
     rollup_cols = [r[1] for r in conn.execute("PRAGMA table_info(daily_energy_rollup)").fetchall()]
-    if "ac_elec_kwh" not in rollup_cols:
-        conn.execute("ALTER TABLE daily_energy_rollup ADD COLUMN ac_elec_kwh REAL DEFAULT 0.0")
-    if "direct_elec_kwh" not in rollup_cols:
-        conn.execute("ALTER TABLE daily_energy_rollup ADD COLUMN direct_elec_kwh REAL DEFAULT 0.0")
-    if "hvac_thermal_kwh" not in rollup_cols:
-        conn.execute("ALTER TABLE daily_energy_rollup ADD COLUMN hvac_thermal_kwh REAL DEFAULT 0.0")
+    for col_name, col_def in (
+        ("ac_elec_kwh", "REAL DEFAULT 0.0"),
+        ("direct_elec_kwh", "REAL DEFAULT 0.0"),
+        ("hvac_thermal_kwh", "REAL DEFAULT 0.0"),
+        ("gas_consumed_m3", "REAL DEFAULT 0.0"),
+        ("gas_heating_m3", "REAL DEFAULT 0.0"),
+        ("gas_thermal_kwh", "REAL DEFAULT 0.0"),
+        ("water_consumed_m3", "REAL DEFAULT 0.0"),
+        ("elec_meter_kwh", "REAL DEFAULT 0.0"),
+    ):
+        if col_name not in rollup_cols:
+            conn.execute(f"ALTER TABLE daily_energy_rollup ADD COLUMN {col_name} {col_def}")
 
     conn.commit()
 
@@ -139,8 +150,135 @@ def _sum_power_w(items: List[Dict[str, Any]]) -> Optional[float]:
 
 
 def _sum_energy_kwh(items: List[Dict[str, Any]]) -> Optional[float]:
-    vals = [x["energy_kwh"] for x in items if x.get("energy_kwh") is not None]
+    vals = [
+        float(x["energy_kwh"])
+        for x in items
+        if x.get("online", True) and x.get("energy_kwh") is not None
+    ]
     return sum(vals) if vals else None
+
+
+def _sum_volume_m3(items: List[Dict[str, Any]]) -> Optional[float]:
+    """Összegzi az online térfogatmérő (gázóra, vízóra) entitások m³ értékét."""
+    vals: List[float] = []
+    for x in items:
+        if not x.get("online", True):
+            continue
+        v = x.get("volume_m3")
+        if v is None:
+            v = x.get("num_val")
+        if v is not None:
+            vals.append(float(v))
+    return sum(vals) if vals else None
+
+
+def compute_meter_delta(
+    prev_val: Optional[float],
+    curr_val: Optional[float],
+) -> Tuple[float, bool]:
+    """
+    Kiszámítja két egymást követő növekvő számláló-állás (mérőóra) közötti fogyasztást.
+    Óracsere vagy számláló-nullázás (curr_val < prev_val) esetén nem ad negatív ugrást:
+    (0.0, True) értékkel jelzi a visszaállást, így az új állás új bázispontként szolgál.
+    """
+    if prev_val is None or curr_val is None:
+        return 0.0, False
+    p = float(prev_val)
+    c = float(curr_val)
+    if c < p - 1e-6:
+        return 0.0, True
+    delta = max(0.0, c - p)
+    return round(delta, 6), False
+
+
+def load_gas_heating_params(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """
+    Beolvassa a gázfűtési átváltási és hatásfok paramétereket az energy_cost_settings
+    (vagy tartalékként a roi_settings) táblából.
+    A fűtőérték (kWh/m³) és a kazánhatásfok (%) azonos alapra (alsó/felső) vonatkozik.
+    """
+    defaults: Dict[str, Any] = {
+        "gas_mj_per_m3": 34.0,
+        "gas_calorific_basis": "lhv",
+        "gas_calorific_kwh_per_m3": round(34.0 / 3.6, 3),
+        "gas_boiler_eff_pct": 92.0,
+        "gas_non_heating_m3_per_day": 0.0,
+    }
+    row_dict: Dict[str, Any] = {}
+    for tbl in ("energy_cost_settings", "roi_settings"):
+        try:
+            exists = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                (tbl,),
+            ).fetchone()
+            if exists:
+                r = conn.execute(f"SELECT * FROM {tbl} WHERE id = 1").fetchone()
+                if r:
+                    row_dict = dict(r)
+                    if tbl == "energy_cost_settings" or "gas_calorific_kwh_per_m3" in row_dict:
+                        break
+        except sqlite3.Error:
+            continue
+
+    mj_m3 = safe_float(row_dict.get("gas_mj_per_m3"))
+    if mj_m3 is None or mj_m3 < 15.0:
+        mj_m3 = defaults["gas_mj_per_m3"]
+
+    basis = str(row_dict.get("gas_calorific_basis") or "lhv").strip().lower()
+    if basis not in ("lhv", "hhv"):
+        basis = "lhv"
+
+    cal_kwh = safe_float(row_dict.get("gas_calorific_kwh_per_m3"))
+    if cal_kwh is None or cal_kwh < 4.0:
+        cal_kwh = round(mj_m3 / 3.6, 3)
+
+    eff_pct = safe_float(row_dict.get("gas_boiler_eff_pct"))
+    if eff_pct is None or eff_pct < 30.0:
+        # Tartalék: ha van gázkazán definiálva hatásfokkal a heat_generators táblában
+        try:
+            g_row = conn.execute(
+                "SELECT efficiency_pct FROM heat_generators WHERE LOWER(COALESCE(category, '')) = 'gas_boiler' AND efficiency_pct > 30 LIMIT 1"
+            ).fetchone()
+            if g_row and safe_float(g_row["efficiency_pct"]):
+                eff_pct = float(g_row["efficiency_pct"])
+        except sqlite3.Error:
+            pass
+    if eff_pct is None or eff_pct < 30.0:
+        eff_pct = defaults["gas_boiler_eff_pct"]
+
+    # Alsó fűtőérték (Hu) alapú kondenzációs kazánnál 108%-ig, felső fűtőérték (Hs) alapnál 100%-ig érvényes
+    max_eff = 100.0 if basis == "hhv" else 110.0
+    eff_pct = min(max_eff, max(35.0, float(eff_pct)))
+
+    non_heat_day = max(0.0, safe_float(row_dict.get("gas_non_heating_m3_per_day")) or 0.0)
+
+    return {
+        "gas_mj_per_m3": round(float(mj_m3), 2),
+        "gas_calorific_basis": basis,
+        "gas_calorific_kwh_per_m3": round(float(cal_kwh), 3),
+        "gas_boiler_eff_pct": round(float(eff_pct), 1),
+        "gas_non_heating_m3_per_day": round(float(non_heat_day), 3),
+    }
+
+
+def compute_gas_useful_heat_kwh(
+    gas_m3: float,
+    period_hours: float,
+    gas_params: Dict[str, Any],
+) -> Tuple[float, float]:
+    """
+    Gázfogyasztásból (m³) számítja a fűtési gázmennyiséget (m³) és a hasznos fűtési hőt (kWh):
+      (gáz m³ − nem fűtési gáz m³) × fűtőérték [kWh/m³] × hatásfok
+    """
+    tot_m3 = max(0.0, float(gas_m3 or 0.0))
+    hrs = max(0.0, float(period_hours or 0.0))
+    non_heat_day = max(0.0, float(gas_params.get("gas_non_heating_m3_per_day") or 0.0))
+    non_heat_m3 = non_heat_day * (hrs / 24.0)
+    heating_m3 = max(0.0, tot_m3 - non_heat_m3)
+    cal_kwh = max(4.0, float(gas_params.get("gas_calorific_kwh_per_m3") or 9.444))
+    eff = max(0.35, float(gas_params.get("gas_boiler_eff_pct") or 92.0) / 100.0)
+    useful_kwh = heating_m3 * cal_kwh * eff
+    return round(heating_m3, 6), round(useful_kwh, 4)
 
 
 def _extract_entity_power_w(ent: Dict[str, Any]) -> Optional[float]:
@@ -206,11 +344,13 @@ def detect_unmeasured_heat_sources(
     conn: sqlite3.Connection,
     supply_temp_online: Optional[bool] = None,
     return_temp_online: Optional[bool] = None,
+    gas_meter_online: Optional[bool] = None,
 ) -> Tuple[bool, List[str]]:
     """
     Ellenőrzi, hogy a rendszerben van-e olyan hőtermelő, amelynek leadott hője nem mérhető
-    (pl. vízoldali előremenő/visszatérő mérés nélküli gáz- vagy vegyeskazán, kandalló/cserépkályha,
-    vagy HA entitás nélküli helyi fűtőkészülék).
+    (pl. gázóra és vízoldali mérés nélküli gázkazán, vízoldali mérés nélküli vegyeskazán,
+    kandalló/cserépkályha, vagy HA entitás nélküli helyi fűtőkészülék).
+    Elsődlegesen a category mezőt veszi figyelembe a név helyett.
     """
     reasons: List[str] = []
     try:
@@ -240,6 +380,7 @@ def detect_unmeasured_heat_sources(
     has_supply_sensor = ("supply_temp" in roles_present) and (supply_temp_online is not False)
     has_return_sensor = ("return_temp" in roles_present) and (return_temp_online is not False)
     has_water_metering = has_supply_sensor and has_return_sensor
+    has_gas_meter = ("gas_meter" in roles_present) and (gas_meter_online is not False)
 
     has_any_hvac_power = "hvac_power" in roles_present
 
@@ -252,20 +393,35 @@ def detect_unmeasured_heat_sources(
     gens_by_id = {int(g["id"]): g for g in gens if g.get("id") is not None}
 
     for g in gens:
-        cat = str(g.get("category") or "").strip().lower()
+        cat = str(g.get("category") or g.get("generator_type") or "").strip().lower()
         scope = str(g.get("scope") or "").strip().lower()
         txt = _gen_text(g)
         g_name = str(g.get("name") or "Hőtermelő")
 
-        is_fireplace = (cat == "fireplace") or any(k in txt for k in ("kandalló", "kandallo", "cserépkályha", "cserepkalyha", "kályha", "kalyha", "fireplace"))
+        is_fireplace = (cat == "fireplace") or (
+            not cat and any(k in txt for k in ("kandalló", "kandallo", "cserépkályha", "cserepkalyha", "kályha", "kalyha", "fireplace"))
+        )
         if is_fireplace:
             reasons.append(f"Nem mért helyi tüzelőberendezés: {g_name} (nincs közvetlen hőmennyiség-mérés)")
             continue
 
+        is_gas_boiler = (cat == "gas_boiler") or (
+            not cat and any(k in txt for k in ("gázkazán", "gazkazan", "gas_boiler", "gázfűt", "gazfut"))
+        )
+        if is_gas_boiler:
+            if not (has_water_metering or has_gas_meter):
+                reasons.append(
+                    f"Gázóra (gas_meter) és vízoldali hőmérés (előremenő + visszatérő) is hiányzik a gázkazánhoz: {g_name}"
+                )
+            continue
+
         is_central_water = (
-            cat in ("gas_boiler", "wood_boiler", "electric_boiler", "heat_pump")
+            cat in ("wood_boiler", "pellet_boiler", "electric_boiler", "heat_pump")
             or scope == "central"
-            or any(k in txt for k in ("gázkazán", "gazkazan", "gas_boiler", "kazán", "kazan", "boiler", "hőszivattyú", "heat_pump"))
+            or (
+                not cat
+                and any(k in txt for k in ("kazán", "kazan", "boiler", "hőszivattyú", "heat_pump"))
+            )
         )
         if is_central_water and not has_water_metering:
             reasons.append(f"Vízoldali hőmérés (előremenő + visszatérő szenzor) hiányzik a hőtermelőhöz: {g_name}")
@@ -336,14 +492,24 @@ def _climate_status_label(item: Dict[str, Any]) -> str:
 
 
 def _classify_generator_kind(gen_def: Dict[str, Any]) -> str:
+    """Elsődlegesen a category mező alapján sorolja be a hőtermelőt ('boiler' | 'electric' | 'ac')."""
+    cat = str(gen_def.get("category") or gen_def.get("generator_type") or "").strip().lower()
+    if cat in ("gas_boiler", "wood_boiler", "pellet_boiler", "electric_boiler", "fireplace"):
+        return "boiler"
+    if cat in ("electric_convector", "infrared_panel", "electric_fan", "electric_heater", "electric_fan_heater"):
+        return "electric"
+    if cat in ("ac", "air_conditioner", "heat_pump"):
+        return "ac"
+
+    # Név-alapú tartalék csak akkor, ha nincs kitöltve a category mező
     raw = " ".join(
         str(gen_def.get(k) or "")
-        for k in ("generator_type", "category", "type", "name")
+        for k in ("type", "sub_type", "name")
     ).lower()
+    if any(k in raw for k in ("kazán", "kazan", "boiler", "vegyes", "pellet", "kandalló", "kandallo")):
+        return "boiler"
     if any(k in raw for k in ("infra", "konvektor", "convector", "befúj", "befuj", "elektromos", "electric", "yandia", "klarstein", "hősugárzó", "hosugarzo")):
         return "electric"
-    if any(k in raw for k in ("kazán", "kazan", "boiler", "vegyes", "pellet")):
-        return "boiler"
     return "ac"
 
 
@@ -504,10 +670,14 @@ def _compute_contact_ventilation_boost_wk(
     }
 
 
-def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any]) -> None:
+def _persist_snapshot_and_rollup(
+    conn: sqlite3.Connection,
+    snap: Dict[str, Any],
+    now_epoch_override: Optional[int] = None,
+) -> None:
     global _LAST_SNAPSHOT_TS
-    now_epoch = int(time.time())
-    if (now_epoch - _LAST_SNAPSHOT_TS) < 55:
+    now_epoch = int(now_epoch_override) if now_epoch_override is not None else int(time.time())
+    if now_epoch_override is None and (now_epoch - _LAST_SNAPSHOT_TS) < 55:
         return
 
     ensure_telemetry_tables(conn)
@@ -516,11 +686,68 @@ def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any])
     ).fetchone()
 
     if prev and (now_epoch - int(prev["ts_epoch"])) < 55:
-        _LAST_SNAPSHOT_TS = float(prev["ts_epoch"])
+        if now_epoch_override is None:
+            _LAST_SNAPSHOT_TS = float(prev["ts_epoch"])
         return
 
     ts_iso = datetime.fromtimestamp(now_epoch).strftime("%Y-%m-%d %H:%M:%S")
     date_str = ts_iso[:10]
+
+    gas_params = load_gas_heating_params(conn)
+    gas_meter_m3 = safe_float(snap.get("gas_meter_m3"))
+    water_meter_m3 = safe_float(snap.get("water_meter_m3"))
+    elec_meter_kwh = safe_float(snap.get("elec_meter_kwh"))
+
+    gas_delta_m3 = 0.0
+    gas_thermal_kw = 0.0
+    water_delta_m3 = 0.0
+    elec_meter_delta_kwh = 0.0
+
+    prev_d = dict(prev) if prev else None
+    dt_hours = ((now_epoch - int(prev_d["ts_epoch"])) / 3600.0) if prev_d else 0.0
+
+    # Növekvő számlálók különbsége hosszabb üzemszünet/újraindítás után is pontos marad (óracsere-védelemmel)
+    if prev_d and 0.0 < dt_hours <= 168.0:
+        if gas_meter_m3 is not None:
+            prev_gas = safe_float(prev_d.get("gas_meter_m3"))
+            if prev_gas is None:
+                # Ha az előző sorban átmenetileg hiányzott, keressük meg a legutolsó nem-NULL értéket
+                r_pg = conn.execute(
+                    "SELECT gas_meter_m3, ts_epoch FROM telemetry_snapshots WHERE gas_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+                ).fetchone()
+                if r_pg:
+                    prev_gas = safe_float(r_pg["gas_meter_m3"])
+                    dt_gas_h = (now_epoch - int(r_pg["ts_epoch"])) / 3600.0
+                else:
+                    dt_gas_h = dt_hours
+            else:
+                dt_gas_h = dt_hours
+
+            if prev_gas is not None and 0.0 < dt_gas_h <= 168.0:
+                gas_delta_m3, _gas_reset = compute_meter_delta(prev_gas, gas_meter_m3)
+                if gas_delta_m3 > 0.0:
+                    _, gas_heat_kwh_step = compute_gas_useful_heat_kwh(gas_delta_m3, dt_gas_h, gas_params)
+                    gas_thermal_kw = round(gas_heat_kwh_step / dt_gas_h, 3)
+
+        if water_meter_m3 is not None:
+            prev_water = safe_float(prev_d.get("water_meter_m3"))
+            if prev_water is None:
+                r_pw = conn.execute(
+                    "SELECT water_meter_m3 FROM telemetry_snapshots WHERE water_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+                ).fetchone()
+                prev_water = safe_float(r_pw["water_meter_m3"]) if r_pw else None
+            if prev_water is not None:
+                water_delta_m3, _water_reset = compute_meter_delta(prev_water, water_meter_m3)
+
+        if elec_meter_kwh is not None:
+            prev_elec = safe_float(prev_d.get("elec_meter_kwh"))
+            if prev_elec is None:
+                r_pe = conn.execute(
+                    "SELECT elec_meter_kwh FROM telemetry_snapshots WHERE elec_meter_kwh IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+                ).fetchone()
+                prev_elec = safe_float(r_pe["elec_meter_kwh"]) if r_pe else None
+            if prev_elec is not None:
+                elec_meter_delta_kwh, _elec_reset = compute_meter_delta(prev_elec, elec_meter_kwh)
 
     conn.execute(
         """
@@ -529,8 +756,10 @@ def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any])
             supply_temp, return_temp, building_loss_kw, circuit_thermal_kw,
             buffer_stored_kwh, pv_power_w, house_load_w, grid_power_w,
             battery_power_w, battery_soc, hvac_power_w, ac_power_w,
-            direct_elec_power_w, hvac_thermal_kw, unmeasured_heat
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            direct_elec_power_w, hvac_thermal_kw, unmeasured_heat,
+            gas_meter_m3, gas_delta_m3, gas_thermal_kw,
+            water_meter_m3, elec_meter_kwh
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             now_epoch,
@@ -553,75 +782,107 @@ def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any])
             snap.get("direct_elec_power_w", 0.0),
             snap.get("hvac_thermal_kw"),
             1 if snap.get("unmeasured_heat") else 0,
+            gas_meter_m3,
+            gas_delta_m3,
+            gas_thermal_kw,
+            water_meter_m3,
+            elec_meter_kwh,
         ),
     )
 
     conn.execute("INSERT OR IGNORE INTO daily_energy_rollup (date_str) VALUES (?)", (date_str,))
 
-    if prev:
-        prev_d = dict(prev)
-        dt_hours = (now_epoch - int(prev_d["ts_epoch"])) / 3600.0
-        if 0.0 < dt_hours <= 0.25:
-            def trap_kwh(v_prev: Optional[float], v_curr: Optional[float], is_watts: bool = False) -> float:
-                if v_prev is None or v_curr is None:
-                    return 0.0
-                avg_val = 0.5 * (float(v_prev) + float(v_curr))
-                kw = (avg_val / 1000.0) if is_watts else avg_val
-                return max(0.0, kw * dt_hours)
+    if prev_d and 0.0 < dt_hours <= 0.25:
+        def trap_kwh(v_prev: Optional[float], v_curr: Optional[float], is_watts: bool = False) -> float:
+            if v_prev is None or v_curr is None:
+                return 0.0
+            avg_val = 0.5 * (float(v_prev) + float(v_curr))
+            kw = (avg_val / 1000.0) if is_watts else avg_val
+            return max(0.0, kw * dt_hours)
 
-            d_loss = trap_kwh(prev_d.get("building_loss_kw"), snap["building_loss_kw"], is_watts=False)
-            d_heat = trap_kwh(prev_d.get("circuit_thermal_kw"), snap["circuit_thermal_kw"], is_watts=False)
-            d_pv = trap_kwh(prev_d.get("pv_power_w"), snap["pv_power_w"], is_watts=True)
-            d_house = trap_kwh(prev_d.get("house_load_w"), snap["house_load_w"], is_watts=True)
-            d_hvac = trap_kwh(
-                prev_d.get("hvac_power_w") if prev_d.get("hvac_power_w") is not None else 0.0,
-                snap["hvac_power_w"] if snap["hvac_power_w"] is not None else 0.0,
-                is_watts=True,
-            )
-            d_ac = trap_kwh(
-                prev_d.get("ac_power_w") if prev_d.get("ac_power_w") is not None else 0.0,
-                snap.get("ac_power_w", 0.0),
-                is_watts=True,
-            )
-            d_direct = trap_kwh(
-                prev_d.get("direct_elec_power_w") if prev_d.get("direct_elec_power_w") is not None else 0.0,
-                snap.get("direct_elec_power_w", 0.0),
-                is_watts=True,
-            )
-            d_hvac_th = trap_kwh(
-                prev_d.get("hvac_thermal_kw") if prev_d.get("hvac_thermal_kw") is not None else 0.0,
-                snap.get("hvac_thermal_kw") if snap.get("hvac_thermal_kw") is not None else 0.0,
-                is_watts=False,
-            )
+        d_loss = trap_kwh(prev_d.get("building_loss_kw"), snap["building_loss_kw"], is_watts=False)
+        d_heat = trap_kwh(prev_d.get("circuit_thermal_kw"), snap["circuit_thermal_kw"], is_watts=False)
+        d_pv = trap_kwh(prev_d.get("pv_power_w"), snap["pv_power_w"], is_watts=True)
+        d_house = trap_kwh(prev_d.get("house_load_w"), snap["house_load_w"], is_watts=True)
+        d_hvac = trap_kwh(
+            prev_d.get("hvac_power_w") if prev_d.get("hvac_power_w") is not None else 0.0,
+            snap["hvac_power_w"] if snap["hvac_power_w"] is not None else 0.0,
+            is_watts=True,
+        )
+        d_ac = trap_kwh(
+            prev_d.get("ac_power_w") if prev_d.get("ac_power_w") is not None else 0.0,
+            snap.get("ac_power_w", 0.0),
+            is_watts=True,
+        )
+        d_direct = trap_kwh(
+            prev_d.get("direct_elec_power_w") if prev_d.get("direct_elec_power_w") is not None else 0.0,
+            snap.get("direct_elec_power_w", 0.0),
+            is_watts=True,
+        )
+        d_hvac_th = trap_kwh(
+            prev_d.get("hvac_thermal_kw") if prev_d.get("hvac_thermal_kw") is not None else 0.0,
+            snap.get("hvac_thermal_kw") if snap.get("hvac_thermal_kw") is not None else 0.0,
+            is_watts=False,
+        )
 
-            g_prev = float(prev_d.get("grid_power_w") or 0.0)
-            g_curr = float(snap["grid_power_w"] or 0.0)
-            d_imp = trap_kwh(max(0.0, g_prev), max(0.0, g_curr), is_watts=True)
-            d_exp = trap_kwh(max(0.0, -g_prev), max(0.0, -g_curr), is_watts=True)
+        g_prev = float(prev_d.get("grid_power_w") or 0.0)
+        g_curr = float(snap["grid_power_w"] or 0.0)
+        d_imp = trap_kwh(max(0.0, g_prev), max(0.0, g_curr), is_watts=True)
+        d_exp = trap_kwh(max(0.0, -g_prev), max(0.0, -g_curr), is_watts=True)
 
-            conn.execute(
-                """
-                UPDATE daily_energy_rollup SET
-                    heat_loss_kwh = round(heat_loss_kwh + ?, 4),
-                    heating_delivered_kwh = round(heating_delivered_kwh + ?, 4),
-                    pv_generated_kwh = round(pv_generated_kwh + ?, 4),
-                    house_consumed_kwh = round(house_consumed_kwh + ?, 4),
-                    grid_import_kwh = round(grid_import_kwh + ?, 4),
-                    grid_export_kwh = round(grid_export_kwh + ?, 4),
-                    hvac_elec_kwh = round(hvac_elec_kwh + ?, 4),
-                    ac_elec_kwh = round(COALESCE(ac_elec_kwh, 0.0) + ?, 4),
-                    direct_elec_kwh = round(COALESCE(direct_elec_kwh, 0.0) + ?, 4),
-                    hvac_thermal_kwh = round(COALESCE(hvac_thermal_kwh, 0.0) + ?, 4),
-                    samples_count = samples_count + 1
-                WHERE date_str = ?
-                """,
-                (d_loss, d_heat, d_pv, d_house, d_imp, d_exp, d_hvac, d_ac, d_direct, d_hvac_th, date_str),
-            )
+        conn.execute(
+            """
+            UPDATE daily_energy_rollup SET
+                heat_loss_kwh = round(heat_loss_kwh + ?, 4),
+                heating_delivered_kwh = round(heating_delivered_kwh + ?, 4),
+                pv_generated_kwh = round(pv_generated_kwh + ?, 4),
+                house_consumed_kwh = round(house_consumed_kwh + ?, 4),
+                grid_import_kwh = round(grid_import_kwh + ?, 4),
+                grid_export_kwh = round(grid_export_kwh + ?, 4),
+                hvac_elec_kwh = round(hvac_elec_kwh + ?, 4),
+                ac_elec_kwh = round(COALESCE(ac_elec_kwh, 0.0) + ?, 4),
+                direct_elec_kwh = round(COALESCE(direct_elec_kwh, 0.0) + ?, 4),
+                hvac_thermal_kwh = round(COALESCE(hvac_thermal_kwh, 0.0) + ?, 4),
+                samples_count = samples_count + 1
+            WHERE date_str = ?
+            """,
+            (d_loss, d_heat, d_pv, d_house, d_imp, d_exp, d_hvac, d_ac, d_direct, d_hvac_th, date_str),
+        )
+
+    # Növekvő számláló-alapú napi közmű összesítő (akkor is frissül, ha >15 perc volt a szünet)
+    if gas_delta_m3 > 0.0 or water_delta_m3 > 0.0 or elec_meter_delta_kwh > 0.0:
+        r_day = conn.execute(
+            "SELECT gas_consumed_m3, samples_count FROM daily_energy_rollup WHERE date_str = ?",
+            (date_str,),
+        ).fetchone()
+        cur_gas_day = safe_float(r_day["gas_consumed_m3"]) or 0.0 if r_day else 0.0
+        new_gas_day = round(cur_gas_day + gas_delta_m3, 6)
+        day_samples = int((r_day["samples_count"] or 0) if r_day else 0)
+        # Napi eltelt órák becslése a nem fűtési gáz kvantálásmentes levonásához
+        day_span_h = min(24.0, max(dt_hours, day_samples / 60.0))
+        new_gas_heating_m3, new_gas_thermal_kwh = compute_gas_useful_heat_kwh(
+            new_gas_day,
+            day_span_h,
+            gas_params,
+        )
+        conn.execute(
+            """
+            UPDATE daily_energy_rollup SET
+                gas_consumed_m3 = round(?, 6),
+                gas_heating_m3 = round(?, 6),
+                gas_thermal_kwh = round(?, 4),
+                water_consumed_m3 = round(COALESCE(water_consumed_m3, 0.0) + ?, 6),
+                elec_meter_kwh = round(COALESCE(elec_meter_kwh, 0.0) + ?, 4)
+            WHERE date_str = ?
+            """,
+            (new_gas_day, new_gas_heating_m3, new_gas_thermal_kwh, water_delta_m3, elec_meter_delta_kwh, date_str),
+        )
 
     cutoff_epoch = now_epoch - (30 * 86400)
     conn.execute("DELETE FROM telemetry_snapshots WHERE ts_epoch < ?", (cutoff_epoch,))
     conn.commit()
-    _LAST_SNAPSHOT_TS = float(now_epoch)
+    if now_epoch_override is None:
+        _LAST_SNAPSHOT_TS = float(now_epoch)
 
 
 def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
@@ -828,6 +1089,10 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
     house_load_w = _sum_power_w(by_role.get("house_load_power", []))
     grid_power_w = _sum_power_w(by_role.get("grid_power", []))
     battery_power_w = _sum_power_w(by_role.get("battery_power", []))
+
+    gas_meter_m3 = _sum_volume_m3(by_role.get("gas_meter", []))
+    water_meter_m3 = _sum_volume_m3(by_role.get("water_meter", []))
+    elec_meter_kwh = _sum_energy_kwh(by_role.get("elec_meter", []))
 
     delta_t_building = round(indoor_temp - outdoor_temp, 1) if (indoor_temp is not None and outdoor_temp is not None) else None
     delta_t_water = round(supply_temp - return_temp, 1) if (supply_temp is not None and return_temp is not None) else None
@@ -1656,14 +1921,22 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                     "online": item["online"],
                 })
 
-    # 6b. Nem mért hőforrások ellenőrzése (pl. vízoldali mérés nélküli gázkazán, kandalló)
+    # 6b. Nem mért hőforrások ellenőrzése és élő gázfűtési teljesítmény becslése
+    live_gas_thermal_kw = 0.0
     conn_u = _get_db()
     try:
         has_unmeasured_heat, unmeasured_heat_reasons = detect_unmeasured_heat_sources(
             conn_u,
             supply_temp_online=(supply_temp is not None),
             return_temp_online=(return_temp is not None),
+            gas_meter_online=(gas_meter_m3 is not None),
         )
+        if gas_meter_m3 is not None:
+            r_g = conn_u.execute(
+                "SELECT gas_thermal_kw FROM telemetry_snapshots WHERE gas_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+            ).fetchone()
+            if r_g and r_g["gas_thermal_kw"] is not None:
+                live_gas_thermal_kw = round(float(r_g["gas_thermal_kw"]), 2)
     finally:
         conn_u.close()
 
@@ -1691,10 +1964,19 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "direct_elec_power_w": direct_elec_power_w,
             "hvac_thermal_kw": total_hvac_thermal_kw,
             "unmeasured_heat": 1 if has_unmeasured_heat else 0,
+            "gas_meter_m3": gas_meter_m3,
+            "water_meter_m3": water_meter_m3,
+            "elec_meter_kwh": elec_meter_kwh,
         }
         conn_w = _get_db()
         try:
             _persist_snapshot_and_rollup(conn_w, snap_payload)
+            if gas_meter_m3 is not None:
+                r_g2 = conn_w.execute(
+                    "SELECT gas_thermal_kw FROM telemetry_snapshots WHERE gas_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+                ).fetchone()
+                if r_g2 and r_g2["gas_thermal_kw"] is not None:
+                    live_gas_thermal_kw = round(float(r_g2["gas_thermal_kw"]), 2)
         finally:
             conn_w.close()
 
@@ -1729,6 +2011,7 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "building_loss_kw": building_loss_kw,
             "building_time_constant_h": safe_float(sys_cal.get("building_time_constant_h")) or 0.0,
             "hvac_thermal_kw": total_hvac_thermal_kw,
+            "gas_thermal_kw": live_gas_thermal_kw,
             "unmeasured_heat": has_unmeasured_heat,
             "unmeasured_heat_reasons": unmeasured_heat_reasons,
         },
@@ -1798,6 +2081,12 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "auto_base_load": auto_base_load_info,
             "pv_forecast_kwh": round(pv_forecast_kwh, 2) if pv_forecast_kwh is not None else None,
             "self_sufficiency_pct": self_sufficiency_pct,
+        },
+        "utilities": {
+            "gas_meter_m3": round(gas_meter_m3, 3) if gas_meter_m3 is not None else None,
+            "gas_thermal_kw": live_gas_thermal_kw,
+            "water_meter_m3": round(water_meter_m3, 3) if water_meter_m3 is not None else None,
+            "elec_meter_kwh": round(elec_meter_kwh, 3) if elec_meter_kwh is not None else None,
         },
         "rooms": rooms_processed,
     }

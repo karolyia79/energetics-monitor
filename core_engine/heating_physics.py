@@ -826,12 +826,16 @@ def compute_interlock_labels(
     }
 
 
-def _estimate_cop_for_outdoor_temp(scop: float, outdoor_temp_c: Optional[float]) -> float:
+def estimate_cop_for_outdoor_temp(scop: float, outdoor_temp_c: Optional[float]) -> float:
     base_scop = float(scop) if (scop and float(scop) > 1.2) else DEFAULT_AC_SCOP
     if outdoor_temp_c is None:
-        return base_scop
+        return round(base_scop, 2)
     adj = base_scop - (7.0 - float(outdoor_temp_c)) * 0.09
     return round(max(1.8, min(base_scop * 1.15, adj)), 2)
+
+
+def _estimate_cop_for_outdoor_temp(scop: float, outdoor_temp_c: Optional[float]) -> float:
+    return estimate_cop_for_outdoor_temp(scop, outdoor_temp_c)
 
 
 def compute_local_generators_power(
@@ -870,7 +874,9 @@ def compute_local_generators_power(
         kind = str(u.get("kind") or "ac").lower()
         nom_kw = max(0.0, float(u.get("nominal_kw") or 0.0))
         qty = max(1.0, float(u.get("quantity") or 1.0))
-        is_heating = bool(u.get("is_heating"))
+        is_cooling = bool(u.get("is_cooling"))
+        has_ctrl = bool(u.get("has_ctrl"))
+        is_heating = bool(u.get("is_heating")) and not is_cooling
         has_meter = bool(u.get("has_power_meter"))
         measured_w = max(0.0, float(u.get("measured_w") or 0.0)) if has_meter else None
         detected_level = u.get("detected_level")
@@ -880,7 +886,9 @@ def compute_local_generators_power(
             results_by_link[link_id] = {
                 "elec_w": 0.0,
                 "elec_kw": 0.0,
+                "heating_elec_w": 0.0,
                 "thermal_kw": 0.0,
+                "is_cooling": False,
                 "source": "boiler",
                 "source_label": "Kazán",
                 "is_estimated": False,
@@ -900,22 +908,35 @@ def compute_local_generators_power(
         if has_meter and measured_w is not None:
             elec_w = round(measured_w, 1)
             elec_kw = round(elec_w / 1000.0, 3)
-            if kind == "ac":
-                therm_kw = round(elec_kw * unit_cop, 2) if (is_heating or elec_w > 40.0) else 0.0
+            # Hűtés és készenléti (standby) fogyasztás NEM számíthat fűtési hőnek
+            if is_cooling:
+                therm_kw = 0.0
+                heating_elec_w = 0.0
+                src_label = "Valós HA mérő (hűtés)"
+            elif kind == "ac":
+                ac_active_heating = (is_heating and elec_w > 25.0) or ((not has_ctrl) and elec_w > 40.0)
+                therm_kw = round(elec_kw * unit_cop, 2) if ac_active_heating else 0.0
+                heating_elec_w = elec_w if ac_active_heating else 0.0
+                src_label = "Valós HA mérő" if ac_active_heating else "Valós HA mérő (készenlét)"
             else:
-                therm_kw = round(elec_kw, 2) if (is_heating or elec_w > 15.0) else 0.0
+                el_active_heating = (is_heating and elec_w > 15.0) or ((not has_ctrl) and elec_w > 25.0)
+                therm_kw = round(elec_kw, 2) if el_active_heating else 0.0
+                heating_elec_w = elec_w if el_active_heating else 0.0
+                src_label = "Valós HA mérő" if el_active_heating else "Valós HA mérő (készenlét)"
 
             known_electric_w += elec_w
             results_by_link[link_id] = {
                 "elec_w": elec_w,
                 "elec_kw": round(elec_kw, 2),
+                "heating_elec_w": heating_elec_w,
                 "thermal_kw": therm_kw,
+                "is_cooling": is_cooling,
                 "source": "measured_sensor",
-                "source_label": "Valós HA mérő",
+                "source_label": src_label,
                 "is_estimated": False,
                 "calc_mode": unit_mode,
                 "cop": unit_cop if kind == "ac" else 1.0,
-                "active_level": detected_level if (is_heating or elec_w > 15.0) else None,
+                "active_level": detected_level if therm_kw > 0.0 else None,
             }
             continue
 

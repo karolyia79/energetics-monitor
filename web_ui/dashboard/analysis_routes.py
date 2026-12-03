@@ -3,8 +3,13 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter
 
-from core_engine.ha_processor import ensure_telemetry_tables
-from core_engine.heating_physics import ensure_hvac_power_tables, get_emitter_manifold_map
+from core_engine.ha_processor import detect_unmeasured_heat_sources, ensure_telemetry_tables
+from core_engine.heating_physics import (
+    ensure_hvac_power_tables,
+    estimate_cop_for_outdoor_temp,
+    get_emitter_manifold_map,
+    get_hvac_estimation_settings,
+)
 from core_engine.param_calibrator import (
     compute_effective_opening_specs,
     compute_opening_thermal_specs,
@@ -319,10 +324,48 @@ def _analyze_room_openings(
     }
 
 
+def _trapezoid_window_avg_weight(a: float, b: float, t0: float, t1: float, w_sec: float) -> float:
+    """
+    A [t0, t1] szakaszra definiált szimmetrikus trapéz-ablak súlyfüggvény (w(t)) egzakt átlaga
+    a [a, b] részintervallumon. Parciális integrálással biztosítja, hogy a két végablak
+    hőmérséklet-átlaga (T_bent,vége - T_bent,eleje) pontosan egyezzen az integrált hőtárolással.
+    """
+    if b <= a:
+        return 0.0
+    if w_sec <= 0.0:
+        return 1.0
+
+    def _antideriv(t: float) -> float:
+        # w(t) integrálja t0-tól t-ig
+        if t <= t0:
+            return 0.0
+        t_left = t0 + w_sec
+        t_right = t1 - w_sec
+        if t <= t_left:
+            u = t - t0
+            return 0.5 * u * u / w_sec
+        area = 0.5 * w_sec
+        if t <= t_right:
+            return area + (t - t_left)
+        area += (t_right - t_left)
+        if t < t1:
+            u = t - t_right
+            return area + u - (0.5 * u * u / w_sec)
+        return area + 0.5 * w_sec
+
+    a_c = max(t0, min(t1, a))
+    b_c = max(t0, min(t1, b))
+    if b_c <= a_c:
+        return 0.0
+    return (_antideriv(b_c) - _antideriv(a_c)) / (b - a)
+
+
 def _analyze_telemetry_samples(
     conn: sqlite3.Connection,
     h_model_wk: float,
     thermal_mass_kwh_k: float,
+    generators: Optional[List[Dict[str, Any]]] = None,
+    roi_cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     ensure_telemetry_tables(conn)
 
@@ -374,41 +417,271 @@ def _analyze_telemetry_samples(
     tot_grid_exp_kwh = sum(safe_float(d.get("grid_export_kwh")) or 0.0 for d in daily_rows)
     tot_hvac_elec_kwh = sum(safe_float(d.get("hvac_elec_kwh")) or 0.0 for d in daily_rows)
 
-    snaps = conn.execute("""
-        SELECT ts_epoch, outdoor_temp, indoor_temp, circuit_thermal_kw, hvac_power_w
-        FROM telemetry_snapshots
-        WHERE outdoor_temp IS NOT NULL AND indoor_temp IS NOT NULL
-        ORDER BY ts_epoch ASC
-    """).fetchall()
+    # Konfigurációs szintű hiányos hőmérés ellenőrzése (pl. vízoldali mérés nélküli gázkazán, kandalló)
+    cfg_unmeasured, unmeasured_reasons = detect_unmeasured_heat_sources(conn)
 
-    weighted_h_sum = 0.0
-    weight_hours = 0.0
-    if min_24h_met:
-        for i in range(1, len(snaps)):
-            s0 = snaps[i - 1]
-            s1 = snaps[i]
-            dt_h = (int(s1["ts_epoch"]) - int(s0["ts_epoch"])) / 3600.0
-            if dt_h <= 0.0 or dt_h > 0.5:
+    # Becsült SCOP régi (hvac_thermal_kw nélküli) mintákhoz
+    ac_scop = safe_float((roi_cfg or {}).get("ac_seasonal_cop"))
+    if ac_scop is None or ac_scop <= 1.2:
+        try:
+            hvac_est_cfg = get_hvac_estimation_settings(conn)
+            ac_scop = safe_float(hvac_est_cfg.get("default_ac_scop"))
+        except Exception:
+            ac_scop = None
+    if ac_scop is None or ac_scop <= 1.2:
+        ac_scop = 3.6
+
+    gen_list = list(generators or [])
+    if not gen_list:
+        try:
+            gen_list = [dict(r) for r in conn.execute("SELECT * FROM heat_generators").fetchall()]
+        except sqlite3.Error:
+            gen_list = []
+
+    def _g_blob(g: Dict[str, Any]) -> str:
+        return " ".join(
+            str(g.get(k) or "")
+            for k in ("category", "generator_type", "sub_type", "name", "type")
+        ).lower()
+
+    has_direct_cfg = any(
+        any(k in _g_blob(g) for k in ("electric_convector", "infrared_panel", "electric_fan", "convector", "konvektor", "infrared", "infra", "hősugárzó", "resistive"))
+        for g in gen_list
+    )
+    has_ac_cfg = any(
+        (not any(k in _g_blob(g) for k in ("electric_convector", "infrared_panel", "electric_fan", "convector", "konvektor", "infrared", "infra", "hősugárzó")))
+        and (
+            str(g.get("category") or "").strip().lower() in ("ac", "heat_pump")
+            or any(k in _g_blob(g) for k in ("klíma", "klima", "aux", "hőszivattyú", "heat_pump"))
+        )
+        for g in gen_list
+    )
+
+    snap_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(telemetry_snapshots)").fetchall()
+    }
+    has_thermal_col = "hvac_thermal_kw" in snap_cols
+    has_ac_pwr_col = "ac_power_w" in snap_cols
+    has_dir_pwr_col = "direct_elec_power_w" in snap_cols
+    has_unmeas_col = "unmeasured_heat" in snap_cols
+
+    select_cols = ["ts_epoch", "outdoor_temp", "indoor_temp", "circuit_thermal_kw", "hvac_power_w"]
+    for c_opt in ("hvac_thermal_kw", "ac_power_w", "direct_elec_power_w", "unmeasured_heat"):
+        if c_opt in snap_cols:
+            select_cols.append(c_opt)
+
+    all_snaps = [
+        dict(r)
+        for r in conn.execute(
+            f"SELECT {', '.join(select_cols)} FROM telemetry_snapshots ORDER BY ts_epoch ASC"
+        ).fetchall()
+    ]
+
+    unmeasured_snap_count = 0
+    skipped_legacy_ambiguous = 0
+
+    def _resolve_row_heat_kw(row: Dict[str, Any]) -> Tuple[Optional[float], str]:
+        """
+        Visszaadja a sor fűtési hőbevitelét (kW) és forrását ('measured' | 'estimated' | 'skip').
+        Elsődlegesen a hvac_thermal_kw értéket használja a hvac_power_w helyett, ne mellette.
+        """
+        nonlocal unmeasured_snap_count, skipped_legacy_ambiguous
+
+        t_out = safe_float(row.get("outdoor_temp"))
+        t_in = safe_float(row.get("indoor_temp"))
+        if t_out is None or t_in is None:
+            return None, "skip"
+
+        if has_unmeas_col and row.get("unmeasured_heat") not in (None, "", 0, False, "0"):
+            unmeasured_snap_count += 1
+            return None, "unmeasured"
+
+        water_kw = max(0.0, safe_float(row.get("circuit_thermal_kw")) or 0.0)
+
+        # 1. Új minta: tárolt hvac_thermal_kw (már tartalmazza a COP-ot, fancoil ventilátort és nem rendelt mérőket; hűtés/készenlét kizárva)
+        if has_thermal_col and row.get("hvac_thermal_kw") is not None:
+            th_kw = safe_float(row.get("hvac_thermal_kw"))
+            if th_kw is not None:
+                return water_kw + max(0.0, th_kw), "measured"
+
+        dt_now = t_in - t_out
+        hvac_w = max(0.0, safe_float(row.get("hvac_power_w")) or 0.0)
+
+        # 2. Régi minta: nincs hvac_thermal_kw, de az ac_power_w és direct_elec_power_w megvan -> becsült COP-pal újraszámoljuk
+        if (has_ac_pwr_col and row.get("ac_power_w") is not None) or (
+            has_dir_pwr_col and row.get("direct_elec_power_w") is not None
+        ):
+            ac_w = max(0.0, safe_float(row.get("ac_power_w")) or 0.0)
+            dir_w = max(0.0, safe_float(row.get("direct_elec_power_w")) or 0.0)
+            # Készenléti és hűtési fogyasztás kizárása
+            ac_eff_w = ac_w if (ac_w >= 40.0 and dt_now >= 2.0) else 0.0
+            dir_eff_w = dir_w if dir_w >= 15.0 else 0.0
+            # Fancoil ventilátor maradék (aktív vízoldali fűtés mellett)
+            fan_rem_w = max(0.0, hvac_w - ac_w - dir_w)
+            fan_eff_w = fan_rem_w if (water_kw > 0.0 and fan_rem_w >= 10.0) else 0.0
+
+            cop_est = estimate_cop_for_outdoor_temp(ac_scop, t_out)
+            q_tot = water_kw + ((ac_eff_w / 1000.0) * cop_est) + (dir_eff_w / 1000.0) + (fan_eff_w / 1000.0)
+            src = "estimated" if ac_eff_w > 0.0 else "measured"
+            return q_tot, src
+
+        # 3. Nagyon régi minta: csak hvac_power_w létezik
+        if hvac_w < 40.0:
+            # Csak vízoldali fűtés vagy készenlét
+            return water_kw, "measured"
+
+        if has_ac_cfg and not has_direct_cfg:
+            if dt_now >= 2.0:
+                cop_est = estimate_cop_for_outdoor_temp(ac_scop, t_out)
+                return water_kw + ((hvac_w / 1000.0) * cop_est), "estimated"
+            return water_kw, "measured"
+
+        if has_direct_cfg and not has_ac_cfg:
+            return water_kw + (hvac_w / 1000.0), "estimated"
+
+        # Vegyes vagy ismeretlen régi minta COP-bontás nélkül -> kihagyjuk, új időszak indul
+        skipped_legacy_ambiguous += 1
+        return None, "skip"
+
+    # Összefüggő időszakokra bontás: adathiánynál, >30 perces ugrásnál vagy nem mérhető mintánál új időszak kezdődik
+    segments: List[List[Tuple[int, float, float, float, str]]] = []
+    cur_seg: List[Tuple[int, float, float, float, str]] = []
+    prev_ep: Optional[int] = None
+
+    for row in all_snaps:
+        ep = int(row["ts_epoch"])
+        q_kw, row_src = _resolve_row_heat_kw(row)
+        if q_kw is None:
+            if cur_seg:
+                segments.append(cur_seg)
+                cur_seg = []
+            prev_ep = None
+            continue
+
+        if prev_ep is not None and ((ep - prev_ep) <= 0 or (ep - prev_ep) > 1800):
+            if cur_seg:
+                segments.append(cur_seg)
+                cur_seg = []
+
+        cur_seg.append((ep, float(row["indoor_temp"]), float(row["outdoor_temp"]), q_kw, row_src))
+        prev_ep = ep
+
+    if cur_seg:
+        segments.append(cur_seg)
+
+    # Összesített, percenkénti teljesítményszűrés nélküli hőveszteség-számítás >= 24 órás összefüggő időszakokra
+    total_net_heat_kwh = 0.0
+    total_dt_kh = 0.0
+    valid_period_hours = 0.0
+    estimated_hours = 0.0
+    measured_hours = 0.0
+    valid_segments_count = 0
+    longest_segment_hours = 0.0
+
+    for seg in segments:
+        if len(seg) < 2:
+            continue
+        t0 = float(seg[0][0])
+        t1 = float(seg[-1][0])
+        seg_span_h = (t1 - t0) / 3600.0
+        if seg_span_h < MIN_SAMPLING_HOURS:
+            continue
+
+        # 15 perces szimmetrikus végablak a szakasz elején és végén a hőmérő-lépések csillapítására
+        w_sec = min(900.0, (t1 - t0) * 0.10)
+        t_left_end = t0 + w_sec
+        t_right_start = t1 - w_sec
+
+        seg_q_kwh = 0.0
+        seg_dt_kh = 0.0
+        seg_eff_h = 0.0
+        seg_raw_h = 0.0
+        seg_est_h = 0.0
+        seg_meas_h = 0.0
+
+        t_start_num = 0.0
+        t_start_den = 0.0
+        t_end_num = 0.0
+        t_end_den = 0.0
+
+        for i in range(1, len(seg)):
+            ep0, tin0, tout0, q0, src0 = seg[i - 1]
+            ep1, tin1, tout1, q1, src1 = seg[i]
+            dt_s = float(ep1 - ep0)
+            if dt_s <= 0.0 or dt_s > 1800.0:
                 continue
-            t_in0, t_in1 = float(s0["indoor_temp"]), float(s1["indoor_temp"])
-            t_out_avg = 0.5 * (float(s0["outdoor_temp"]) + float(s1["outdoor_temp"]))
-            t_in_avg = 0.5 * (t_in0 + t_in1)
-            delta_t = t_in_avg - t_out_avg
-            if delta_t < 5.0:
-                continue
+            dt_h = dt_s / 3600.0
+            seg_raw_h += dt_h
 
-            q_water_kw = 0.5 * ((safe_float(s0["circuit_thermal_kw"]) or 0.0) + (safe_float(s1["circuit_thermal_kw"]) or 0.0))
-            q_elec_kw = 0.5 * ((safe_float(s0["hvac_power_w"]) or 0.0) + (safe_float(s1["hvac_power_w"]) or 0.0)) / 1000.0
-            q_storage_kw = (thermal_mass_kwh_k * (t_in1 - t_in0)) / dt_h if thermal_mass_kwh_k > 0 else 0.0
+            w_avg = _trapezoid_window_avg_weight(float(ep0), float(ep1), t0, t1, w_sec)
+            q_avg = 0.5 * (q0 + q1)
+            dt_avg = 0.5 * ((tin0 - tout0) + (tin1 - tout1))
 
-            q_net_loss_kw = q_water_kw + q_elec_kw - q_storage_kw
-            if 0.3 <= q_net_loss_kw <= 35.0:
-                h_inst_wk = (q_net_loss_kw * 1000.0) / delta_t
-                if 40.0 <= h_inst_wk <= 1500.0:
-                    weighted_h_sum += h_inst_wk * dt_h
-                    weight_hours += dt_h
+            seg_q_kwh += w_avg * q_avg * dt_h
+            seg_dt_kh += w_avg * dt_avg * dt_h
+            seg_eff_h += w_avg * dt_h
 
-    measured_h_wk = round(weighted_h_sum / weight_hours, 1) if (min_24h_met and weight_hours >= 4.0) else None
+            if src0 == "estimated" or src1 == "estimated":
+                seg_est_h += w_avg * dt_h
+            else:
+                seg_meas_h += w_avg * dt_h
+
+            # Egzakt időátlagolt belső hőmérséklet az [t0, t0 + w_sec] kezdő és [t1 - w_sec, t1] záró ablakban
+            if w_sec > 0.0:
+                a_s = max(float(ep0), t0)
+                b_s = min(float(ep1), t_left_end)
+                if b_s > a_s:
+                    f_a = (a_s - float(ep0)) / dt_s
+                    f_b = (b_s - float(ep0)) / dt_s
+                    t_a = tin0 + (tin1 - tin0) * f_a
+                    t_b = tin0 + (tin1 - tin0) * f_b
+                    t_start_num += 0.5 * (t_a + t_b) * (b_s - a_s)
+                    t_start_den += (b_s - a_s)
+
+                a_e = max(float(ep0), t_right_start)
+                b_e = min(float(ep1), t1)
+                if b_e > a_e:
+                    f_a = (a_e - float(ep0)) / dt_s
+                    f_b = (b_e - float(ep0)) / dt_s
+                    t_a = tin0 + (tin1 - tin0) * f_a
+                    t_b = tin0 + (tin1 - tin0) * f_b
+                    t_end_num += 0.5 * (t_a + t_b) * (b_e - a_e)
+                    t_end_den += (b_e - a_e)
+
+        if seg_raw_h < MIN_SAMPLING_HOURS or seg_eff_h <= 1.0:
+            continue
+
+        avg_seg_dt = seg_dt_kh / seg_eff_h
+        if avg_seg_dt < 5.0:
+            # Túl kicsi kinti–benti hőmérséklet-különbség (átmeneti / nyári időszak)
+            continue
+
+        t_in_start = (t_start_num / t_start_den) if t_start_den > 0.0 else seg[0][1]
+        t_in_end = (t_end_num / t_end_den) if t_end_den > 0.0 else seg[-1][1]
+        q_storage_kwh = (thermal_mass_kwh_k * (t_in_end - t_in_start)) if thermal_mass_kwh_k > 0.0 else 0.0
+        net_heat_kwh = seg_q_kwh - q_storage_kwh
+
+        total_net_heat_kwh += net_heat_kwh
+        total_dt_kh += seg_dt_kh
+        valid_period_hours += seg_raw_h
+        estimated_hours += seg_est_h
+        measured_hours += seg_meas_h
+        valid_segments_count += 1
+        longest_segment_hours = max(longest_segment_hours, seg_raw_h)
+
+    measurement_incomplete = bool(cfg_unmeasured) or (unmeasured_snap_count > 0 and valid_period_hours < MIN_SAMPLING_HOURS)
+    if unmeasured_snap_count > 0 and not unmeasured_reasons:
+        unmeasured_reasons.append("A rögzített mintákban nem mért hőforrás aktív állapota szerepel")
+
+    thermal_estimated = estimated_hours > 0.05
+    if valid_period_hours >= MIN_SAMPLING_HOURS and total_dt_kh > 10.0 and total_net_heat_kwh > 0.0:
+        raw_measured_h_wk: Optional[float] = round((1000.0 * total_net_heat_kwh) / total_dt_kh, 1)
+    else:
+        raw_measured_h_wk = None
+
+    # Hiányos mérés esetén a mért érték nem számít bele a tényleges hőveszteségbe
+    measured_h_wk = None if measurement_incomplete else raw_measured_h_wk
+
     model_deviation_pct = None
     if measured_h_wk is not None and h_model_wk > 10:
         model_deviation_pct = round(((measured_h_wk - h_model_wk) / h_model_wk) * 100.0, 1)
@@ -420,17 +693,42 @@ def _analyze_telemetry_samples(
     """).fetchone()
     avg_active_water_dt = safe_float(active_dt_row["avg_water_dt"]) if active_dt_row else None
 
-    if hours_sampled >= 168.0 and days_count >= 7:
+    preferred_7d_met = valid_period_hours >= 168.0
+    if measurement_incomplete:
+        confidence_level = "incomplete"
+        confidence_label = "Hiányos hőmérés • A mért W/K nincs beépítve (nem mért hőtermelő miatt)"
+    elif preferred_7d_met and measured_h_wk is not None:
         confidence_level = "high"
-        confidence_label = "Többnapos mintavétel aktív • Éves/szezonális korreláció pontosodó"
-    elif min_24h_met:
+        est_tag = " (régi mintákból becsült COP-pal)" if thermal_estimated else ""
+        confidence_label = f"7+ napos összefüggő mintavétel aktív ({round(valid_period_hours, 1)} óra){est_tag} • Empirikus H_wk beépítve"
+    elif valid_period_hours >= MIN_SAMPLING_HOURS and measured_h_wk is not None:
         confidence_level = "valid_24h"
-        confidence_label = f"24 órás minimum teljesítve ({hours_sampled} óra) • Empirikus H_wk beépítve"
+        est_tag = " • becsült COP" if thermal_estimated else ""
+        confidence_label = f"24+ órás összefüggő bázis teljesítve ({round(valid_period_hours, 1)} óra{est_tag}; 7 napnál pontosabb)"
+    elif min_24h_met:
+        confidence_level = "collecting_24h"
+        confidence_label = (
+            f"Összefüggő 24 órás fűtési időszak (ΔT ≥ 5 K) még nem gyűlt össze ({hours_sampled} óra összesen)"
+        )
     else:
         confidence_level = "collecting_24h"
         confidence_label = (
-            f"24 órás mintavétel folyamatban ({hours_sampled} / 24,0 óra • még ~{hours_remaining_24h} óra a mérvadó értékig)"
+            f"24 órás összefüggő mintavétel folyamatban ({hours_sampled} / 24,0 óra • még ~{hours_remaining_24h} óra a mérvadó értékig)"
         )
+
+    if thermal_estimated and measured_hours > 0.05:
+        thermal_source_label = "Vegyes (tárolt hő + régi mintákból becsült COP)"
+    elif thermal_estimated:
+        thermal_source_label = "Becsült (régi mintákból, COP-pal)"
+    elif measured_hours > 0.05:
+        thermal_source_label = "Mért / számolt fűtési hő (hvac_thermal_kw)"
+    else:
+        thermal_source_label = "Nincs elegendő összefüggő fűtési időszak"
+
+    gains_note = (
+        "A mért érték a napsütés és a belső hőforrások (emberek, háztartási gépek) hőnyereségét nem tartalmazza, "
+        "ezért napsütéses vagy aktív napokon kisebb lehet a tényleges épület-hőveszteségnél."
+    )
 
     self_sufficiency_avg_pct = None
     if tot_house_cons_kwh > 0.1:
@@ -445,13 +743,22 @@ def _analyze_telemetry_samples(
         "min_sampling_hours": MIN_SAMPLING_HOURS,
         "hours_remaining_24h": hours_remaining_24h,
         "progress_24h_pct": progress_24h_pct,
-        "min_24h_met": min_24h_met,
+        "min_24h_met": min_24h_met and valid_period_hours >= MIN_SAMPLING_HOURS,
+        "preferred_7d_met": preferred_7d_met,
         "first_ts": agg["first_ts"] if agg else None,
         "last_ts": agg["last_ts"] if agg else None,
         "confidence_level": confidence_level,
         "confidence_label": confidence_label,
-        "empirical_hours": round(weight_hours, 1),
+        "empirical_hours": round(valid_period_hours, 1),
+        "valid_segments_count": valid_segments_count,
+        "longest_segment_hours": round(longest_segment_hours, 1),
         "measured_h_wk": measured_h_wk,
+        "raw_measured_h_wk": raw_measured_h_wk,
+        "measurement_incomplete": measurement_incomplete,
+        "measurement_incomplete_reasons": unmeasured_reasons,
+        "thermal_estimated": thermal_estimated,
+        "thermal_source_label": thermal_source_label,
+        "gains_note": gains_note,
         "model_deviation_pct": model_deviation_pct,
         "averages": {
             "outdoor_temp": round(float(agg["avg_out"]), 1) if (agg and agg["avg_out"] is not None) else None,
@@ -943,28 +1250,72 @@ def _build_recommendations(
             "impact_score": 74,
         }, investments_map, max(1.0, wood_price - 2.0)))
 
-    # 11. 24h+ Empirikus telemetria diagnosztika
+    # 11. Empirikus telemetria diagnosztika (hiányos mérés + eltérés kiértékelése)
+    if sampling.get("measurement_incomplete"):
+        reasons_txt = "; ".join(sampling.get("measurement_incomplete_reasons") or ["nem mért hőtermelő"])
+        recs.append({
+            "rec_key": "measurement_incomplete",
+            "investable": False,
+            "priority": "medium",
+            "category": "Telemetria • Hiányos hőmérés",
+            "title": "A mért hőveszteség (W/K) hiányos hőmérés miatt nincs beépítve",
+            "problem": (
+                f"A rendszerben nem minden fűtési hőforrás mérhető közvetlenül ({reasons_txt}). "
+                "Emiatt a mért W/K érték mesterségesen alacsony lenne, ezért az elemzés kizárólag az épületfizikai modellel számol."
+            ),
+            "action": (
+                "Vízoldali hőtermelőhöz rendelj előremenő és visszatérő hőmérőt (HA Entitások), "
+                "helyi hőtermelőkhöz pedig párosíts fogyasztásmérőt vagy termosztát/kapcsoló entitást."
+            ),
+            "saving_label": "Torzításmentes épületfizikai alapbázis megőrzése",
+            "saved_kwh_y": 0,
+            "annual_saving_ft": 0,
+            "impact_score": 86,
+        })
+
     dev = sampling.get("model_deviation_pct")
-    if sampling.get("min_24h_met") and dev is not None and abs(dev) >= 15.0:
+    if (not sampling.get("measurement_incomplete")) and sampling.get("min_24h_met") and dev is not None and abs(dev) >= 15.0:
+        est_note = " (régi mintákból becsült COP-pal)" if sampling.get("thermal_estimated") else ""
         if dev > 0:
             recs.append({
                 "rec_key": "telemetry_deviation",
                 "investable": False,
                 "priority": "high",
                 "category": "24h+ Telemetria Diagnosztika",
-                "title": f"A 24h+ mért hőveszteség {dev}%-kal magasabb a számított modellnél",
+                "title": f"A mért hőveszteség {dev}%-kal magasabb a számított modellnél{est_note}",
                 "problem": (
-                    f"A {sampling['empirical_hours']} órányi fűtési minta alapján a valós hőveszteség ({sampling['measured_h_wk']} W/K) "
+                    f"A {sampling['empirical_hours']} órányi összefüggő fűtési időszak alapján a mért hőveszteség ({sampling['measured_h_wk']} W/K) "
                     "meghaladja az elméleti épületfizikai modellt. Ez rejtett hőhídra, fokozott filtrációra vagy nem mért melléktér-hőelvonásra utal."
                 ),
                 "action": (
                     "Ellenőrizd a padlásfeljárót, a nyílászárók légzárását, a csővezetékek szigetelését a fűtetlen terekben, "
                     "és hideg reggelen hőkamerával vagy infra-hőmérővel mérd meg a falfelületek sarkait."
                 ),
-                "saving_label": "24 órás valós adatokra kalibrált diagnosztika",
+                "saving_label": "Összefüggő fűtési időszakra kalibrált diagnosztika",
                 "saved_kwh_y": 0,
                 "annual_saving_ft": 0,
                 "impact_score": 92,
+            })
+        else:
+            recs.append({
+                "rec_key": "telemetry_gains_info",
+                "investable": False,
+                "priority": "low",
+                "category": "Telemetria • Napsütés & Belső hőnyereség",
+                "title": f"A mért hőveszteség {abs(dev)}%-kal alacsonyabb a modellnél{est_note}",
+                "problem": (
+                    f"A {sampling['empirical_hours']} órányi összefüggő időszak alapján mért érték ({sampling['measured_h_wk']} W/K) "
+                    "alacsonyabb az elméleti modellnél. A mért hőmérleg nem tartalmazza a napsütés és a belső hőforrások "
+                    "(emberek, háztartási gépek, főzés) hőnyereségét, illetve a klíma valós COP-ja eltérhet a becsülttől."
+                ),
+                "action": (
+                    "Borult, hidegebb 7+ napos időszak után vesd össze újra a mért és a számított értéket; "
+                    "ha tartósan alacsonyabb marad, a tényleges szigetelés vagy légzárás jobb lehet a megadottnál."
+                ),
+                "saving_label": "Napsütés és belső hőnyereség figyelembevétele az összevetésnél",
+                "saved_kwh_y": 0,
+                "annual_saving_ft": 0,
+                "impact_score": 45,
             })
 
     recs.sort(key=lambda x: x.get("impact_score", 0), reverse=True)
@@ -1023,10 +1374,15 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         }
         h_model_wk = safe_float(sys_cal.get("h_total_wk")) or 0.0
         thermal_mass_kwh_k = safe_float(sys_cal.get("thermal_mass_kwh_k")) or 0.0
-        sampling = _analyze_telemetry_samples(conn, h_model_wk, thermal_mass_kwh_k)
-
         rooms_raw = static.get("rooms") or []
         generators = static.get("heat_generators") or []
+        sampling = _analyze_telemetry_samples(
+            conn,
+            h_model_wk,
+            thermal_mass_kwh_k,
+            generators=generators,
+            roi_cfg=roi_cfg,
+        )
         solar_cfg = static.get("solar") or {}
         pv_kwp = _resolve_pv_kwp(solar_cfg, conn)
         openings_diag = _analyze_room_openings(conn, rooms_raw, room_cals, static)
@@ -1054,7 +1410,13 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
     buf_vol_l = safe_float(sys_cal.get("buffer_volume_l")) or 0.0
 
     measured_h_wk = sampling.get("measured_h_wk")
-    if sampling.get("min_24h_met") and measured_h_wk is not None and h_model_wk > 0:
+    if (
+        (not sampling.get("measurement_incomplete"))
+        and sampling.get("min_24h_met")
+        and measured_h_wk is not None
+        and 20.0 <= float(measured_h_wk) <= 2000.0
+        and h_model_wk > 0
+    ):
         h_effective_wk = round(0.75 * h_model_wk + 0.25 * float(measured_h_wk), 2)
     else:
         h_effective_wk = round(h_model_wk, 2)

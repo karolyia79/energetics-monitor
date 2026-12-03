@@ -11,6 +11,7 @@ from core_engine.heating_physics import (
     compute_interlock_labels,
     compute_local_generators_power,
     ensure_hvac_power_tables,
+    estimate_cop_for_outdoor_temp,
     get_ac_unit_specs_map,
     get_electric_heater_specs_map,
     get_emitter_manifold_map,
@@ -83,12 +84,18 @@ def ensure_telemetry_tables(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN ac_power_w REAL")
     if "direct_elec_power_w" not in snap_cols:
         conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN direct_elec_power_w REAL")
+    if "hvac_thermal_kw" not in snap_cols:
+        conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN hvac_thermal_kw REAL")
+    if "unmeasured_heat" not in snap_cols:
+        conn.execute("ALTER TABLE telemetry_snapshots ADD COLUMN unmeasured_heat INTEGER DEFAULT 0")
 
     rollup_cols = [r[1] for r in conn.execute("PRAGMA table_info(daily_energy_rollup)").fetchall()]
     if "ac_elec_kwh" not in rollup_cols:
         conn.execute("ALTER TABLE daily_energy_rollup ADD COLUMN ac_elec_kwh REAL DEFAULT 0.0")
     if "direct_elec_kwh" not in rollup_cols:
         conn.execute("ALTER TABLE daily_energy_rollup ADD COLUMN direct_elec_kwh REAL DEFAULT 0.0")
+    if "hvac_thermal_kwh" not in rollup_cols:
+        conn.execute("ALTER TABLE daily_energy_rollup ADD COLUMN hvac_thermal_kwh REAL DEFAULT 0.0")
 
     conn.commit()
 
@@ -183,6 +190,135 @@ def _is_climate_heating(item: Dict[str, Any]) -> bool:
             return cur_t < tgt_t
         return st in ("heat", "heat_cool")
     return False
+
+
+def _is_climate_cooling(item: Dict[str, Any]) -> bool:
+    """Igaz, ha a klíma / termosztát aktívan hűt, párátlanít vagy csak ventilátor módban megy."""
+    st = str(item.get("state") or "").strip().lower()
+    attrs = item.get("attributes") or {}
+    hvac_act = str(attrs.get("hvac_action") or "").strip().lower()
+    if hvac_act:
+        return hvac_act in ("cooling", "drying", "fan")
+    return st in ("cool", "cooling", "dry", "fan_only")
+
+
+def detect_unmeasured_heat_sources(
+    conn: sqlite3.Connection,
+    supply_temp_online: Optional[bool] = None,
+    return_temp_online: Optional[bool] = None,
+) -> Tuple[bool, List[str]]:
+    """
+    Ellenőrzi, hogy a rendszerben van-e olyan hőtermelő, amelynek leadott hője nem mérhető
+    (pl. vízoldali előremenő/visszatérő mérés nélküli gáz- vagy vegyeskazán, kandalló/cserépkályha,
+    vagy HA entitás nélküli helyi fűtőkészülék).
+    """
+    reasons: List[str] = []
+    try:
+        gens = [dict(r) for r in conn.execute("SELECT * FROM heat_generators").fetchall()]
+    except sqlite3.Error:
+        gens = []
+
+    if not gens:
+        return False, []
+
+    try:
+        mon_rows = [dict(r) for r in conn.execute("SELECT * FROM monitored_entities").fetchall()]
+    except sqlite3.Error:
+        mon_rows = []
+
+    try:
+        room_gens = [dict(r) for r in conn.execute("SELECT * FROM room_generators").fetchall()]
+    except sqlite3.Error:
+        room_gens = []
+
+    try:
+        rooms_by_id = {int(r["id"]): dict(r) for r in conn.execute("SELECT * FROM rooms").fetchall()}
+    except sqlite3.Error:
+        rooms_by_id = {}
+
+    roles_present = {str(m.get("role") or "").strip().lower() for m in mon_rows}
+    has_supply_sensor = ("supply_temp" in roles_present) and (supply_temp_online is not False)
+    has_return_sensor = ("return_temp" in roles_present) and (return_temp_online is not False)
+    has_water_metering = has_supply_sensor and has_return_sensor
+
+    has_any_hvac_power = "hvac_power" in roles_present
+
+    def _gen_text(g: Dict[str, Any]) -> str:
+        return " ".join(
+            str(g.get(k) or "")
+            for k in ("category", "generator_type", "sub_type", "name", "type")
+        ).lower()
+
+    gens_by_id = {int(g["id"]): g for g in gens if g.get("id") is not None}
+
+    for g in gens:
+        cat = str(g.get("category") or "").strip().lower()
+        scope = str(g.get("scope") or "").strip().lower()
+        txt = _gen_text(g)
+        g_name = str(g.get("name") or "Hőtermelő")
+
+        is_fireplace = (cat == "fireplace") or any(k in txt for k in ("kandalló", "kandallo", "cserépkályha", "cserepkalyha", "kályha", "kalyha", "fireplace"))
+        if is_fireplace:
+            reasons.append(f"Nem mért helyi tüzelőberendezés: {g_name} (nincs közvetlen hőmennyiség-mérés)")
+            continue
+
+        is_central_water = (
+            cat in ("gas_boiler", "wood_boiler", "electric_boiler", "heat_pump")
+            or scope == "central"
+            or any(k in txt for k in ("gázkazán", "gazkazan", "gas_boiler", "kazán", "kazan", "boiler", "hőszivattyú", "heat_pump"))
+        )
+        if is_central_water and not has_water_metering:
+            reasons.append(f"Vízoldali hőmérés (előremenő + visszatérő szenzor) hiányzik a hőtermelőhöz: {g_name}")
+
+    linked_rg_ids = {
+        int(m["target_id"])
+        for m in mon_rows
+        if str(m.get("target_type") or "") == "room_generator" and m.get("target_id") is not None
+    }
+    linked_gen_ids = {
+        int(m["target_id"])
+        for m in mon_rows
+        if str(m.get("target_type") or "") == "heat_generator" and m.get("target_id") is not None
+    }
+
+    for rg in room_gens:
+        rid = int(rg.get("room_id") or -1)
+        rm = rooms_by_id.get(rid)
+        if rm and rm.get("is_heated", 1) in (0, False, "0"):
+            continue
+        gid = int(rg.get("generator_id") or -1)
+        g = gens_by_id.get(gid)
+        if not g:
+            continue
+        g_kind = _classify_generator_kind(g)
+        if g_kind == "boiler":
+            continue
+        cat = str(g.get("category") or "").strip().lower()
+        if cat == "fireplace":
+            continue
+
+        rg_id = int(rg.get("id") or -1)
+        if rg_id in linked_rg_ids or gid in linked_gen_ids or has_any_hvac_power:
+            continue
+
+        r_name = str((rm or {}).get("name") or "")
+        expected_roles = (
+            {"electric_heater_thermostat", "electric_heater_switch", "electric_heater_power", "hvac_power"}
+            if g_kind == "electric"
+            else {"ac_thermostat", "ac_unit", "ac_power", "hvac_power"}
+        )
+        has_room_ent = any(
+            str(m.get("role") or "").strip().lower() in expected_roles
+            and _room_name_matches(str(m.get("group_name") or ""), r_name)
+            for m in mon_rows
+        )
+        if not has_room_ent:
+            g_name = str(g.get("name") or f"Hőtermelő #{gid}")
+            room_suffix = f" ({r_name})" if r_name else ""
+            reasons.append(f"HA entitás nélküli helyi hőtermelő: {g_name}{room_suffix}")
+
+    unique_reasons = list(dict.fromkeys(reasons))
+    return bool(unique_reasons), unique_reasons
 
 
 def _climate_status_label(item: Dict[str, Any]) -> str:
@@ -392,8 +528,9 @@ def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any])
             ts_epoch, ts_iso, outdoor_temp, indoor_temp, buffer_temp,
             supply_temp, return_temp, building_loss_kw, circuit_thermal_kw,
             buffer_stored_kwh, pv_power_w, house_load_w, grid_power_w,
-            battery_power_w, battery_soc, hvac_power_w, ac_power_w, direct_elec_power_w
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            battery_power_w, battery_soc, hvac_power_w, ac_power_w,
+            direct_elec_power_w, hvac_thermal_kw, unmeasured_heat
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             now_epoch,
@@ -414,6 +551,8 @@ def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any])
             snap["hvac_power_w"],
             snap.get("ac_power_w", 0.0),
             snap.get("direct_elec_power_w", 0.0),
+            snap.get("hvac_thermal_kw"),
+            1 if snap.get("unmeasured_heat") else 0,
         ),
     )
 
@@ -449,6 +588,11 @@ def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any])
                 snap.get("direct_elec_power_w", 0.0),
                 is_watts=True,
             )
+            d_hvac_th = trap_kwh(
+                prev_d.get("hvac_thermal_kw") if prev_d.get("hvac_thermal_kw") is not None else 0.0,
+                snap.get("hvac_thermal_kw") if snap.get("hvac_thermal_kw") is not None else 0.0,
+                is_watts=False,
+            )
 
             g_prev = float(prev_d.get("grid_power_w") or 0.0)
             g_curr = float(snap["grid_power_w"] or 0.0)
@@ -467,10 +611,11 @@ def _persist_snapshot_and_rollup(conn: sqlite3.Connection, snap: Dict[str, Any])
                     hvac_elec_kwh = round(hvac_elec_kwh + ?, 4),
                     ac_elec_kwh = round(COALESCE(ac_elec_kwh, 0.0) + ?, 4),
                     direct_elec_kwh = round(COALESCE(direct_elec_kwh, 0.0) + ?, 4),
+                    hvac_thermal_kwh = round(COALESCE(hvac_thermal_kwh, 0.0) + ?, 4),
                     samples_count = samples_count + 1
                 WHERE date_str = ?
                 """,
-                (d_loss, d_heat, d_pv, d_house, d_imp, d_exp, d_hvac, d_ac, d_direct, date_str),
+                (d_loss, d_heat, d_pv, d_house, d_imp, d_exp, d_hvac, d_ac, d_direct, d_hvac_th, date_str),
             )
 
     cutoff_epoch = now_epoch - (30 * 86400)
@@ -759,7 +904,9 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
     total_emitters_active_kw = 0.0
     total_emitters_passive_kw = 0.0
     total_fancoil_fan_power_w = 0.0
+    total_fancoil_fan_heat_w = 0.0
     active_ac_units_count = 0
+    any_ac_cooling = False
 
     total_vent_extra_wk = 0.0
     total_open_windows = 0
@@ -1000,7 +1147,11 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                     fan_spec=fancoil_fan_specs.get(em_id),
                     paired_entities=fan_entities,
                 )
-                r_fancoil_fan_w += float(fan_info["fan_power_w"] or 0.0)
+                fc_w = float(fan_info["fan_power_w"] or 0.0)
+                r_fancoil_fan_w += fc_w
+                # Csak fűtött helyiségben, aktív ventilátorüzemben (nem standby) számoljuk hőnyereségnek
+                if is_heated and (mode == "active_fan" or (fan_info.get("source") == "measured_sensor" and fc_w > 5.0)):
+                    total_fancoil_fan_heat_w += fc_w
                 for mid in fan_info.get("measured_entity_ids") or []:
                     fancoil_measured_eids.add(mid)
                 for fe in fan_entities:
@@ -1124,7 +1275,14 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             else:
                 ctrl_ents = room_unlinked_acs
 
-            is_heating_now = any(
+            is_cooling_now = any(
+                (not str(ent.get("entity_id") or "").startswith("switch.")) and _is_climate_cooling(ent)
+                for ent in ctrl_ents
+            )
+            if is_cooling_now and gen_kind == "ac":
+                any_ac_cooling = True
+
+            is_heating_now = (not is_cooling_now) and any(
                 _is_entity_active(ent) if str(ent.get("entity_id") or "").startswith("switch.") else _is_climate_heating(ent)
                 for ent in ctrl_ents
             )
@@ -1140,8 +1298,9 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                     attrs0 = first_ent.get("attributes") or {}
                     dev_target = safe_float(attrs0.get("temperature"))
             elif gen_has_meter:
-                dev_state = "on" if gen_measured_w > 15.0 else "off"
-                is_heating_now = gen_measured_w > 15.0
+                meter_thresh_w = 40.0 if gen_kind == "ac" else 25.0
+                dev_state = "on" if gen_measured_w > meter_thresh_w else "off"
+                is_heating_now = gen_measured_w > meter_thresh_w
 
             detected_level = None
             detected_level_eid = None
@@ -1170,6 +1329,8 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                 "quantity": g_qty,
                 "nominal_kw": gen_kw,
                 "is_heating": is_heating_now,
+                "is_cooling": is_cooling_now,
+                "has_ctrl": bool(ctrl_ents),
                 "has_power_meter": gen_has_meter,
                 "measured_w": round(gen_measured_w, 1) if gen_has_meter else None,
                 "default_scop": raw_scop,
@@ -1285,7 +1446,7 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
     hvac_gen_power_w = round(float(hvac_est["total_elec_w"] or 0.0) + float(unassigned_hvac_w), 1)
     hvac_power_w = round(hvac_gen_power_w + total_fancoil_fan_power_w, 1)
     total_electric_heating_kw = round(hvac_gen_power_w / 1000.0, 2)
-    total_hvac_thermal_kw = float(hvac_est["total_thermal_kw"] or 0.0)
+    local_gen_thermal_kw = float(hvac_est["total_thermal_kw"] or 0.0)
 
     ac_power_w = 0.0
     direct_elec_power_w = 0.0
@@ -1306,14 +1467,19 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
 
                 g_elec_w = max(0.0, float(g_res.get("elec_w") or 0.0))
                 g_therm_kw = max(0.0, float(g_res.get("thermal_kw") or 0.0))
+                # Fűtési villamos fogyasztás: hűtés és készenlét kizárása
+                g_heat_elec_w = max(
+                    0.0,
+                    float(g_res["heating_elec_w"]) if "heating_elec_w" in g_res else (g_elec_w if g_therm_kw > 0.0 else 0.0),
+                )
                 r_local_thermal_kw += g_therm_kw
-                r_local_elec_kw += g_elec_w / 1000.0
+                r_local_elec_kw += g_heat_elec_w / 1000.0
 
                 gen_kind = str(gen.get("kind") or "").strip().lower()
                 if gen_kind == "electric":
-                    direct_elec_power_w += g_elec_w
+                    direct_elec_power_w += g_heat_elec_w
                 elif gen_kind == "ac":
-                    ac_power_w += g_elec_w
+                    ac_power_w += g_heat_elec_w
                 else:
                     g_blob = " ".join(
                         str(gen.get(k) or "")
@@ -1328,14 +1494,63 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                         )
                     )
                     if is_direct_gen:
-                        direct_elec_power_w += g_elec_w
+                        direct_elec_power_w += g_heat_elec_w
                     else:
-                        ac_power_w += g_elec_w
+                        ac_power_w += g_heat_elec_w
 
         rm["electric_heating_kw"] = round(r_local_elec_kw, 2)
         rm["emitter_total_kw"] = round(rm["emitter_active_kw"] + rm["emitter_passive_kw"] + r_local_thermal_kw, 2)
         if rm["heat_loss_w"] is not None:
             rm["net_balance_w"] = round((rm["emitter_total_kw"] * 1000.0) - rm["heat_loss_w"], 0)
+
+    # Hőtermelőhöz nem rendelt hvac_power mérők hőteljesítménye (készenlét és hűtés kizárásával)
+    default_unassigned_cop = estimate_cop_for_outdoor_temp(
+        float(hvac_est_settings.get("default_ac_scop") or 3.6),
+        outdoor_temp,
+    )
+    has_ac_cfg = any(_classify_generator_kind(g) == "ac" for g in generator_defs.values())
+    has_direct_cfg = any(_classify_generator_kind(g) == "electric" for g in generator_defs.values())
+    is_heating_conditions = (outdoor_temp is None) or (indoor_temp is None) or ((indoor_temp - outdoor_temp) >= 2.0)
+
+    unassigned_hvac_thermal_kw = 0.0
+    for u_item in unassigned_hvac_items:
+        pw = _extract_entity_power_w(u_item)
+        if pw is None or pw < 25.0:
+            # Készenléti / standby fogyasztás nem számít fűtési hőnek
+            continue
+        u_blob = f"{u_item.get('entity_id', '')} {u_item.get('friendly_name', '')} {u_item.get('group_name', '')}".lower()
+        if any(k in u_blob for k in ("szivattyú", "szivattyu", "pump", "kazán", "kazan", "boiler", "puffer", "buffer")):
+            # Gépészeti segédüzem / kazánházi szivattyú: ne számítsuk klímahőnek
+            continue
+        is_u_direct = any(
+            k in u_blob
+            for k in (
+                "infra", "konvektor", "convector", "panel", "befúj", "befuj",
+                "hősugárzó", "hosugarzo", "electric", "törölköző", "torolkozo",
+                "radiátor", "radiator", "fűtő", "futo",
+            )
+        )
+        is_u_ac = any(
+            k in u_blob
+            for k in (
+                "klíma", "klima", "ac_", "_ac", " ac", "heat_pump", "hőszivattyú", "hoszivattyu",
+                "gree", "aux", "daikin", "mitsubishi", "midea", "fisher", "lg", "samsung",
+                "panasonic", "hisense", "vivax", "toshiba", "fujitsu", "sinclair", "syen", "cascade",
+            )
+        )
+        if is_u_direct:
+            direct_elec_power_w += pw
+            unassigned_hvac_thermal_kw += pw / 1000.0
+        elif is_u_ac or (has_ac_cfg and not has_direct_cfg):
+            if (not any_ac_cooling) and is_heating_conditions and pw >= 40.0:
+                ac_power_w += pw
+                unassigned_hvac_thermal_kw += (pw / 1000.0) * default_unassigned_cop
+        elif pw >= 40.0 and is_heating_conditions and not any_ac_cooling:
+            direct_elec_power_w += pw
+            unassigned_hvac_thermal_kw += pw / 1000.0
+
+    fancoil_fan_thermal_kw = total_fancoil_fan_heat_w / 1000.0
+    total_hvac_thermal_kw = round(local_gen_thermal_kw + fancoil_fan_thermal_kw + unassigned_hvac_thermal_kw, 3)
 
     # 4. Teljes épület dinamikus hővesztesége és valós (hasznosítható) puffer-tartalék
     h_total_base_wk = safe_float(sys_cal.get("h_total_wk")) or 0.0
@@ -1441,10 +1656,19 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                     "online": item["online"],
                 })
 
+    # 6b. Nem mért hőforrások ellenőrzése (pl. vízoldali mérés nélküli gázkazán, kandalló)
+    conn_u = _get_db()
+    try:
+        has_unmeasured_heat, unmeasured_heat_reasons = detect_unmeasured_heat_sources(
+            conn_u,
+            supply_temp_online=(supply_temp is not None),
+            return_temp_online=(return_temp is not None),
+        )
+    finally:
+        conn_u.close()
+
     # 7. Idősoros mentés SQLite-ba
     if persist and ctx["ha_online"]:
-        if unassigned_hvac_w > 0:
-            ac_power_w += float(unassigned_hvac_w)
         ac_power_w = round(ac_power_w, 1)
         direct_elec_power_w = round(direct_elec_power_w, 1)
 
@@ -1465,6 +1689,8 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "hvac_power_w": hvac_power_w,
             "ac_power_w": ac_power_w,
             "direct_elec_power_w": direct_elec_power_w,
+            "hvac_thermal_kw": total_hvac_thermal_kw,
+            "unmeasured_heat": 1 if has_unmeasured_heat else 0,
         }
         conn_w = _get_db()
         try:
@@ -1502,6 +1728,9 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "building_loss_w": building_loss_w,
             "building_loss_kw": building_loss_kw,
             "building_time_constant_h": safe_float(sys_cal.get("building_time_constant_h")) or 0.0,
+            "hvac_thermal_kw": total_hvac_thermal_kw,
+            "unmeasured_heat": has_unmeasured_heat,
+            "unmeasured_heat_reasons": unmeasured_heat_reasons,
         },
         "hydraulic": {
             "buffer_volume_l": buffer_vol_l,

@@ -309,6 +309,16 @@ window.AnalysisViewModule = (() => {
             <div style="font-size:0.78rem; color:var(--muted);">
                 ${esc(sampling.confidence_label || "")} (${sampling.samples_count || 0} minta, ${sampling.days_count || 0} nap).
             </div>
+            ${sampling.measurement_incomplete ? `
+                <div style="margin-top:7px; padding:7px 9px; border-radius:6px; font-size:0.76rem; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.38); color:#fbbf24;">
+                    ⚠️ <strong>Hiányos hőmérés:</strong> ${esc((sampling.measurement_incomplete_reasons || ["nem mért hőforrás"]).join("; "))}. A mért W/K nincs beépítve a tényleges hőveszteségbe.
+                </div>
+            ` : ""}
+            ${sampling.gains_note ? `
+                <div style="margin-top:6px; font-size:0.73rem; color:var(--muted); opacity:0.9;">
+                    ℹ️ ${esc(sampling.gains_note)}
+                </div>
+            ` : ""}
         `;
     }
 
@@ -628,12 +638,17 @@ window.AnalysisViewModule = (() => {
             const devStr = smp.model_deviation_pct !== null && smp.model_deviation_pct !== undefined
                 ? `${smp.model_deviation_pct >= 0 ? "+" : ""}${smp.model_deviation_pct}%`
                 : "—";
-            const measStr = smp.measured_h_wk !== null && smp.measured_h_wk !== undefined
-                ? `${smp.measured_h_wk} W/K`
-                : "24h gyűjtés alatt";
+            let measStr = "24h összefüggő gyűjtés alatt";
+            if (smp.measurement_incomplete) {
+                measStr = "Hiányos mérés (nem beépítve)";
+            } else if (smp.measured_h_wk !== null && smp.measured_h_wk !== undefined) {
+                const estTag = smp.thermal_estimated ? " (becsült COP)" : "";
+                measStr = `${smp.measured_h_wk} W/K${estTag}`;
+            }
             document.getElementById("an-kpi-hwk-main").textContent = `${fmtNum(bm.h_effective_wk, 1, " W/K")} (${fmtNum(bm.specific_wk_m2, 2, " W/m²K")})`;
-            document.getElementById("an-kpi-hwk-sub").textContent =
-                `Modell: ${bm.h_model_wk ?? "—"} W/K • Mért: ${measStr} (eltérés: ${devStr})`;
+            document.getElementById("an-kpi-hwk-sub").textContent = smp.measurement_incomplete
+                ? `Modell: ${bm.h_model_wk ?? "—"} W/K • Mért: ${measStr}`
+                : `Modell: ${bm.h_model_wk ?? "—"} W/K • Mért: ${measStr} (eltérés: ${devStr})`;
 
             document.getElementById("an-kpi-heat-main").textContent = `${Math.round(rat.annual_net_heat_kwh || 0).toLocaleString("hu-HU")} kWh/év`;
             const costStr = econ.annual_heating_cost_ft ? ` • ~${fmtFt(econ.annual_heating_cost_ft)}/év` : "";

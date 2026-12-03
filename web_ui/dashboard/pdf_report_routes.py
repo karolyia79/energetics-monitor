@@ -25,6 +25,7 @@ from reportlab.platypus import (
 from core_engine.param_calibrator import get_db
 from web_ui.dashboard.analysis_routes import get_building_energy_analysis
 from web_ui.dashboard.charts_routes import build_charts_payload
+from web_ui.dashboard.energy_costs_routes import build_energy_costs_report
 
 router = APIRouter()
 
@@ -44,6 +45,9 @@ C_GREEN = colors.HexColor("#16a34a")
 C_AMBER = colors.HexColor("#d97706")
 C_RED = colors.HexColor("#dc2626")
 C_PURPLE = colors.HexColor("#7c3aed")
+C_ORANGE = colors.HexColor("#ea580c")
+C_TEAL = colors.HexColor("#0d9488")
+C_BLUE = colors.HexColor("#2563eb")
 
 
 def _register_hungarian_fonts() -> None:
@@ -51,20 +55,27 @@ def _register_hungarian_fonts() -> None:
     if _FONTS_REGISTERED:
         return
 
+    global FONT_REGULAR, FONT_BOLD, FONT_ITALIC
     candidates_regular = [
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/segoeui.ttf",
     ]
     candidates_bold = [
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
     ]
     candidates_italic = [
         "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
         "/usr/share/fonts/truetype/liberation2/LiberationSans-Italic.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+        "C:/Windows/Fonts/ariali.ttf",
+        "C:/Windows/Fonts/segoeuii.ttf",
     ]
 
     reg = next((p for p in candidates_regular if os.path.exists(p)), None)
@@ -82,7 +93,11 @@ def _register_hungarian_fonts() -> None:
             italic=FONT_ITALIC,
             boldItalic=FONT_BOLD,
         )
-        _FONTS_REGISTERED = True
+    else:
+        FONT_REGULAR = "Helvetica"
+        FONT_BOLD = "Helvetica-Bold"
+        FONT_ITALIC = "Helvetica-Oblique"
+    _FONTS_REGISTERED = True
 
 
 def _esc(val: Any) -> str:
@@ -215,6 +230,7 @@ def _bar_chart_drawing(
     unit: str = "kWh",
     width_mm: float = 180.0,
     height_mm: float = 58.0,
+    stacked: bool = False,
 ) -> Drawing:
     w = width_mm * mm
     h = height_mm * mm
@@ -240,12 +256,21 @@ def _bar_chart_drawing(
     step = 1 if len(labels) <= 14 else (2 if len(labels) <= 24 else 3)
     disp_labels = [lbl if (i % step == 0 or i == len(labels) - 1) else "" for i, lbl in enumerate(labels)]
 
-    all_vals = [float(v) for s in series_list for v in s if v is not None]
-    max_v = max(all_vals) if all_vals else 10.0
+    if stacked and series_list:
+        col_sums = [
+            sum(max(0.0, float(s[i] or 0.0)) for s in series_list if i < len(s))
+            for i in range(len(labels))
+        ]
+        max_v = max(col_sums) if col_sums else 10.0
+    else:
+        all_vals = [float(v) for s in series_list for v in s if v is not None]
+        max_v = max(all_vals) if all_vals else 10.0
     if max_v <= 0.1:
         max_v = 10.0
 
     bc = VerticalBarChart()
+    if stacked:
+        bc.categoryAxis.style = "stacked"
     bc.x = 14 * mm
     bc.y = 9 * mm
     bc.width = w - 20 * mm
@@ -660,6 +685,372 @@ def export_analysis_pdf() -> Response:
     doc.build(story, canvasmaker=NumberedCanvas)
     pdf_bytes = buf.getvalue()
     fname = f"energetics_elemzes_{datetime.now().strftime('%Y%m%d')}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+@router.get("/reports/energy-costs.pdf")
+def export_energy_costs_pdf(
+    granularity: str = Query("monthly"),
+    anchor_date: Optional[str] = Query(None),
+) -> Response:
+    """Generálja az Energiaköltségek & Rezsi Kimutatás PDF-et napi/heti/havi/éves bontásban."""
+    _register_hungarian_fonts()
+    rep = build_energy_costs_report(granularity=granularity, anchor_date_str=anchor_date)
+    tot = rep.get("totals") or {}
+    series = rep.get("series") or []
+    snap = rep.get("settings_snapshot") or {}
+    nar = rep.get("narrative") or {}
+    p_sum = rep.get("period_summary") or {}
+    bp = rep.get("billing_period") or {}
+    address = _get_building_address()
+    st = _build_styles()
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=A4,
+        leftMargin=15 * mm,
+        rightMargin=15 * mm,
+        topMargin=14 * mm,
+        bottomMargin=18 * mm,
+        title=f"Energiaköltségek Kimutatás - {rep.get('granularity_label', '')}",
+    )
+
+    story: List[Any] = []
+    story.append(_header_banner(
+        f"Energiaköltségek & Rezsi Kimutatás — {rep.get('granularity_label', '')}",
+        f"{address}  •  Időszak: {rep.get('window_label', '')}  •  Elszámolási év: {bp.get('label', '')}  •  Készült: {rep.get('generated_at', '')}",
+        st,
+    ))
+    story.append(Spacer(1, 5 * mm))
+
+    pv_lbl = "Szaldó" if snap.get("elec_pv_billing_mode") == "net" else "Bruttó"
+    elec_sub = (
+        f"Be: {_fmt_num(tot.get('elec_import_kwh'), 1)} • Ki: {_fmt_num(tot.get('elec_export_kwh'), 1, ' kWh')} (jóváírás: {_fmt_ft(tot.get('elec_export_credit_ft'))})"
+        if snap.get("elec_export_enabled")
+        else f"Fogyasztás: {_fmt_num(tot.get('elec_import_kwh'), 1, ' kWh')}"
+    )
+    sew_mode_short = "külön mérő" if snap.get("sewage_mode") == "separate_meter" else "vízóra alapján"
+
+    story.append(_kpi_strip([
+        {
+            "label": "ÖSSZESÍTETT REZSI (IDŐSZAK)",
+            "value": _fmt_ft(tot.get("grand_total_ft")),
+            "sub": f"Átlag / aktív egység: {_fmt_ft(tot.get('avg_per_bucket_ft'))}",
+        },
+        {
+            "label": "FÖLDGÁZ & TŰZIFA",
+            "value": _fmt_ft((tot.get("gas_cost_ft") or 0) + (tot.get("wood_cost_ft") or 0)),
+            "sub": f"Gáz: {_fmt_num(tot.get('gas_m3'), 1, ' m³')} • Fa: {_fmt_num(tot.get('wood_q'), 1, ' q')}",
+        },
+        {
+            "label": f"VILLAMOS ENERGIA ({pv_lbl.upper()})",
+            "value": _fmt_ft(tot.get("elec_cost_ft")),
+            "sub": elec_sub,
+        },
+        {
+            "label": "VÍZ & SZENNYVÍZ",
+            "value": _fmt_ft((tot.get("water_cost_ft") or 0) + (tot.get("sewage_cost_ft") or 0)),
+            "sub": f"Víz: {_fmt_num(tot.get('water_m3'), 1, ' m³')} • Szennyvíz ({sew_mode_short}): {_fmt_num(tot.get('sewage_m3'), 1, ' m³')}",
+        },
+    ], st))
+    story.append(Spacer(1, 5 * mm))
+
+    # 1. Szöveges kiértékelés
+    story.append(Paragraph("1. Szöveges kiértékelés és fő megállapítások", st["sec"]))
+    nar_lines: List[str] = [f"{_esc(p)}" for p in (nar.get("paragraphs") or []) if p]
+    hl_items = nar.get("highlights") or []
+    if hl_items:
+        nar_lines.append(
+            "<b>Kiemelések:</b> " + " &nbsp;•&nbsp; ".join(_esc(h) for h in hl_items)
+        )
+    nar_box = Table(
+        [[Paragraph("<br/>".join(nar_lines) or "Nincs szöveges kiértékelés.", st["body"])]],
+        colWidths=[180 * mm],
+    )
+    nar_box.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), C_BG_LIGHT),
+        ("BOX", (0, 0), (-1, -1), 0.6, C_BORDER),
+        ("LINEBEFORE", (0, 0), (0, -1), 3.0, C_ACCENT),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(nar_box)
+    story.append(Spacer(1, 4 * mm))
+
+    # 2. Diagramok
+    labels = [p["label"] for p in series]
+
+    cost_series_data: List[List[float]] = []
+    cost_series_names: List[str] = []
+    cost_series_colors: List[Any] = []
+    for enabled_key, field_key, lbl, col in (
+        ("gas_enabled", "gas_cost_ft", "Gáz", C_ORANGE),
+        ("elec_enabled", "elec_cost_ft", "Villany", C_ACCENT),
+        ("wood_enabled", "wood_cost_ft", "Tűzifa", C_GREEN),
+        ("water_enabled", "water_cost_ft", "Víz", C_BLUE),
+        ("sewage_enabled", "sewage_cost_ft", "Szennyvíz", C_TEAL),
+    ):
+        if snap.get(enabled_key):
+            vals = [float(p.get(field_key) or 0.0) for p in series]
+            cost_series_data.append(vals)
+            cost_series_names.append(lbl)
+            cost_series_colors.append(col)
+
+    if not cost_series_data:
+        cost_series_data = [[float(p.get("total_cost_ft") or 0.0) for p in series]]
+        cost_series_names = ["Összes rezsi"]
+        cost_series_colors = [C_ACCENT]
+
+    story.append(_bar_chart_drawing(
+        title="Időszaki energiaköltségek alakulása közművenként (Ft)",
+        labels=labels,
+        series_list=cost_series_data,
+        series_names=cost_series_names,
+        series_colors=cost_series_colors,
+        unit="Ft",
+        height_mm=54.0,
+        stacked=True,
+    ))
+    story.append(Spacer(1, 4 * mm))
+
+    if snap.get("elec_enabled"):
+        if snap.get("elec_export_enabled"):
+            story.append(_bar_chart_drawing(
+                title=f"Villamos energia: Bejövő vételezés vs. Kimenő PV visszatáplálás ({pv_lbl}, kWh)",
+                labels=labels,
+                series_list=[
+                    [float(p.get("elec_import_kwh") or 0.0) for p in series],
+                    [float(p.get("elec_export_kwh") or 0.0) for p in series],
+                ],
+                series_names=["Bejövő (vételezett)", "Kimenő (PV export)"],
+                series_colors=[C_ACCENT, C_GREEN],
+                unit="kWh",
+                height_mm=50.0,
+            ))
+        else:
+            story.append(_bar_chart_drawing(
+                title="Villamos energia fogyasztás alakulása (kWh)",
+                labels=labels,
+                series_list=[[float(p.get("elec_import_kwh") or 0.0) for p in series]],
+                series_names=["Villany (bejövő)"],
+                series_colors=[C_ACCENT],
+                unit="kWh",
+                height_mm=46.0,
+            ))
+        story.append(Spacer(1, 4 * mm))
+
+    vol_series_data: List[List[float]] = []
+    vol_series_names: List[str] = []
+    vol_series_colors: List[Any] = []
+    for enabled_key, field_key, lbl, col in (
+        ("gas_enabled", "gas_m3", "Földgáz", C_ORANGE),
+        ("water_enabled", "water_m3", "Víz", C_BLUE),
+        ("sewage_enabled", "sewage_m3", "Szennyvíz", C_TEAL),
+    ):
+        if snap.get(enabled_key):
+            vals = [float(p.get(field_key) or 0.0) for p in series]
+            if any(v > 0.001 for v in vals):
+                vol_series_data.append(vals)
+                vol_series_names.append(lbl)
+                vol_series_colors.append(col)
+
+    if vol_series_data:
+        story.append(_bar_chart_drawing(
+            title="Térfogat alapú közművek alakulása (m³)",
+            labels=labels,
+            series_list=vol_series_data,
+            series_names=vol_series_names,
+            series_colors=vol_series_colors,
+            unit="m³",
+            height_mm=46.0,
+        ))
+        story.append(Spacer(1, 4 * mm))
+
+    # 3. Elszámolási év kedvezményes keretei és hibrid források összesítése
+    story.append(Paragraph(f"2. Aktuális elszámolási év ({bp.get('label', '—')}) keretei és mérési forrásai", st["sec"]))
+    q_rows = [[
+        Paragraph("<b>Közmű</b>", st["bold"]),
+        Paragraph("<b>Aktív forrás</b>", st["bold"]),
+        Paragraph("<b>Előzetes + Kézi + HA</b>", st["bold"]),
+        Paragraph("<b>Összesen</b>", st["bold"]),
+        Paragraph("<b>Kedvezményes keret / Mód</b>", st["bold"]),
+        Paragraph("<b>Éves költség</b>", st["bold"]),
+    ]]
+
+    gas_s = p_sum.get("gas") or {}
+    if gas_s.get("enabled"):
+        g_quota = (
+            f"{_fmt_num(gas_s.get('quota_used_pct'), 1, '%')} ({_fmt_num(gas_s.get('total_m3'), 1)} / {_fmt_num(gas_s.get('limit_m3'), 0, ' m³')})"
+            if gas_s.get("tier_active")
+            else f"Fix ár ({_fmt_num(gas_s.get('price_tier1_ft_per_m3'), 0, ' Ft/m³')})"
+        )
+        q_rows.append([
+            Paragraph("<b>Földgáz</b>", st["small"]),
+            Paragraph(_esc(gas_s.get("active_source") or "—"), st["small"]),
+            Paragraph(f"{_fmt_num(gas_s.get('pre_used_m3'), 1)} + {_fmt_num(gas_s.get('manual_part_m3'), 1)} + {_fmt_num(gas_s.get('ha_part_m3'), 1)} m³", st["small"]),
+            Paragraph(f"<b>{_fmt_num(gas_s.get('total_m3'), 1, ' m³')}</b>", st["small"]),
+            Paragraph(_esc(g_quota), st["small"]),
+            Paragraph(f"<b>{_fmt_ft(gas_s.get('total_cost_ft'))}</b>", st["small"]),
+        ])
+
+    elec_s = p_sum.get("elec") or {}
+    if elec_s.get("enabled"):
+        e_quota = (
+            f"{_fmt_num(elec_s.get('quota_used_pct'), 1, '%')} ({_fmt_num(elec_s.get('billable_kwh'), 0)} / {_fmt_num(elec_s.get('limit_kwh'), 0, ' kWh')})"
+            if elec_s.get("tier_active")
+            else f"Fix ár ({_fmt_num(elec_s.get('price_tier1_ft_per_kwh'), 1, ' Ft/kWh')})"
+        )
+        q_rows.append([
+            Paragraph("<b>Villany (bejövő)</b>", st["small"]),
+            Paragraph(_esc(elec_s.get("active_source") or "—"), st["small"]),
+            Paragraph(f"{_fmt_num(elec_s.get('pre_used_kwh'), 0)} + {_fmt_num(elec_s.get('manual_part_kwh'), 0)} + {_fmt_num(elec_s.get('ha_part_kwh'), 0)} kWh", st["small"]),
+            Paragraph(f"<b>{_fmt_num(elec_s.get('import_total_kwh'), 0, ' kWh')}</b>", st["small"]),
+            Paragraph(_esc(e_quota), st["small"]),
+            Paragraph(f"<b>{_fmt_ft(elec_s.get('total_cost_ft'))}</b>", st["small"]),
+        ])
+        exp_s = elec_s.get("export") or {}
+        if exp_s.get("enabled"):
+            q_rows.append([
+                Paragraph("<b>Villany (kimenő PV)</b>", st["small"]),
+                Paragraph(_esc(exp_s.get("active_source") or "—"), st["small"]),
+                Paragraph(f"{_fmt_num(exp_s.get('pre_used_kwh'), 0)} + {_fmt_num(exp_s.get('manual_part_kwh'), 0)} + {_fmt_num(exp_s.get('ha_part_kwh'), 0)} kWh", st["small"]),
+                Paragraph(f"<b>{_fmt_num(exp_s.get('total_kwh'), 0, ' kWh')}</b>", st["small"]),
+                Paragraph(f"{pv_lbl} • {_fmt_num(elec_s.get('export_price_ft_per_kwh'), 1, ' Ft/kWh')}", st["small"]),
+                Paragraph(f"-{_fmt_ft(elec_s.get('export_credit_ft'))}", st["small"]),
+            ])
+
+    wood_s = p_sum.get("wood") or {}
+    if wood_s.get("enabled"):
+        q_rows.append([
+            Paragraph("<b>Tűzifa / Biomassza</b>", st["small"]),
+            Paragraph(_esc(wood_s.get("active_source") or "—"), st["small"]),
+            Paragraph(f"{_fmt_num(wood_s.get('pre_used_q'), 1)} + {_fmt_num(wood_s.get('measured_q'), 1)} q", st["small"]),
+            Paragraph(f"<b>{_fmt_num(wood_s.get('total_q'), 1, ' q')}</b>", st["small"]),
+            Paragraph(f"{_fmt_num(wood_s.get('price_ft_per_q'), 0, ' Ft/q')} • {_fmt_num(wood_s.get('ft_per_kwh'), 1, ' Ft/kWh')}", st["small"]),
+            Paragraph(f"<b>{_fmt_ft(wood_s.get('total_cost_ft'))}</b>", st["small"]),
+        ])
+
+    water_s = p_sum.get("water") or {}
+    if water_s.get("enabled"):
+        q_rows.append([
+            Paragraph("<b>Víz</b>", st["small"]),
+            Paragraph(_esc(water_s.get("active_source") or "—"), st["small"]),
+            Paragraph(f"{_fmt_num(water_s.get('pre_used_m3'), 1)} + {_fmt_num(water_s.get('manual_part_m3'), 1)} + {_fmt_num(water_s.get('ha_part_m3'), 1)} m³", st["small"]),
+            Paragraph(f"<b>{_fmt_num(water_s.get('total_m3'), 1, ' m³')}</b>", st["small"]),
+            Paragraph(f"{_fmt_num(water_s.get('water_price_ft_per_m3'), 0, ' Ft/m³')}", st["small"]),
+            Paragraph(f"<b>{_fmt_ft(water_s.get('total_cost_ft'))}</b>", st["small"]),
+        ])
+
+    sew_s = p_sum.get("sewage") or {}
+    if sew_s.get("enabled"):
+        q_rows.append([
+            Paragraph("<b>Szennyvíz</b>", st["small"]),
+            Paragraph(_esc(sew_s.get("active_source") or "—"), st["small"]),
+            Paragraph(f"{_fmt_num(sew_s.get('pre_used_m3'), 1)} + {_fmt_num(sew_s.get('manual_part_m3'), 1)} + {_fmt_num(sew_s.get('ha_part_m3'), 1)} m³", st["small"]),
+            Paragraph(f"<b>{_fmt_num(sew_s.get('total_m3'), 1, ' m³')}</b>", st["small"]),
+            Paragraph(f"{_esc(sew_s.get('mode_label'))} • {_fmt_num(sew_s.get('price_ft_per_m3'), 0, ' Ft/m³')}", st["small"]),
+            Paragraph(f"<b>{_fmt_ft(sew_s.get('total_cost_ft'))}</b>", st["small"]),
+        ])
+
+    t_quota = Table(q_rows, colWidths=[27 * mm, 39 * mm, 33 * mm, 21 * mm, 38 * mm, 22 * mm], repeatRows=1)
+    t_quota.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), C_BG_CARD),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, C_BG_LIGHT]),
+        ("GRID", (0, 0), (-1, -1), 0.35, C_BORDER),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]))
+    story.append(t_quota)
+    story.append(Spacer(1, 5 * mm))
+
+    # 4. Részletes idősoros táblázat
+    story.append(Paragraph(f"3. Részletes költség- és fogyasztási táblázat ({rep.get('granularity_label', '')})", st["sec"]))
+    tbl_data = [[
+        Paragraph("<b>Időszak</b>", st["bold"]),
+        Paragraph("<b>Gáz (m³ / Ft)</b>", st["bold"]),
+        Paragraph("<b>Villany be / ki</b>", st["bold"]),
+        Paragraph("<b>Villany (Ft)</b>", st["bold"]),
+        Paragraph("<b>Tűzifa (q / Ft)</b>", st["bold"]),
+        Paragraph("<b>Víz (m³ / Ft)</b>", st["bold"]),
+        Paragraph("<b>Szennyvíz</b>", st["bold"]),
+        Paragraph("<b>Összesen</b>", st["bold"]),
+        Paragraph("<b>Forrás</b>", st["bold"]),
+    ]]
+
+    for p in series:
+        gas_cell = f"{_fmt_num(p['gas_m3'], 1)} m³<br/>{_fmt_ft(p['gas_cost_ft'])}" if snap.get("gas_enabled") else "—"
+        if snap.get("elec_enabled"):
+            elec_kwh_cell = (
+                f"{_fmt_num(p['elec_import_kwh'], 1)} / {_fmt_num(p['elec_export_kwh'], 1)} kWh"
+                if snap.get("elec_export_enabled")
+                else f"{_fmt_num(p['elec_import_kwh'], 1, ' kWh')}"
+            )
+            elec_ft_cell = _fmt_ft(p["elec_cost_ft"])
+        else:
+            elec_kwh_cell = "—"
+            elec_ft_cell = "—"
+        wood_cell = f"{_fmt_num(p['wood_q'], 1)} q<br/>{_fmt_ft(p['wood_cost_ft'])}" if snap.get("wood_enabled") else "—"
+        water_cell = f"{_fmt_num(p['water_m3'], 1)} m³<br/>{_fmt_ft(p['water_cost_ft'])}" if snap.get("water_enabled") else "—"
+        sew_cell = f"{_fmt_num(p['sewage_m3'], 1)} m³<br/>{_fmt_ft(p['sewage_cost_ft'])}" if snap.get("sewage_enabled") else "—"
+
+        tbl_data.append([
+            Paragraph(_esc(p["label"]), st["small"]),
+            Paragraph(gas_cell, st["small"]),
+            Paragraph(elec_kwh_cell, st["small"]),
+            Paragraph(elec_ft_cell, st["small"]),
+            Paragraph(wood_cell, st["small"]),
+            Paragraph(water_cell, st["small"]),
+            Paragraph(sew_cell, st["small"]),
+            Paragraph(f"<b>{_fmt_ft(p['total_cost_ft'])}</b>", st["small"]),
+            Paragraph(_esc(p.get("source_tag") or "—"), st["small"]),
+        ])
+
+    tbl_data.append([
+        Paragraph("<b>ÖSSZESEN</b>", st["bold"]),
+        Paragraph(f"<b>{_fmt_num(tot.get('gas_m3'), 1)} m³<br/>{_fmt_ft(tot.get('gas_cost_ft'))}</b>" if snap.get("gas_enabled") else "—", st["small"]),
+        Paragraph(
+            f"<b>{_fmt_num(tot.get('elec_import_kwh'), 1)} / {_fmt_num(tot.get('elec_export_kwh'), 1)} kWh</b>"
+            if (snap.get("elec_enabled") and snap.get("elec_export_enabled"))
+            else (f"<b>{_fmt_num(tot.get('elec_import_kwh'), 1, ' kWh')}</b>" if snap.get("elec_enabled") else "—"),
+            st["small"],
+        ),
+        Paragraph(f"<b>{_fmt_ft(tot.get('elec_cost_ft'))}</b>" if snap.get("elec_enabled") else "—", st["small"]),
+        Paragraph(f"<b>{_fmt_num(tot.get('wood_q'), 1)} q<br/>{_fmt_ft(tot.get('wood_cost_ft'))}</b>" if snap.get("wood_enabled") else "—", st["small"]),
+        Paragraph(f"<b>{_fmt_num(tot.get('water_m3'), 1)} m³<br/>{_fmt_ft(tot.get('water_cost_ft'))}</b>" if snap.get("water_enabled") else "—", st["small"]),
+        Paragraph(f"<b>{_fmt_num(tot.get('sewage_m3'), 1)} m³<br/>{_fmt_ft(tot.get('sewage_cost_ft'))}</b>" if snap.get("sewage_enabled") else "—", st["small"]),
+        Paragraph(f"<b>{_fmt_ft(tot.get('grand_total_ft'))}</b>", st["bold"]),
+        Paragraph("", st["small"]),
+    ])
+
+    t_det = Table(
+        tbl_data,
+        colWidths=[19 * mm, 21 * mm, 24 * mm, 19 * mm, 20 * mm, 20 * mm, 21 * mm, 22 * mm, 14 * mm],
+        repeatRows=1,
+    )
+    t_det.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), C_BG_CARD),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#e2e8f0")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, C_BG_LIGHT]),
+        ("GRID", (0, 0), (-1, -1), 0.35, C_BORDER),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2.8),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2.8),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]))
+    story.append(t_det)
+
+    doc.build(story, canvasmaker=NumberedCanvas)
+    pdf_bytes = buf.getvalue()
+    fname = f"energetics_rezsi_{rep.get('granularity', 'monthly')}_{datetime.now().strftime('%Y%m%d')}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

@@ -1,11 +1,15 @@
 window.HaLayout = (() => {
     const STORAGE_KEY = "ea_ha_sidebar_collapsed";
     const UPDATE_POLL_MS = 15 * 60 * 1000; // 15 perc
+    const DICTATION_POLL_MS = 5 * 60 * 1000; // 5 perc
     let initialized = false;
     let navButtons = [];
     let updateBannerEl = null;
     let updatePollTimer = null;
     let latestUpdateData = null;
+    let dictationBannerEl = null;
+    let dictationPollTimer = null;
+    let latestDictationData = null;
 
     const ICONS = {
         menu: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>`,
@@ -16,6 +20,7 @@ window.HaLayout = (() => {
         system: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
         update: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>`,
         tag: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>`,
+        dictation: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`,
         collapse: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
     };
 
@@ -161,6 +166,61 @@ window.HaLayout = (() => {
             }
             body.ha-sidebar-collapsed #ha-sidebar-update-banner .ha-upd-text {
                 display: none !important;
+            }
+            #ha-sidebar-dictation-banner {
+                display: none;
+                position: relative;
+                width: 100%;
+                align-items: flex-start;
+                gap: 9px;
+                padding: 9px 11px;
+                margin-bottom: 8px;
+                border-radius: 8px;
+                border: 1px solid rgba(249, 115, 22, 0.56);
+                background: rgba(249, 115, 22, 0.16);
+                color: #fb923c;
+                cursor: pointer;
+                font-size: 0.81rem;
+                font-weight: 600;
+                text-align: left;
+                transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+                box-sizing: border-box;
+            }
+            #ha-sidebar-dictation-banner:hover {
+                filter: brightness(1.08);
+            }
+            :root[data-skin="light"] #ha-sidebar-dictation-banner {
+                border-color: rgba(234, 88, 12, 0.55);
+                background: rgba(249, 115, 22, 0.14);
+                color: #c2410c;
+            }
+            #ha-sidebar-dictation-count {
+                display: none;
+                position: absolute;
+                top: -5px;
+                right: -5px;
+                min-width: 17px;
+                height: 17px;
+                padding: 0 4px;
+                border-radius: 999px;
+                background: #ea580c;
+                color: #ffffff;
+                font-size: 0.68rem;
+                font-weight: 700;
+                line-height: 17px;
+                text-align: center;
+                box-sizing: border-box;
+            }
+            body.ha-sidebar-collapsed #ha-sidebar-dictation-banner {
+                justify-content: center;
+                align-items: center;
+                padding: 9px 6px;
+            }
+            body.ha-sidebar-collapsed #ha-sidebar-dictation-banner .ha-dict-text {
+                display: none !important;
+            }
+            body.ha-sidebar-collapsed #ha-sidebar-dictation-count {
+                display: inline-block;
             }
             #ha-release-notes-modal {
                 display: none;
@@ -555,6 +615,91 @@ window.HaLayout = (() => {
         }, UPDATE_POLL_MS);
     }
 
+    function openDictationEntry(utilityType = "") {
+        const dueItems = (latestDictationData && Array.isArray(latestDictationData.due_items))
+            ? latestDictationData.due_items
+            : [];
+        const targetUtility = utilityType || (dueItems[0] ? dueItems[0].utility_type : "");
+
+        if (window.EnergyCostsViewModule && typeof window.EnergyCostsViewModule.showEnergyCostsView === "function") {
+            window.EnergyCostsViewModule.showEnergyCostsView(targetUtility, "dictation");
+            setTimeout(syncActiveNav, 40);
+            return;
+        }
+        const ecBtn = document.getElementById("nav-btn-energy-costs");
+        if (ecBtn) {
+            ecBtn.click();
+        }
+    }
+
+    function applyDictationBadge(data) {
+        if (!dictationBannerEl) return;
+        latestDictationData = data || null;
+
+        const dueItems = (data && Array.isArray(data.due_items)) ? data.due_items : [];
+        const dueCount = Number((data && data.due_count) || dueItems.length || 0);
+
+        const line1El = dictationBannerEl.querySelector("#ha-sidebar-dictation-line1");
+        const line2El = dictationBannerEl.querySelector("#ha-sidebar-dictation-line2");
+        const countEl = dictationBannerEl.querySelector("#ha-sidebar-dictation-count");
+
+        if (dueCount <= 0 || dueItems.length === 0) {
+            dictationBannerEl.style.display = "none";
+            if (countEl) countEl.textContent = "0";
+            return;
+        }
+
+        const labels = dueItems.map((it) => String(it.label || it.utility_type || "").trim()).filter(Boolean);
+        const tooltipLines = dueItems.map((it) => {
+            const lbl = it.label || it.utility_type || "";
+            const dueDt = it.due_date ? ` (esedékes: ${it.due_date})` : "";
+            return `• ${lbl}${dueDt}`;
+        });
+
+        dictationBannerEl.style.display = "flex";
+        if (line1El) {
+            line1El.textContent = dueCount === 1
+                ? "Diktálás esedékes (1)"
+                : `Diktálás esedékes (${dueCount})`;
+        }
+        if (line2El) {
+            line2El.textContent = labels.join(", ");
+        }
+        if (countEl) {
+            countEl.textContent = String(dueCount);
+        }
+        dictationBannerEl.title = `Manuális havi óraállás-diktálás szükséges:\n${tooltipLines.join("\n")}\n\nKattints az óraállás rögzítéséhez!`;
+    }
+
+    async function checkDictationAlerts() {
+        try {
+            const res = await fetch(`/api/energy-costs/dictation-alerts?_t=${Date.now()}`, {
+                cache: "no-store",
+            });
+            if (!res.ok) {
+                if (res.status === 401 && dictationBannerEl) {
+                    dictationBannerEl.style.display = "none";
+                }
+                return null;
+            }
+            const data = await res.json();
+            window.__eaDictationAlerts = data;
+            applyDictationBadge(data);
+            window.dispatchEvent(new CustomEvent("ea-dictation-alerts", { detail: data }));
+            return data;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function startDictationAutoCheck() {
+        if (dictationPollTimer) clearInterval(dictationPollTimer);
+        setTimeout(() => checkDictationAlerts(), 550);
+        dictationPollTimer = setInterval(() => {
+            checkDictationAlerts();
+        }, DICTATION_POLL_MS);
+    }
+
     function buildLayout() {
         if (initialized || document.getElementById("ha-app-shell")) return;
         initialized = true;
@@ -589,6 +734,14 @@ window.HaLayout = (() => {
         sidebar.innerHTML = `
             <nav id="ha-sidebar-nav" aria-label="Főmenü"></nav>
             <div style="padding: 8px 10px 0 10px;">
+                <button type="button" id="ha-sidebar-dictation-banner" aria-label="Esedékes havi diktálások">
+                    <span id="ha-sidebar-dictation-icon" class="ha-nav-icon" style="display:inline-flex; flex-shrink:0; margin-top:1px;">${ICONS.dictation}</span>
+                    <span class="ha-dict-text" style="display:flex; flex-direction:column; line-height:1.25; overflow:hidden; min-width:0;">
+                        <span id="ha-sidebar-dictation-line1" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></span>
+                        <span id="ha-sidebar-dictation-line2" style="font-size:0.74rem; opacity:0.92; font-weight:500; white-space:normal; word-break:break-word; margin-top:2px;"></span>
+                    </span>
+                    <span id="ha-sidebar-dictation-count">0</span>
+                </button>
                 <button type="button" id="ha-sidebar-update-banner" class="is-current">
                     <span id="ha-sidebar-update-icon" class="ha-nav-icon" style="display:inline-flex; flex-shrink:0;">${ICONS.tag}</span>
                     <span class="ha-upd-text" style="display:flex; flex-direction:column; line-height:1.25; overflow:hidden;">
@@ -609,6 +762,10 @@ window.HaLayout = (() => {
         workspace.id = "ha-main-workspace";
 
         const sidebarNav = sidebar.querySelector("#ha-sidebar-nav");
+        dictationBannerEl = sidebar.querySelector("#ha-sidebar-dictation-banner");
+        if (dictationBannerEl) {
+            dictationBannerEl.addEventListener("click", () => openDictationEntry());
+        }
         updateBannerEl = sidebar.querySelector("#ha-sidebar-update-banner");
         if (updateBannerEl) {
             updateBannerEl.addEventListener("click", handleBannerClick);
@@ -675,6 +832,25 @@ window.HaLayout = (() => {
 
         // 15 perces automatikus GitHub release figyelő indítása
         startUpdateAutoCheck();
+
+        // 5 perces automatikus havi diktálás figyelő indítása
+        startDictationAutoCheck();
+
+        // Azonnali frissítés diktálás/mérőbeállítás mentése vagy sikeres bejelentkezés után
+        window.addEventListener("ea-dictation-refresh", () => {
+            checkDictationAlerts();
+        });
+        window.addEventListener("ea-auth-status", (ev) => {
+            const st = ev && ev.detail ? ev.detail : null;
+            if (st && st.authenticated) {
+                checkDictationAlerts();
+                if (!latestUpdateData) {
+                    checkForUpdates(false);
+                }
+            } else if (st && st.auth_enabled && !st.authenticated && dictationBannerEl) {
+                dictationBannerEl.style.display = "none";
+            }
+        });
     }
 
     if (document.readyState === "loading") {
@@ -692,5 +868,8 @@ window.HaLayout = (() => {
         openUpdateTab,
         openReleaseNotesModal,
         closeReleaseNotesModal,
+        checkDictationAlerts,
+        applyDictationBadge,
+        openDictationEntry,
     };
 })();

@@ -1,6 +1,7 @@
+import calendar
 import sqlite3
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from core_engine.heating_physics import (
@@ -26,7 +27,13 @@ from core_engine.param_calibrator import (
     resolve_operational_thresholds,
     run_full_calibration,
 )
-from web_ui.dashboard.common import _fetch_ha_states_map, load_dashboard_context, safe_float
+from web_ui.dashboard.common import (
+    _fetch_ha_states_map,
+    load_dashboard_context,
+    normalize_energy_kwh,
+    normalize_volume_m3,
+    safe_float,
+)
 from web_ui.entity_grouping_routes import ensure_entity_grouping_schema
 
 _LAST_SNAPSHOT_TS = 0.0
@@ -90,6 +97,8 @@ def ensure_telemetry_tables(conn: sqlite3.Connection) -> None:
         ("gas_thermal_kw", "REAL DEFAULT 0.0"),
         ("water_meter_m3", "REAL"),
         ("elec_meter_kwh", "REAL"),
+        ("elec_export_meter_kwh", "REAL"),
+        ("sewage_meter_m3", "REAL"),
     ):
         if col_name not in snap_cols:
             conn.execute(f"ALTER TABLE telemetry_snapshots ADD COLUMN {col_name} {col_def}")
@@ -104,6 +113,8 @@ def ensure_telemetry_tables(conn: sqlite3.Connection) -> None:
         ("gas_thermal_kwh", "REAL DEFAULT 0.0"),
         ("water_consumed_m3", "REAL DEFAULT 0.0"),
         ("elec_meter_kwh", "REAL DEFAULT 0.0"),
+        ("elec_export_meter_kwh", "REAL DEFAULT 0.0"),
+        ("sewage_consumed_m3", "REAL DEFAULT 0.0"),
     ):
         if col_name not in rollup_cols:
             conn.execute(f"ALTER TABLE daily_energy_rollup ADD COLUMN {col_name} {col_def}")
@@ -189,6 +200,198 @@ def compute_meter_delta(
         return 0.0, True
     delta = max(0.0, c - p)
     return round(delta, 6), False
+
+
+
+def load_utility_meter_config(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Beolvassa a közmű mérőentitás- és havi diktálási beállításokat az energy_cost_settings táblából."""
+    cfg: Dict[str, Any] = {
+        "gas": {"enabled": True, "source_mode": "hybrid", "entity_id": "", "dictation_day": 1},
+        "elec": {"enabled": True, "source_mode": "hybrid", "entity_id": "", "dictation_day": 1},
+        "elec_export": {"enabled": False, "source_mode": "hybrid", "entity_id": "", "dictation_day": 1},
+        "water": {"enabled": True, "source_mode": "hybrid", "entity_id": "", "dictation_day": 1},
+        "sewage": {
+            "enabled": True,
+            "mode": "water_mirror",
+            "source_mode": "hybrid",
+            "entity_id": "",
+            "dictation_day": 1,
+        },
+    }
+    try:
+        exists = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='energy_cost_settings'"
+        ).fetchone()
+        if not exists:
+            return cfg
+        row = conn.execute("SELECT * FROM energy_cost_settings WHERE id = 1").fetchone()
+        if not row:
+            return cfg
+        rd = dict(row)
+
+        def _b(key: str, default: bool) -> bool:
+            v = rd.get(key)
+            return bool(int(v)) if v is not None else default
+
+        def _day(key: str, default: int = 1) -> int:
+            try:
+                v = int(rd.get(key)) if rd.get(key) is not None else default
+            except (TypeError, ValueError):
+                v = default
+            return max(1, min(28, v))
+
+        def _str(key: str, default: str = "") -> str:
+            v = rd.get(key)
+            return str(v).strip() if v is not None else default
+
+        cfg["gas"] = {
+            "enabled": _b("gas_enabled", True),
+            "source_mode": _str("gas_source_mode", "hybrid").lower() or "hybrid",
+            "entity_id": _str("gas_entity_id", ""),
+            "dictation_day": _day("gas_dictation_day", 1),
+        }
+        cfg["elec"] = {
+            "enabled": _b("elec_enabled", True),
+            "source_mode": _str("elec_source_mode", "hybrid").lower() or "hybrid",
+            "entity_id": _str("elec_entity_id", ""),
+            "dictation_day": _day("elec_dictation_day", 1),
+        }
+        cfg["elec_export"] = {
+            "enabled": _b("elec_export_enabled", False),
+            "source_mode": _str("elec_export_source_mode", "hybrid").lower() or "hybrid",
+            "entity_id": _str("elec_export_entity_id", ""),
+            "dictation_day": _day("elec_export_dictation_day", 1),
+        }
+        cfg["water"] = {
+            "enabled": _b("water_enabled", True),
+            "source_mode": _str("water_source_mode", "hybrid").lower() or "hybrid",
+            "entity_id": _str("water_entity_id", ""),
+            "dictation_day": _day("water_dictation_day", 1),
+        }
+        sew_mode = _str("sewage_mode", "water_mirror").lower()
+        if sew_mode not in ("water_mirror", "separate_meter"):
+            sew_mode = "water_mirror"
+        cfg["sewage"] = {
+            "enabled": _b("sewage_enabled", True),
+            "mode": sew_mode,
+            "source_mode": _str("sewage_source_mode", "hybrid").lower() or "hybrid",
+            "entity_id": _str("sewage_entity_id", ""),
+            "dictation_day": _day("sewage_dictation_day", 1),
+        }
+    except sqlite3.Error:
+        pass
+    return cfg
+
+
+def _read_ha_entity_meter_value(
+    entity_id: str,
+    kind: str,
+    all_ha_states: Dict[str, Dict[str, Any]],
+    entities_list: List[Dict[str, Any]],
+) -> Optional[float]:
+    """Kiolvas egy kifejezetten beállított HA mérőentitás értékét m³ vagy kWh egységben."""
+    eid = (entity_id or "").strip()
+    if not eid:
+        return None
+
+    st_obj = all_ha_states.get(eid)
+    if st_obj:
+        raw_st = st_obj.get("state")
+        if str(raw_st or "").strip().lower() not in ("", "unknown", "unavailable", "none"):
+            num = safe_float(raw_st)
+            if num is not None:
+                unit = str((st_obj.get("attributes") or {}).get("unit_of_measurement") or "")
+                return normalize_energy_kwh(num, unit) if kind == "energy" else normalize_volume_m3(num, unit)
+
+    for ent in entities_list:
+        if str(ent.get("entity_id") or "") == eid and ent.get("online", True):
+            if kind == "energy":
+                v = ent.get("energy_kwh")
+                return float(v) if v is not None else safe_float(ent.get("num_val"))
+            v = ent.get("volume_m3")
+            return float(v) if v is not None else safe_float(ent.get("num_val"))
+    return None
+
+
+def _auto_record_monthly_ha_readings(
+    conn: sqlite3.Connection,
+    now_epoch: int,
+    meter_values: Dict[str, Optional[float]],
+    meter_cfg: Dict[str, Any],
+) -> None:
+    """
+    A beállított havi diktálási napon (vagy azután, ha még nincs az adott hónapra záró állás)
+    automatikusan rögzíti az élő HA mérőórák állását a utility_meter_readings táblába (source='ha_auto').
+    """
+    try:
+        tbl_ok = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='utility_meter_readings'"
+        ).fetchone()
+        if not tbl_ok:
+            return
+    except sqlite3.Error:
+        return
+
+    dt_now = datetime.fromtimestamp(now_epoch)
+    today = dt_now.date()
+    ts_iso = dt_now.strftime("%Y-%m-%d %H:%M:%S")
+    max_day_in_month = calendar.monthrange(today.year, today.month)[1]
+
+    for utype, unit in (
+        ("gas", "m³"),
+        ("elec", "kWh"),
+        ("elec_export", "kWh"),
+        ("water", "m³"),
+        ("sewage", "m³"),
+    ):
+        val = meter_values.get(utype)
+        if val is None or val < 0.0:
+            continue
+        ucfg = meter_cfg.get(utype) or {}
+        if not ucfg.get("enabled", False):
+            continue
+        if utype == "sewage" and ucfg.get("mode") != "separate_meter":
+            continue
+        if ucfg.get("source_mode") == "manual":
+            continue
+
+        due_day = min(max(1, int(ucfg.get("dictation_day") or 1)), max_day_in_month)
+        if today.day < due_day:
+            continue
+
+        due_date_iso = date(today.year, today.month, due_day).isoformat()
+        month_end_iso = date(today.year, today.month, max_day_in_month).isoformat()
+
+        already = conn.execute(
+            """
+            SELECT id FROM utility_meter_readings
+            WHERE utility_type = ?
+              AND reading_date >= ?
+              AND reading_date <= ?
+            LIMIT 1
+            """,
+            (utype, due_date_iso, month_end_iso),
+        ).fetchone()
+        if already:
+            continue
+
+        conn.execute(
+            """
+            INSERT INTO utility_meter_readings (
+                utility_type, reading_date, ts_epoch, reading_value,
+                unit, source, is_meter_reset, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'ha_auto', 0, ?, ?)
+            """,
+            (
+                utype,
+                today.isoformat(),
+                now_epoch,
+                round(float(val), 3),
+                unit,
+                f"Automatikus HA havi rögzítés ({due_day}. nap)",
+                ts_iso,
+            ),
+        )
 
 
 def load_gas_heating_params(conn: sqlite3.Connection) -> Dict[str, Any]:
@@ -380,7 +583,7 @@ def detect_unmeasured_heat_sources(
     has_supply_sensor = ("supply_temp" in roles_present) and (supply_temp_online is not False)
     has_return_sensor = ("return_temp" in roles_present) and (return_temp_online is not False)
     has_water_metering = has_supply_sensor and has_return_sensor
-    has_gas_meter = ("gas_meter" in roles_present) and (gas_meter_online is not False)
+    has_gas_meter = (gas_meter_online is True) or (("gas_meter" in roles_present) and (gas_meter_online is not False))
 
     has_any_hvac_power = "hvac_power" in roles_present
 
@@ -697,11 +900,15 @@ def _persist_snapshot_and_rollup(
     gas_meter_m3 = safe_float(snap.get("gas_meter_m3"))
     water_meter_m3 = safe_float(snap.get("water_meter_m3"))
     elec_meter_kwh = safe_float(snap.get("elec_meter_kwh"))
+    elec_export_meter_kwh = safe_float(snap.get("elec_export_meter_kwh"))
+    sewage_meter_m3 = safe_float(snap.get("sewage_meter_m3"))
 
     gas_delta_m3 = 0.0
     gas_thermal_kw = 0.0
     water_delta_m3 = 0.0
     elec_meter_delta_kwh = 0.0
+    elec_export_meter_delta_kwh = 0.0
+    sewage_delta_m3 = 0.0
 
     prev_d = dict(prev) if prev else None
     dt_hours = ((now_epoch - int(prev_d["ts_epoch"])) / 3600.0) if prev_d else 0.0
@@ -749,6 +956,26 @@ def _persist_snapshot_and_rollup(
             if prev_elec is not None:
                 elec_meter_delta_kwh, _elec_reset = compute_meter_delta(prev_elec, elec_meter_kwh)
 
+        if elec_export_meter_kwh is not None:
+            prev_exp = safe_float(prev_d.get("elec_export_meter_kwh"))
+            if prev_exp is None:
+                r_px = conn.execute(
+                    "SELECT elec_export_meter_kwh FROM telemetry_snapshots WHERE elec_export_meter_kwh IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+                ).fetchone()
+                prev_exp = safe_float(r_px["elec_export_meter_kwh"]) if r_px else None
+            if prev_exp is not None:
+                elec_export_meter_delta_kwh, _exp_reset = compute_meter_delta(prev_exp, elec_export_meter_kwh)
+
+        if sewage_meter_m3 is not None:
+            prev_sew = safe_float(prev_d.get("sewage_meter_m3"))
+            if prev_sew is None:
+                r_ps = conn.execute(
+                    "SELECT sewage_meter_m3 FROM telemetry_snapshots WHERE sewage_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+                ).fetchone()
+                prev_sew = safe_float(r_ps["sewage_meter_m3"]) if r_ps else None
+            if prev_sew is not None:
+                sewage_delta_m3, _sew_reset = compute_meter_delta(prev_sew, sewage_meter_m3)
+
     conn.execute(
         """
         INSERT INTO telemetry_snapshots (
@@ -758,8 +985,9 @@ def _persist_snapshot_and_rollup(
             battery_power_w, battery_soc, hvac_power_w, ac_power_w,
             direct_elec_power_w, hvac_thermal_kw, unmeasured_heat,
             gas_meter_m3, gas_delta_m3, gas_thermal_kw,
-            water_meter_m3, elec_meter_kwh
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            water_meter_m3, elec_meter_kwh,
+            elec_export_meter_kwh, sewage_meter_m3
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             now_epoch,
@@ -787,6 +1015,8 @@ def _persist_snapshot_and_rollup(
             gas_thermal_kw,
             water_meter_m3,
             elec_meter_kwh,
+            elec_export_meter_kwh,
+            sewage_meter_m3,
         ),
     )
 
@@ -850,7 +1080,13 @@ def _persist_snapshot_and_rollup(
         )
 
     # Növekvő számláló-alapú napi közmű összesítő (akkor is frissül, ha >15 perc volt a szünet)
-    if gas_delta_m3 > 0.0 or water_delta_m3 > 0.0 or elec_meter_delta_kwh > 0.0:
+    if (
+        gas_delta_m3 > 0.0
+        or water_delta_m3 > 0.0
+        or elec_meter_delta_kwh > 0.0
+        or elec_export_meter_delta_kwh > 0.0
+        or sewage_delta_m3 > 0.0
+    ):
         r_day = conn.execute(
             "SELECT gas_consumed_m3, samples_count FROM daily_energy_rollup WHERE date_str = ?",
             (date_str,),
@@ -872,11 +1108,37 @@ def _persist_snapshot_and_rollup(
                 gas_heating_m3 = round(?, 6),
                 gas_thermal_kwh = round(?, 4),
                 water_consumed_m3 = round(COALESCE(water_consumed_m3, 0.0) + ?, 6),
-                elec_meter_kwh = round(COALESCE(elec_meter_kwh, 0.0) + ?, 4)
+                elec_meter_kwh = round(COALESCE(elec_meter_kwh, 0.0) + ?, 4),
+                elec_export_meter_kwh = round(COALESCE(elec_export_meter_kwh, 0.0) + ?, 4),
+                sewage_consumed_m3 = round(COALESCE(sewage_consumed_m3, 0.0) + ?, 6)
             WHERE date_str = ?
             """,
-            (new_gas_day, new_gas_heating_m3, new_gas_thermal_kwh, water_delta_m3, elec_meter_delta_kwh, date_str),
+            (
+                new_gas_day,
+                new_gas_heating_m3,
+                new_gas_thermal_kwh,
+                water_delta_m3,
+                elec_meter_delta_kwh,
+                elec_export_meter_delta_kwh,
+                sewage_delta_m3,
+                date_str,
+            ),
         )
+
+    # Havi automatikus HA óraállás-rögzítés a beállított diktálási napon
+    meter_cfg = load_utility_meter_config(conn)
+    _auto_record_monthly_ha_readings(
+        conn,
+        now_epoch,
+        {
+            "gas": gas_meter_m3,
+            "elec": elec_meter_kwh,
+            "elec_export": elec_export_meter_kwh,
+            "water": water_meter_m3,
+            "sewage": sewage_meter_m3,
+        },
+        meter_cfg,
+    )
 
     cutoff_epoch = now_epoch - (30 * 86400)
     conn.execute("DELETE FROM telemetry_snapshots WHERE ts_epoch < ?", (cutoff_epoch,))
@@ -1006,6 +1268,7 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
         }
         resolved_thresholds = resolve_operational_thresholds(conn, live_states_map=live_states_lookup)
         buffer_trend_c_per_h = compute_buffer_trend_c_per_h(conn, lookback_minutes=15)
+        utility_meter_cfg = load_utility_meter_config(conn)
     finally:
         conn.close()
 
@@ -1090,9 +1353,35 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
     grid_power_w = _sum_power_w(by_role.get("grid_power", []))
     battery_power_w = _sum_power_w(by_role.get("battery_power", []))
 
-    gas_meter_m3 = _sum_volume_m3(by_role.get("gas_meter", []))
-    water_meter_m3 = _sum_volume_m3(by_role.get("water_meter", []))
-    elec_meter_kwh = _sum_energy_kwh(by_role.get("elec_meter", []))
+    gas_meter_m3 = _read_ha_entity_meter_value(
+        utility_meter_cfg["gas"]["entity_id"], "volume", all_ha_states, entities
+    )
+    if gas_meter_m3 is None:
+        gas_meter_m3 = _sum_volume_m3(by_role.get("gas_meter", []))
+
+    water_meter_m3 = _read_ha_entity_meter_value(
+        utility_meter_cfg["water"]["entity_id"], "volume", all_ha_states, entities
+    )
+    if water_meter_m3 is None:
+        water_meter_m3 = _sum_volume_m3(by_role.get("water_meter", []))
+
+    sewage_meter_m3 = _read_ha_entity_meter_value(
+        utility_meter_cfg["sewage"]["entity_id"], "volume", all_ha_states, entities
+    )
+    if sewage_meter_m3 is None:
+        sewage_meter_m3 = _sum_volume_m3(by_role.get("sewage_meter", []))
+
+    elec_meter_kwh = _read_ha_entity_meter_value(
+        utility_meter_cfg["elec"]["entity_id"], "energy", all_ha_states, entities
+    )
+    if elec_meter_kwh is None:
+        elec_meter_kwh = _sum_energy_kwh(by_role.get("elec_meter", []))
+
+    elec_export_meter_kwh = _read_ha_entity_meter_value(
+        utility_meter_cfg["elec_export"]["entity_id"], "energy", all_ha_states, entities
+    )
+    if elec_export_meter_kwh is None:
+        elec_export_meter_kwh = _sum_energy_kwh(by_role.get("elec_export_meter", []))
 
     delta_t_building = round(indoor_temp - outdoor_temp, 1) if (indoor_temp is not None and outdoor_temp is not None) else None
     delta_t_water = round(supply_temp - return_temp, 1) if (supply_temp is not None and return_temp is not None) else None
@@ -1967,6 +2256,8 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "gas_meter_m3": gas_meter_m3,
             "water_meter_m3": water_meter_m3,
             "elec_meter_kwh": elec_meter_kwh,
+            "elec_export_meter_kwh": elec_export_meter_kwh,
+            "sewage_meter_m3": sewage_meter_m3,
         }
         conn_w = _get_db()
         try:
@@ -2086,7 +2377,9 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "gas_meter_m3": round(gas_meter_m3, 3) if gas_meter_m3 is not None else None,
             "gas_thermal_kw": live_gas_thermal_kw,
             "water_meter_m3": round(water_meter_m3, 3) if water_meter_m3 is not None else None,
+            "sewage_meter_m3": round(sewage_meter_m3, 3) if sewage_meter_m3 is not None else None,
             "elec_meter_kwh": round(elec_meter_kwh, 3) if elec_meter_kwh is not None else None,
+            "elec_export_meter_kwh": round(elec_export_meter_kwh, 3) if elec_export_meter_kwh is not None else None,
         },
         "rooms": rooms_processed,
     }

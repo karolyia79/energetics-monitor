@@ -697,7 +697,7 @@
         },
         {
           "name": "gas_source_mode",
-          "def": "TEXT DEFAULT 'auto'"
+          "def": "TEXT DEFAULT 'hybrid'"
         },
         {
           "name": "gas_tier_enabled",
@@ -761,7 +761,7 @@
         },
         {
           "name": "elec_source_mode",
-          "def": "TEXT DEFAULT 'auto'"
+          "def": "TEXT DEFAULT 'hybrid'"
         },
         {
           "name": "elec_tier_enabled",
@@ -829,7 +829,7 @@
         },
         {
           "name": "water_source_mode",
-          "def": "TEXT DEFAULT 'auto'"
+          "def": "TEXT DEFAULT 'hybrid'"
         },
         {
           "name": "water_price_ft_per_m3",
@@ -846,6 +846,90 @@
         {
           "name": "water_pre_used_m3",
           "def": "REAL DEFAULT 0.0"
+        },
+        {
+          "name": "gas_entity_id",
+          "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "gas_dictation_day",
+          "def": "INTEGER DEFAULT 1"
+        },
+        {
+          "name": "elec_entity_id",
+          "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "elec_dictation_day",
+          "def": "INTEGER DEFAULT 1"
+        },
+        {
+          "name": "elec_pv_billing_mode",
+          "def": "TEXT DEFAULT 'gross'"
+        },
+        {
+          "name": "elec_export_enabled",
+          "def": "INTEGER DEFAULT 0"
+        },
+        {
+          "name": "elec_export_source_mode",
+          "def": "TEXT DEFAULT 'hybrid'"
+        },
+        {
+          "name": "elec_export_entity_id",
+          "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "elec_export_price_ft_per_kwh",
+          "def": "REAL DEFAULT 5.0"
+        },
+        {
+          "name": "elec_export_pre_used_kwh",
+          "def": "REAL DEFAULT 0.0"
+        },
+        {
+          "name": "elec_export_dictation_day",
+          "def": "INTEGER DEFAULT 1"
+        },
+        {
+          "name": "water_entity_id",
+          "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "water_dictation_day",
+          "def": "INTEGER DEFAULT 1"
+        },
+        {
+          "name": "sewage_enabled",
+          "def": "INTEGER DEFAULT 1"
+        },
+        {
+          "name": "sewage_mode",
+          "def": "TEXT DEFAULT 'water_mirror'"
+        },
+        {
+          "name": "sewage_source_mode",
+          "def": "TEXT DEFAULT 'hybrid'"
+        },
+        {
+          "name": "sewage_entity_id",
+          "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "sewage_price_ft_per_m3",
+          "def": "REAL DEFAULT 550.0"
+        },
+        {
+          "name": "sewage_fixed_fee_ft_per_month",
+          "def": "REAL DEFAULT 0.0"
+        },
+        {
+          "name": "sewage_pre_used_m3",
+          "def": "REAL DEFAULT 0.0"
+        },
+        {
+          "name": "sewage_dictation_day",
+          "def": "INTEGER DEFAULT 1"
         },
         {
           "name": "updated_at",

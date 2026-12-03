@@ -32,9 +32,12 @@ window.EntityGroupingModule = (() => {
 
     const UTILITY_METER_ROLES = [
         { value: "gas_meter", label: "🔥 Gázóraállás (m³, növekvő számláló)" },
+        { value: "elec_meter", label: "⚡ Villanyóraállás – Bejövő / vételezett (kWh, növekvő számláló)" },
+        { value: "elec_export_meter", label: "☀️ Villanyóraállás – Kimenő / visszatáplált (kWh, növekvő számláló)" },
         { value: "water_meter", label: "💧 Vízóraállás (m³, növekvő számláló)" },
-        { value: "elec_meter", label: "⚡ Villanyóraállás (kWh, növekvő számláló)" }
+        { value: "sewage_meter", label: "🚰 Szennyvízmérő-állás (m³, növekvő számláló)" }
     ];
+    const UTILITY_METER_ROLE_VALUES = UTILITY_METER_ROLES.map(r => r.value);
 
     const UTILITY_GROUP_KEYS = [
         "közművek / mérők",
@@ -449,7 +452,7 @@ window.EntityGroupingModule = (() => {
                     roleSelect.addEventListener("change", () => {
                         const newRole = roleSelect.value || "";
                         if (
-                            ["gas_meter", "water_meter", "elec_meter"].includes(newRole) &&
+                            UTILITY_METER_ROLE_VALUES.includes(newRole) &&
                             groupInput &&
                             !groupInput.value.trim()
                         ) {

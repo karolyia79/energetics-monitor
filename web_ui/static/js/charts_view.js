@@ -50,6 +50,9 @@ window.ChartsViewModule = (() => {
         if (window.RoiViewModule && typeof window.RoiViewModule.hideRoiView === "function") {
             window.RoiViewModule.hideRoiView();
         }
+        if (window.EnergyCostsViewModule && typeof window.EnergyCostsViewModule.hideEnergyCostsView === "function") {
+            window.EnergyCostsViewModule.hideEnergyCostsView();
+        }
 
         const sidebarNav = document.getElementById("ha-sidebar-nav");
         if (sidebarNav) {
@@ -485,11 +488,14 @@ window.ChartsViewModule = (() => {
                 showChartsView();
             });
 
+            const ecBtn = document.getElementById("nav-btn-energy-costs");
             const roiBtn = document.getElementById("nav-btn-roi");
             const analysisBtn = document.getElementById("nav-btn-analysis");
             const entitiesBtn = Array.from(sidebarNav.children).find((b) => (b.dataset.haViewKey || "") === "entities");
 
-            if (roiBtn && roiBtn.nextSibling) {
+            if (ecBtn && ecBtn.nextSibling) {
+                sidebarNav.insertBefore(navBtnEl, ecBtn.nextSibling);
+            } else if (roiBtn && roiBtn.nextSibling) {
                 sidebarNav.insertBefore(navBtnEl, roiBtn.nextSibling);
             } else if (analysisBtn && analysisBtn.nextSibling) {
                 sidebarNav.insertBefore(navBtnEl, analysisBtn.nextSibling);

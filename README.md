@@ -1,4 +1,4 @@
-# ⚡ Energetics Monitor (`v0.3.0`)
+# ⚡ Energetics Monitor
 
 **Lokális, felhőmentes, Home Assistant alapú épületenergetikai, fűtés-, rezsi- és hőveszteség-elemző rendszer.**
 

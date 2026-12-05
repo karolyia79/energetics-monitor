@@ -90,6 +90,8 @@ def ensure_telemetry_tables(conn: sqlite3.Connection) -> None:
     for col_name, col_def in (
         ("ac_power_w", "REAL"),
         ("direct_elec_power_w", "REAL"),
+        ("cooling_power_w", "REAL DEFAULT 0.0"),
+        ("mech_power_w", "REAL DEFAULT 0.0"),
         ("hvac_thermal_kw", "REAL"),
         ("unmeasured_heat", "INTEGER DEFAULT 0"),
         ("gas_meter_m3", "REAL"),
@@ -107,6 +109,8 @@ def ensure_telemetry_tables(conn: sqlite3.Connection) -> None:
     for col_name, col_def in (
         ("ac_elec_kwh", "REAL DEFAULT 0.0"),
         ("direct_elec_kwh", "REAL DEFAULT 0.0"),
+        ("cooling_elec_kwh", "REAL DEFAULT 0.0"),
+        ("mech_elec_kwh", "REAL DEFAULT 0.0"),
         ("hvac_thermal_kwh", "REAL DEFAULT 0.0"),
         ("gas_consumed_m3", "REAL DEFAULT 0.0"),
         ("gas_heating_m3", "REAL DEFAULT 0.0"),
@@ -155,8 +159,37 @@ def _avg_role(items: List[Dict[str, Any]]) -> Optional[float]:
     return sum(nums) / len(nums) if nums else None
 
 
+def _is_non_instant_power_entity(ent: Dict[str, Any]) -> bool:
+    """Kiszűri a kumulatív számlálókat / energia-entitásokat (kWh, Wh, total_load_consumption, device_class=energy, state_class=total_increasing), hogy ne kerüljenek pillanatnyi W-ba."""
+    attrs = ent.get("attributes") or {}
+    dev_cls = str(attrs.get("device_class") or "").strip().lower()
+    st_cls = str(attrs.get("state_class") or "").strip().lower()
+    if dev_cls in ("energy", "gas", "water", "volume") or st_cls in ("total", "total_increasing"):
+        return True
+    eid = str(ent.get("entity_id") or "").lower()
+    fname = str(ent.get("friendly_name") or "").lower()
+    blob = f"{eid} {fname}"
+    if any(tok in blob for tok in (
+        "total_load_consumption", "total_consumption", "energy_consumption",
+        "today_energy", "daily_energy", "total_energy", "_kwh", "_wh", "_mwh",
+    )):
+        return True
+    unit = str(
+        ent.get("unit")
+        or attrs.get("unit_of_measurement")
+        or ""
+    ).strip().lower().replace(" ", "")
+    if unit in ("kwh", "wh", "mwh", "mj", "m³", "m3", "l", "liter"):
+        return True
+    return False
+
+
 def _sum_power_w(items: List[Dict[str, Any]]) -> Optional[float]:
-    vals = [x["power_w"] for x in items if x.get("power_w") is not None]
+    vals = [
+        float(x["power_w"])
+        for x in items
+        if x.get("power_w") is not None and not _is_non_instant_power_entity(x)
+    ]
     return sum(vals) if vals else None
 
 
@@ -186,11 +219,14 @@ def _sum_volume_m3(items: List[Dict[str, Any]]) -> Optional[float]:
 def compute_meter_delta(
     prev_val: Optional[float],
     curr_val: Optional[float],
+    max_plausible_delta: Optional[float] = None,
+    zero_jump_threshold: Optional[float] = None,
 ) -> Tuple[float, bool]:
     """
     Kiszámítja két egymást követő növekvő számláló-állás (mérőóra) közötti fogyasztást.
-    Óracsere vagy számláló-nullázás (curr_val < prev_val) esetén nem ad negatív ugrást:
-    (0.0, True) értékkel jelzi a visszaállást, így az új állás új bázispontként szolgál.
+    Óracsere, számláló-nullázás (curr_val < prev_val), 0-ról induló kezdeti számláló-ugrás
+    (pl. inverter/HA újraindulás utáni első olvasás), vagy fizikailag lehetetlen ugrás esetén
+    nem könyvel fals fogyasztást: (0.0, True) értékkel jelzi az új bázispontot.
     """
     if prev_val is None or curr_val is None:
         return 0.0, False
@@ -199,6 +235,10 @@ def compute_meter_delta(
     if c < p - 1e-6:
         return 0.0, True
     delta = max(0.0, c - p)
+    if p <= 1e-6 and zero_jump_threshold is not None and delta > float(zero_jump_threshold):
+        return 0.0, True
+    if max_plausible_delta is not None and delta > float(max_plausible_delta):
+        return 0.0, True
     return round(delta, 6), False
 
 
@@ -485,8 +525,10 @@ def compute_gas_useful_heat_kwh(
 
 
 def _extract_entity_power_w(ent: Dict[str, Any]) -> Optional[float]:
-    """Visszaadja egy online entitás mért teljesítményét (W), ha valódi wattmérő."""
+    """Visszaadja egy online entitás mért teljesítményét (W), ha valódi pillanatnyi teljesítménymérő."""
     if not ent.get("online", True):
+        return None
+    if _is_non_instant_power_entity(ent):
         return None
     if ent.get("power_w") is not None:
         return max(0.0, float(ent["power_w"]))
@@ -913,68 +955,73 @@ def _persist_snapshot_and_rollup(
     prev_d = dict(prev) if prev else None
     dt_hours = ((now_epoch - int(prev_d["ts_epoch"])) / 3600.0) if prev_d else 0.0
 
-    # Növekvő számlálók különbsége hosszabb üzemszünet/újraindítás után is pontos marad (óracsere-védelemmel)
+    def _prev_meter_and_dt(col_name: str) -> Tuple[Optional[float], float]:
+        if not prev_d:
+            return None, 0.0
+        pv = safe_float(prev_d.get(col_name))
+        if pv is not None:
+            return pv, dt_hours
+        row_p = conn.execute(
+            f"SELECT {col_name}, ts_epoch FROM telemetry_snapshots WHERE {col_name} IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
+        ).fetchone()
+        if not row_p:
+            return None, 0.0
+        return safe_float(row_p[col_name]), (now_epoch - int(row_p["ts_epoch"])) / 3600.0
+
+    # Növekvő számlálók különbsége hosszabb üzemszünet után is pontos marad (óracsere- és 0-ugrás-védelemmel)
     if prev_d and 0.0 < dt_hours <= 168.0:
         if gas_meter_m3 is not None:
-            prev_gas = safe_float(prev_d.get("gas_meter_m3"))
-            if prev_gas is None:
-                # Ha az előző sorban átmenetileg hiányzott, keressük meg a legutolsó nem-NULL értéket
-                r_pg = conn.execute(
-                    "SELECT gas_meter_m3, ts_epoch FROM telemetry_snapshots WHERE gas_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
-                ).fetchone()
-                if r_pg:
-                    prev_gas = safe_float(r_pg["gas_meter_m3"])
-                    dt_gas_h = (now_epoch - int(r_pg["ts_epoch"])) / 3600.0
-                else:
-                    dt_gas_h = dt_hours
-            else:
-                dt_gas_h = dt_hours
-
+            prev_gas, dt_gas_h = _prev_meter_and_dt("gas_meter_m3")
             if prev_gas is not None and 0.0 < dt_gas_h <= 168.0:
-                gas_delta_m3, _gas_reset = compute_meter_delta(prev_gas, gas_meter_m3)
+                gas_delta_m3, _gas_reset = compute_meter_delta(
+                    prev_gas,
+                    gas_meter_m3,
+                    max_plausible_delta=max(8.0, 15.0 * dt_gas_h),
+                    zero_jump_threshold=5.0,
+                )
                 if gas_delta_m3 > 0.0:
                     _, gas_heat_kwh_step = compute_gas_useful_heat_kwh(gas_delta_m3, dt_gas_h, gas_params)
                     gas_thermal_kw = round(gas_heat_kwh_step / dt_gas_h, 3)
 
         if water_meter_m3 is not None:
-            prev_water = safe_float(prev_d.get("water_meter_m3"))
-            if prev_water is None:
-                r_pw = conn.execute(
-                    "SELECT water_meter_m3 FROM telemetry_snapshots WHERE water_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
-                ).fetchone()
-                prev_water = safe_float(r_pw["water_meter_m3"]) if r_pw else None
-            if prev_water is not None:
-                water_delta_m3, _water_reset = compute_meter_delta(prev_water, water_meter_m3)
+            prev_water, dt_water_h = _prev_meter_and_dt("water_meter_m3")
+            if prev_water is not None and 0.0 < dt_water_h <= 168.0:
+                water_delta_m3, _water_reset = compute_meter_delta(
+                    prev_water,
+                    water_meter_m3,
+                    max_plausible_delta=max(2.0, 6.0 * dt_water_h),
+                    zero_jump_threshold=1.0,
+                )
 
         if elec_meter_kwh is not None:
-            prev_elec = safe_float(prev_d.get("elec_meter_kwh"))
-            if prev_elec is None:
-                r_pe = conn.execute(
-                    "SELECT elec_meter_kwh FROM telemetry_snapshots WHERE elec_meter_kwh IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
-                ).fetchone()
-                prev_elec = safe_float(r_pe["elec_meter_kwh"]) if r_pe else None
-            if prev_elec is not None:
-                elec_meter_delta_kwh, _elec_reset = compute_meter_delta(prev_elec, elec_meter_kwh)
+            prev_elec, dt_elec_h = _prev_meter_and_dt("elec_meter_kwh")
+            if prev_elec is not None and 0.0 < dt_elec_h <= 168.0:
+                elec_meter_delta_kwh, _elec_reset = compute_meter_delta(
+                    prev_elec,
+                    elec_meter_kwh,
+                    max_plausible_delta=max(15.0, 35.0 * dt_elec_h),
+                    zero_jump_threshold=5.0,
+                )
 
         if elec_export_meter_kwh is not None:
-            prev_exp = safe_float(prev_d.get("elec_export_meter_kwh"))
-            if prev_exp is None:
-                r_px = conn.execute(
-                    "SELECT elec_export_meter_kwh FROM telemetry_snapshots WHERE elec_export_meter_kwh IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
-                ).fetchone()
-                prev_exp = safe_float(r_px["elec_export_meter_kwh"]) if r_px else None
-            if prev_exp is not None:
-                elec_export_meter_delta_kwh, _exp_reset = compute_meter_delta(prev_exp, elec_export_meter_kwh)
+            prev_exp, dt_exp_h = _prev_meter_and_dt("elec_export_meter_kwh")
+            if prev_exp is not None and 0.0 < dt_exp_h <= 168.0:
+                elec_export_meter_delta_kwh, _exp_reset = compute_meter_delta(
+                    prev_exp,
+                    elec_export_meter_kwh,
+                    max_plausible_delta=max(15.0, 35.0 * dt_exp_h),
+                    zero_jump_threshold=5.0,
+                )
 
         if sewage_meter_m3 is not None:
-            prev_sew = safe_float(prev_d.get("sewage_meter_m3"))
-            if prev_sew is None:
-                r_ps = conn.execute(
-                    "SELECT sewage_meter_m3 FROM telemetry_snapshots WHERE sewage_meter_m3 IS NOT NULL ORDER BY ts_epoch DESC LIMIT 1"
-                ).fetchone()
-                prev_sew = safe_float(r_ps["sewage_meter_m3"]) if r_ps else None
-            if prev_sew is not None:
-                sewage_delta_m3, _sew_reset = compute_meter_delta(prev_sew, sewage_meter_m3)
+            prev_sew, dt_sew_h = _prev_meter_and_dt("sewage_meter_m3")
+            if prev_sew is not None and 0.0 < dt_sew_h <= 168.0:
+                sewage_delta_m3, _sew_reset = compute_meter_delta(
+                    prev_sew,
+                    sewage_meter_m3,
+                    max_plausible_delta=max(2.0, 6.0 * dt_sew_h),
+                    zero_jump_threshold=1.0,
+                )
 
     conn.execute(
         """
@@ -983,11 +1030,12 @@ def _persist_snapshot_and_rollup(
             supply_temp, return_temp, building_loss_kw, circuit_thermal_kw,
             buffer_stored_kwh, pv_power_w, house_load_w, grid_power_w,
             battery_power_w, battery_soc, hvac_power_w, ac_power_w,
-            direct_elec_power_w, hvac_thermal_kw, unmeasured_heat,
+            direct_elec_power_w, cooling_power_w, mech_power_w,
+            hvac_thermal_kw, unmeasured_heat,
             gas_meter_m3, gas_delta_m3, gas_thermal_kw,
             water_meter_m3, elec_meter_kwh,
             elec_export_meter_kwh, sewage_meter_m3
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             now_epoch,
@@ -1008,6 +1056,8 @@ def _persist_snapshot_and_rollup(
             snap["hvac_power_w"],
             snap.get("ac_power_w", 0.0),
             snap.get("direct_elec_power_w", 0.0),
+            snap.get("cooling_power_w", 0.0),
+            snap.get("mech_power_w", 0.0),
             snap.get("hvac_thermal_kw"),
             1 if snap.get("unmeasured_heat") else 0,
             gas_meter_m3,
@@ -1030,10 +1080,22 @@ def _persist_snapshot_and_rollup(
             kw = (avg_val / 1000.0) if is_watts else avg_val
             return max(0.0, kw * dt_hours)
 
+        def _safe_house_w(raw_w: Optional[float]) -> Optional[float]:
+            if raw_w is None:
+                return None
+            w = float(raw_w)
+            if w < 0.0:
+                return None
+            # Felső fizikai védőkorlát hibás szenzorugrás ellen (25 kW felett; 11 kW EV töltés + hegesztés/háztartás még zavartalanul átmegy)
+            return min(w, 25000.0)
+
+        hl_prev_safe = _safe_house_w(prev_d.get("house_load_w"))
+        hl_curr_safe = _safe_house_w(snap.get("house_load_w"))
+
         d_loss = trap_kwh(prev_d.get("building_loss_kw"), snap["building_loss_kw"], is_watts=False)
         d_heat = trap_kwh(prev_d.get("circuit_thermal_kw"), snap["circuit_thermal_kw"], is_watts=False)
         d_pv = trap_kwh(prev_d.get("pv_power_w"), snap["pv_power_w"], is_watts=True)
-        d_house = trap_kwh(prev_d.get("house_load_w"), snap["house_load_w"], is_watts=True)
+        d_house = trap_kwh(hl_prev_safe, hl_curr_safe, is_watts=True)
         d_hvac = trap_kwh(
             prev_d.get("hvac_power_w") if prev_d.get("hvac_power_w") is not None else 0.0,
             snap["hvac_power_w"] if snap["hvac_power_w"] is not None else 0.0,
@@ -1047,6 +1109,16 @@ def _persist_snapshot_and_rollup(
         d_direct = trap_kwh(
             prev_d.get("direct_elec_power_w") if prev_d.get("direct_elec_power_w") is not None else 0.0,
             snap.get("direct_elec_power_w", 0.0),
+            is_watts=True,
+        )
+        d_cooling = trap_kwh(
+            prev_d.get("cooling_power_w") if prev_d.get("cooling_power_w") is not None else 0.0,
+            snap.get("cooling_power_w", 0.0),
+            is_watts=True,
+        )
+        d_mech = trap_kwh(
+            prev_d.get("mech_power_w") if prev_d.get("mech_power_w") is not None else 0.0,
+            snap.get("mech_power_w", 0.0),
             is_watts=True,
         )
         d_hvac_th = trap_kwh(
@@ -1072,11 +1144,13 @@ def _persist_snapshot_and_rollup(
                 hvac_elec_kwh = round(hvac_elec_kwh + ?, 4),
                 ac_elec_kwh = round(COALESCE(ac_elec_kwh, 0.0) + ?, 4),
                 direct_elec_kwh = round(COALESCE(direct_elec_kwh, 0.0) + ?, 4),
+                cooling_elec_kwh = round(COALESCE(cooling_elec_kwh, 0.0) + ?, 4),
+                mech_elec_kwh = round(COALESCE(mech_elec_kwh, 0.0) + ?, 4),
                 hvac_thermal_kwh = round(COALESCE(hvac_thermal_kwh, 0.0) + ?, 4),
                 samples_count = samples_count + 1
             WHERE date_str = ?
             """,
-            (d_loss, d_heat, d_pv, d_house, d_imp, d_exp, d_hvac, d_ac, d_direct, d_hvac_th, date_str),
+            (d_loss, d_heat, d_pv, d_house, d_imp, d_exp, d_hvac, d_ac, d_direct, d_cooling, d_mech, d_hvac_th, date_str),
         )
 
     # Növekvő számláló-alapú napi közmű összesítő (akkor is frissül, ha >15 perc volt a szünet)
@@ -2004,16 +2078,22 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
 
     ac_power_w = 0.0
     direct_elec_power_w = 0.0
+    cooling_power_w = 0.0
+    mech_power_w = float(total_fancoil_fan_power_w or 0.0)
+    total_hvac_cooling_kw = float(hvac_est.get("total_cooling_kw") or 0.0)
 
     for rm in rooms_processed:
         r_local_thermal_kw = 0.0
         r_local_elec_kw = 0.0
+        r_local_cool_elec_kw = 0.0
         for gen in rm["generators"]:
             g_res = by_link_results.get(gen["link_id"])
             if g_res:
                 gen["estimated_elec_w"] = g_res["elec_w"]
                 gen["estimated_elec_kw"] = g_res["elec_kw"]
                 gen["current_kw"] = g_res["thermal_kw"]
+                gen["cooling_kw"] = round(float(g_res.get("cooling_kw") or 0.0), 2)
+                gen["is_cooling"] = bool(g_res.get("is_cooling"))
                 gen["source"] = g_res["source"]
                 gen["source_label"] = g_res["source_label"]
                 gen["calc_mode"] = g_res.get("calc_mode") or gen["calc_mode"]
@@ -2021,13 +2101,16 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
 
                 g_elec_w = max(0.0, float(g_res.get("elec_w") or 0.0))
                 g_therm_kw = max(0.0, float(g_res.get("thermal_kw") or 0.0))
-                # Fűtési villamos fogyasztás: hűtés és készenlét kizárása
+                # Fűtési és hűtési villamos fogyasztás tiszta elválasztása (készenlét kizárásával)
                 g_heat_elec_w = max(
                     0.0,
                     float(g_res["heating_elec_w"]) if "heating_elec_w" in g_res else (g_elec_w if g_therm_kw > 0.0 else 0.0),
                 )
+                g_cool_elec_w = max(0.0, float(g_res.get("cooling_elec_w") or 0.0))
                 r_local_thermal_kw += g_therm_kw
                 r_local_elec_kw += g_heat_elec_w / 1000.0
+                r_local_cool_elec_kw += g_cool_elec_w / 1000.0
+                cooling_power_w += g_cool_elec_w
 
                 gen_kind = str(gen.get("kind") or "").strip().lower()
                 if gen_kind == "electric":
@@ -2053,11 +2136,12 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                         ac_power_w += g_heat_elec_w
 
         rm["electric_heating_kw"] = round(r_local_elec_kw, 2)
+        rm["electric_cooling_kw"] = round(r_local_cool_elec_kw, 2)
         rm["emitter_total_kw"] = round(rm["emitter_active_kw"] + rm["emitter_passive_kw"] + r_local_thermal_kw, 2)
         if rm["heat_loss_w"] is not None:
             rm["net_balance_w"] = round((rm["emitter_total_kw"] * 1000.0) - rm["heat_loss_w"], 0)
 
-    # Hőtermelőhöz nem rendelt hvac_power mérők hőteljesítménye (készenlét és hűtés kizárásával)
+    # Hőtermelőhöz nem rendelt hvac_power mérők (fűtés, hűtés és gépészeti segédüzem szétválasztása)
     default_unassigned_cop = estimate_cop_for_outdoor_temp(
         float(hvac_est_settings.get("default_ac_scop") or 3.6),
         outdoor_temp,
@@ -2070,11 +2154,12 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
     for u_item in unassigned_hvac_items:
         pw = _extract_entity_power_w(u_item)
         if pw is None or pw < 25.0:
-            # Készenléti / standby fogyasztás nem számít fűtési hőnek
+            # Készenléti / standby fogyasztás nem számít aktív fogyasztásnak
             continue
         u_blob = f"{u_item.get('entity_id', '')} {u_item.get('friendly_name', '')} {u_item.get('group_name', '')}".lower()
         if any(k in u_blob for k in ("szivattyú", "szivattyu", "pump", "kazán", "kazan", "boiler", "puffer", "buffer")):
-            # Gépészeti segédüzem / kazánházi szivattyú: ne számítsuk klímahőnek
+            # Gépészeti segédüzem / kazánházi szivattyú: külön mech_power_w-be kerül, nem klímahő
+            mech_power_w += pw
             continue
         is_u_direct = any(
             k in u_blob
@@ -2099,6 +2184,8 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             if (not any_ac_cooling) and is_heating_conditions and pw >= 40.0:
                 ac_power_w += pw
                 unassigned_hvac_thermal_kw += (pw / 1000.0) * default_unassigned_cop
+            elif (any_ac_cooling or (not is_heating_conditions)) and pw >= 40.0:
+                cooling_power_w += pw
         elif pw >= 40.0 and is_heating_conditions and not any_ac_cooling:
             direct_elec_power_w += pw
             unassigned_hvac_thermal_kw += pw / 1000.0
@@ -2230,10 +2317,12 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
         conn_u.close()
 
     # 7. Idősoros mentés SQLite-ba
-    if persist and ctx["ha_online"]:
-        ac_power_w = round(ac_power_w, 1)
-        direct_elec_power_w = round(direct_elec_power_w, 1)
+    ac_power_w = round(ac_power_w, 1)
+    direct_elec_power_w = round(direct_elec_power_w, 1)
+    cooling_power_w = round(cooling_power_w, 1)
+    mech_power_w = round(mech_power_w, 1)
 
+    if persist and ctx["ha_online"]:
         snap_payload = {
             "outdoor_temp": outdoor_temp,
             "indoor_temp": indoor_temp,
@@ -2251,6 +2340,8 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "hvac_power_w": hvac_power_w,
             "ac_power_w": ac_power_w,
             "direct_elec_power_w": direct_elec_power_w,
+            "cooling_power_w": cooling_power_w,
+            "mech_power_w": mech_power_w,
             "hvac_thermal_kw": total_hvac_thermal_kw,
             "unmeasured_heat": 1 if has_unmeasured_heat else 0,
             "gas_meter_m3": gas_meter_m3,
@@ -2361,6 +2452,9 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
             "battery_stored_kwh": battery_stored_kwh,
             "hvac_power_w": round(hvac_power_w, 0) if hvac_power_w is not None else 0,
             "hvac_gen_power_w": round(hvac_gen_power_w, 0),
+            "cooling_power_w": round(cooling_power_w, 0),
+            "mech_power_w": round(mech_power_w, 0),
+            "hvac_cooling_est_kw": round(total_hvac_cooling_kw, 2),
             "fancoil_fan_power_w": total_fancoil_fan_power_w,
             "hvac_power_source": hvac_est["source"],
             "hvac_power_source_label": hvac_est["source_label"],

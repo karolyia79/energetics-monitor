@@ -85,22 +85,6 @@ window.SystemGeneralModule = (() => {
     };
     let pendingSecurityModal = null;
 
-    let meterConfigState = {
-        loaded: false,
-        settings: null,
-        meters_status: [],
-        available_ha_entities: [],
-        due_count: 0,
-    };
-
-    const METER_ROWS_SPEC = [
-        { key: "gas", icon: "🔥", label: "Földgáz", unit: "m³", kind: "volume", role: "gas_meter" },
-        { key: "elec", icon: "⚡", label: "Villany (bejövő)", unit: "kWh", kind: "energy", role: "elec_meter" },
-        { key: "elec_export", icon: "☀️", label: "Villany (kimenő / PV)", unit: "kWh", kind: "energy", role: "elec_export_meter" },
-        { key: "water", icon: "💧", label: "Víz", unit: "m³", kind: "volume", role: "water_meter" },
-        { key: "sewage", icon: "🚰", label: "Szennyvíz", unit: "m³", kind: "volume", role: "sewage_meter" },
-    ];
-
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -357,54 +341,6 @@ window.SystemGeneralModule = (() => {
                             <div id="sys-sec-term-lock-note" style="font-size:0.75rem; color:var(--muted);"></div>
                         </div>
                     </div>
-                </div>
-            </div>
-
-            <div class="card" id="sys-gen-meters-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
-                    <div>
-                        <h2 style="margin:0; border:none; padding:0;">📅 Közmű mérőórák, HA Entitások & Havi Diktálás</h2>
-                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted, var(--muted));">
-                            Állítsd be közművenként a mérőentitást és a havi rögzítési / diktálási napot. Entitás esetén a rendszer automatikusan rögzíti a havi állást; entitás nélkül az oldalsávos buborék figyelmeztet a kézi diktálásra.
-                        </p>
-                    </div>
-                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                        <span id="sys-meters-summary-badge" class="badge" style="padding:5px 10px;">⏳ Betöltés...</span>
-                        <button type="button" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.refreshMeterConfig(true)">
-                            🔄 Frissítés
-                        </button>
-                        <button type="button" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="window.EnergyCostsViewModule && window.EnergyCostsViewModule.showEnergyCostsView()">
-                            🧾 Energiaköltségek
-                        </button>
-                    </div>
-                </div>
-
-                <div style="overflow-x:auto;">
-                    <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
-                        <thead>
-                            <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:7px 6px; white-space:nowrap;">Közmű / Aktív</th>
-                                <th style="padding:7px 6px; min-width:165px;">Mérési / Forrásmód</th>
-                                <th style="padding:7px 6px; min-width:225px;">Home Assistant mérőentitás</th>
-                                <th style="padding:7px 6px; white-space:nowrap;">Havi nap (1–28)</th>
-                                <th style="padding:7px 6px; min-width:155px;">Állapot / Utolsó állás</th>
-                            </tr>
-                        </thead>
-                        <tbody id="sys-meters-tbody">
-                            <tr><td colspan="5" style="padding:12px; color:var(--muted);">Közmű beállítások betöltése...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
-
-                <div id="sys-meters-msg" style="display:none; margin-top:10px; padding:8px 11px; border-radius:6px; font-size:0.82rem; font-weight:600;"></div>
-
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:14px; padding-top:10px; border-top:1px solid var(--border);">
-                    <div style="font-size:0.77rem; color:var(--muted); max-width:680px;">
-                        💡 <strong>Tipp:</strong> <strong>Hibrid</strong> módban akkor is rögzíthetsz korábbi hónapokra kézi óraállásokat (pl. visszamenőleg augusztusig), ha már HA entitással mérsz. Saját kút esetén kapcsold ki a <strong>Víz</strong> közműt, a <strong>Szennyvíz</strong>nél pedig válaszd a <strong>Külön szennyvízmérő</strong> módot!
-                    </div>
-                    <button type="button" id="sys-meters-save-btn" class="btn" onclick="SystemGeneralModule.saveMeterConfig()">
-                        💾 Mérő- és diktálási beállítások mentése
-                    </button>
                 </div>
             </div>
 
@@ -947,381 +883,6 @@ window.SystemGeneralModule = (() => {
     }
 
 
-    function setMetersMsg(msg, isError = false) {
-        const el = document.getElementById("sys-meters-msg");
-        if (!el) return;
-        if (!msg) {
-            el.style.display = "none";
-            el.textContent = "";
-            return;
-        }
-        el.style.display = "block";
-        el.textContent = msg;
-        if (isError) {
-            el.style.background = "rgba(239,68,68,0.14)";
-            el.style.border = "1px solid rgba(239,68,68,0.45)";
-            el.style.color = "#f87171";
-        } else {
-            el.style.background = "rgba(16,185,129,0.14)";
-            el.style.border = "1px solid rgba(16,185,129,0.45)";
-            el.style.color = "#34d399";
-        }
-    }
-
-    function buildMeterEntityOptionsHtml(spec, selectedEid, effectiveEid) {
-        const avail = Array.isArray(meterConfigState.available_ha_entities)
-            ? meterConfigState.available_ha_entities
-            : [];
-        const sel = String(selectedEid || "").trim();
-        const eff = String(effectiveEid || "").trim();
-
-        const isUnitMatch = (ent) => {
-            const u = String(ent.unit || "").toLowerCase().replace(/\s+/g, "");
-            if (ent.role && ent.role === spec.role) return true;
-            if (spec.kind === "energy") {
-                return ["kwh", "wh", "mwh", "mj"].includes(u);
-            }
-            return ["m³", "m3", "l", "liter", "ft³", "ccf"].includes(u);
-        };
-
-        const preferred = [];
-        const others = [];
-        avail.forEach((ent) => {
-            if (isUnitMatch(ent)) preferred.push(ent);
-            else others.push(ent);
-        });
-
-        const fmtOpt = (ent) => {
-            const uTxt = ent.unit ? ` [${ent.unit}]` : "";
-            const stTxt = (ent.state !== null && ent.state !== undefined && ent.state !== "") ? ` (${ent.state})` : "";
-            const fname = ent.friendly_name && ent.friendly_name !== ent.entity_id
-                ? `${ent.friendly_name} — ${ent.entity_id}`
-                : ent.entity_id;
-            return `<option value="${esc(ent.entity_id)}"${ent.entity_id === sel ? " selected" : ""}>${esc(fname + uTxt + stTxt)}</option>`;
-        };
-
-        const emptyLbl = (!sel && eff)
-            ? `— Automatikus szerepkörből (${eff}) —`
-            : "— Nincs entitás (havi kézi diktálás) —";
-        let html = `<option value=""${!sel ? " selected" : ""}>${esc(emptyLbl)}</option>`;
-
-        let foundSelected = !sel;
-        if (preferred.length > 0) {
-            html += `<optgroup label="Ajánlott (${spec.unit}) mérőentitások">`;
-            preferred.forEach((ent) => {
-                if (ent.entity_id === sel) foundSelected = true;
-                html += fmtOpt(ent);
-            });
-            html += `</optgroup>`;
-        }
-        if (others.length > 0) {
-            html += `<optgroup label="Egyéb mérő szenzorok">`;
-            others.forEach((ent) => {
-                if (ent.entity_id === sel) foundSelected = true;
-                html += fmtOpt(ent);
-            });
-            html += `</optgroup>`;
-        }
-        if (sel && !foundSelected) {
-            html += `<option value="${esc(sel)}" selected>${esc(sel)} (mentett)</option>`;
-        }
-        return html;
-    }
-
-    function renderMeterStatusCellHtml(stItem) {
-        if (!stItem) return `<span class="badge">—</span>`;
-        let badgeHtml = `<span class="badge">⏸️ Kikapcsolva</span>`;
-        if (stItem.tracking_mode === "water_mirror") {
-            badgeHtml = `<span class="badge badge-central">💧 Vízórát követi</span>`;
-        } else if (stItem.tracking_mode === "ha_auto") {
-            badgeHtml = stItem.recorded_this_cycle
-                ? `<span class="badge badge-central">🤖 HA auto • ✅ Rögzítve</span>`
-                : `<span class="badge badge-central">🤖 HA auto (${stItem.dictation_day}. nap)</span>`;
-        } else if (stItem.tracking_mode === "manual_dictation") {
-            if (stItem.is_due) {
-                badgeHtml = `<span class="badge" style="background:rgba(249,115,22,0.2); border-color:rgba(249,115,22,0.55); color:#fb923c;">🔔 Diktálás esedékes!</span>`;
-            } else if (stItem.recorded_this_cycle) {
-                badgeHtml = `<span class="badge badge-central">✅ Kézi • Kész e hónapra</span>`;
-            } else {
-                badgeHtml = `<span class="badge badge-win">📝 Kézi (${stItem.dictation_day}. nap)</span>`;
-            }
-        }
-
-        const lastTxt = (stItem.last_reading_value !== null && stItem.last_reading_value !== undefined)
-            ? `${Number(stItem.last_reading_value).toLocaleString("hu-HU", { maximumFractionDigits: 2 })} ${esc(stItem.unit || "")} (${esc(stItem.last_reading_date || "—")})`
-            : "Még nincs rögzített állás";
-
-        return `
-            <div style="display:flex; flex-direction:column; gap:3px;">
-                <div>${badgeHtml}</div>
-                <div style="font-size:0.73rem; color:var(--muted);">${lastTxt}</div>
-            </div>
-        `;
-    }
-
-    function updateMeterRowDisabledStates() {
-        METER_ROWS_SPEC.forEach((spec) => {
-            const k = spec.key;
-            const enEl = document.getElementById(`sys-m-${k}-enabled`);
-            const srcEl = document.getElementById(`sys-m-${k}-source`);
-            const eidEl = document.getElementById(`sys-m-${k}-entity`);
-            const dayEl = document.getElementById(`sys-m-${k}-day`);
-            const rowEl = document.getElementById(`sys-m-row-${k}`);
-
-            const enabled = Boolean(enEl && enEl.checked);
-            let isMirror = false;
-            if (k === "sewage") {
-                const sewModeEl = document.getElementById("sys-m-sewage-mode");
-                if (sewModeEl) {
-                    sewModeEl.disabled = !enabled;
-                    isMirror = sewModeEl.value === "water_mirror";
-                }
-            }
-            if (k === "elec") {
-                const pvModeEl = document.getElementById("sys-m-elec-pvmode");
-                if (pvModeEl) pvModeEl.disabled = !enabled;
-            }
-
-            const disableMeterFields = (!enabled) || isMirror;
-            if (srcEl) {
-                srcEl.disabled = disableMeterFields;
-                srcEl.style.opacity = disableMeterFields ? "0.45" : "1";
-            }
-            if (eidEl) {
-                const manualOnly = srcEl && srcEl.value === "manual";
-                eidEl.disabled = disableMeterFields || manualOnly;
-                eidEl.style.opacity = (disableMeterFields || manualOnly) ? "0.45" : "1";
-            }
-            if (dayEl) {
-                dayEl.disabled = disableMeterFields;
-                dayEl.style.opacity = disableMeterFields ? "0.45" : "1";
-            }
-            if (rowEl) {
-                rowEl.style.opacity = enabled ? "1" : "0.62";
-            }
-        });
-    }
-
-    function renderMeterConfigTable() {
-        const tbody = document.getElementById("sys-meters-tbody");
-        const sumBadge = document.getElementById("sys-meters-summary-badge");
-        if (!tbody) return;
-
-        const cfg = meterConfigState.settings;
-        if (!cfg) {
-            tbody.innerHTML = `<tr><td colspan="5" style="padding:12px; color:var(--muted);">Nem sikerült betölteni a közmű beállításokat.</td></tr>`;
-            return;
-        }
-
-        const stByKey = {};
-        (meterConfigState.meters_status || []).forEach((it) => {
-            stByKey[it.utility_type] = it;
-        });
-
-        if (sumBadge) {
-            const dueCnt = Number(meterConfigState.due_count || 0);
-            if (dueCnt > 0) {
-                sumBadge.className = "badge";
-                sumBadge.style.background = "rgba(249,115,22,0.2)";
-                sumBadge.style.color = "#fb923c";
-                sumBadge.textContent = `🔔 ${dueCnt} diktálás esedékes`;
-            } else {
-                sumBadge.className = "badge badge-central";
-                sumBadge.style.background = "";
-                sumBadge.style.color = "";
-                sumBadge.textContent = "✅ Minden mérő naprakész";
-            }
-        }
-
-        tbody.innerHTML = METER_ROWS_SPEC.map((spec) => {
-            const k = spec.key;
-            const enabled = Boolean(cfg[`${k}_enabled`]);
-            const srcMode = String(cfg[`${k}_source_mode`] || "hybrid");
-            const normSrc = srcMode === "auto" ? "hybrid" : srcMode;
-            const eid = String(cfg[`${k}_entity_id`] || "");
-            const dayVal = Number(cfg[`${k}_dictation_day`] || 1);
-            const stItem = stByKey[k] || null;
-            const effEid = stItem ? (stItem.effective_entity_id || "") : "";
-
-            let extraControlHtml = "";
-            if (k === "elec") {
-                const pvMode = String(cfg.elec_pv_billing_mode || "gross");
-                extraControlHtml = `
-                    <div style="margin-top:5px;">
-                        <select id="sys-m-elec-pvmode" style="width:100%; padding:5px 7px; font-size:0.78rem;" title="Napelem elszámolási mód">
-                            <option value="gross"${pvMode === "gross" ? " selected" : ""}>PV mód: Bruttó elszámolás</option>
-                            <option value="net"${pvMode === "net" ? " selected" : ""}>PV mód: Szaldó (nettó)</option>
-                        </select>
-                    </div>
-                `;
-            } else if (k === "sewage") {
-                const sewMode = String(cfg.sewage_mode || "water_mirror");
-                extraControlHtml = `
-                    <div style="margin-top:5px;">
-                        <select id="sys-m-sewage-mode" onchange="SystemGeneralModule.onMeterRowInputChange()" style="width:100%; padding:5px 7px; font-size:0.78rem;" title="Szennyvíz mérés alapja">
-                            <option value="water_mirror"${sewMode === "water_mirror" ? " selected" : ""}>💧 Bejövő vízmérő alapján</option>
-                            <option value="separate_meter"${sewMode === "separate_meter" ? " selected" : ""}>🚰 Külön szennyvízmérő</option>
-                        </select>
-                    </div>
-                `;
-            }
-
-            return `
-                <tr id="sys-m-row-${k}" style="border-bottom:1px solid rgba(148,163,184,0.16); vertical-align:top;">
-                    <td style="padding:9px 6px; white-space:nowrap;">
-                        <label style="display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-weight:600; color:var(--text);">
-                            <input type="checkbox" id="sys-m-${k}-enabled"${enabled ? " checked" : ""} onchange="SystemGeneralModule.onMeterRowInputChange()" style="width:auto;">
-                            <span>${spec.icon} ${esc(spec.label)}</span>
-                        </label>
-                    </td>
-                    <td style="padding:9px 6px;">
-                        <select id="sys-m-${k}-source" onchange="SystemGeneralModule.onMeterRowInputChange()" style="width:100%; padding:6px 8px; font-size:0.8rem;">
-                            <option value="hybrid"${normSrc === "hybrid" ? " selected" : ""}>Hibrid (Kézi + HA)</option>
-                            <option value="ha"${normSrc === "ha" ? " selected" : ""}>Csak HA mérés</option>
-                            <option value="manual"${normSrc === "manual" ? " selected" : ""}>Csak kézi diktálás</option>
-                        </select>
-                        ${extraControlHtml}
-                    </td>
-                    <td style="padding:9px 6px;">
-                        <select id="sys-m-${k}-entity" style="width:100%; max-width:300px; padding:6px 8px; font-size:0.8rem;">
-                            ${buildMeterEntityOptionsHtml(spec, eid, effEid)}
-                        </select>
-                    </td>
-                    <td style="padding:9px 6px; white-space:nowrap;">
-                        <div style="display:inline-flex; align-items:center; gap:5px;">
-                            <span style="font-size:0.76rem; color:var(--muted);">Hó</span>
-                            <input type="number" id="sys-m-${k}-day" min="1" max="28" value="${dayVal}" style="width:62px; padding:5px 7px; font-size:0.82rem; text-align:center;">
-                            <span style="font-size:0.76rem; color:var(--muted);">. nap</span>
-                        </div>
-                    </td>
-                    <td style="padding:9px 6px;">
-                        ${renderMeterStatusCellHtml(stItem)}
-                    </td>
-                </tr>
-            `;
-        }).join("");
-
-        updateMeterRowDisabledStates();
-    }
-
-    function onMeterRowInputChange() {
-        updateMeterRowDisabledStates();
-    }
-
-    async function refreshMeterConfig(showNotify = false) {
-        try {
-            const res = await fetch(`/api/energy-costs/meter-config?_t=${Date.now()}`, {
-                cache: "no-store",
-                credentials: "same-origin",
-            });
-            if (!res.ok) return null;
-            const data = await res.json();
-            meterConfigState = {
-                loaded: true,
-                settings: data.settings || null,
-                meters_status: data.meters_status || [],
-                available_ha_entities: data.available_ha_entities || [],
-                due_count: Number(data.due_count || 0),
-            };
-            renderMeterConfigTable();
-            if (showNotify && typeof showToast === "function") {
-                showToast("✅ Közmű mérő- és diktálási állapot frissítve.");
-            }
-            return data;
-        } catch (err) {
-            console.error("Közmű mérőbeállítások betöltési hiba:", err);
-            return null;
-        }
-    }
-
-    async function saveMeterConfig() {
-        setMetersMsg("");
-        const btn = document.getElementById("sys-meters-save-btn");
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = "⏳ Mentés...";
-        }
-
-        const getBool = (id) => Boolean(document.getElementById(id) && document.getElementById(id).checked);
-        const getVal = (id, fb = "") => {
-            const el = document.getElementById(id);
-            return el ? String(el.value || "") : fb;
-        };
-        const getDay = (id) => {
-            const n = parseInt(getVal(id, "1"), 10);
-            if (!Number.isFinite(n)) return 1;
-            return Math.max(1, Math.min(28, n));
-        };
-
-        const payload = {
-            gas_enabled: getBool("sys-m-gas-enabled"),
-            gas_source_mode: getVal("sys-m-gas-source", "hybrid"),
-            gas_entity_id: getVal("sys-m-gas-entity", ""),
-            gas_dictation_day: getDay("sys-m-gas-day"),
-
-            elec_enabled: getBool("sys-m-elec-enabled"),
-            elec_source_mode: getVal("sys-m-elec-source", "hybrid"),
-            elec_entity_id: getVal("sys-m-elec-entity", ""),
-            elec_dictation_day: getDay("sys-m-elec-day"),
-            elec_pv_billing_mode: getVal("sys-m-elec-pvmode", "gross"),
-
-            elec_export_enabled: getBool("sys-m-elec_export-enabled"),
-            elec_export_source_mode: getVal("sys-m-elec_export-source", "hybrid"),
-            elec_export_entity_id: getVal("sys-m-elec_export-entity", ""),
-            elec_export_dictation_day: getDay("sys-m-elec_export-day"),
-
-            water_enabled: getBool("sys-m-water-enabled"),
-            water_source_mode: getVal("sys-m-water-source", "hybrid"),
-            water_entity_id: getVal("sys-m-water-entity", ""),
-            water_dictation_day: getDay("sys-m-water-day"),
-
-            sewage_enabled: getBool("sys-m-sewage-enabled"),
-            sewage_mode: getVal("sys-m-sewage-mode", "water_mirror"),
-            sewage_source_mode: getVal("sys-m-sewage-source", "hybrid"),
-            sewage_entity_id: getVal("sys-m-sewage-entity", ""),
-            sewage_dictation_day: getDay("sys-m-sewage-day"),
-        };
-
-        try {
-            const res = await fetch("/api/energy-costs/meter-config", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                credentials: "same-origin",
-                body: JSON.stringify(payload),
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) {
-                setMetersMsg(data.detail || "Nem sikerült elmenteni a közmű beállításokat.", true);
-                return;
-            }
-
-            if (data.settings) {
-                meterConfigState.settings = data.settings;
-            }
-            if (data.alerts) {
-                meterConfigState.meters_status = data.alerts.meters_status || [];
-                meterConfigState.due_count = Number(data.alerts.due_count || 0);
-                if (window.HaLayout && typeof window.HaLayout.applyDictationBadge === "function") {
-                    window.HaLayout.applyDictationBadge(data.alerts);
-                }
-            }
-            renderMeterConfigTable();
-            window.dispatchEvent(new CustomEvent("ea-dictation-refresh"));
-
-            setMetersMsg("✅ A közmű mérőentitás- és havi diktálási beállítások elmentve!", false);
-            if (typeof showToast === "function") {
-                showToast("✅ Közmű mérő- és diktálási beállítások elmentve!");
-            }
-        } catch (err) {
-            setMetersMsg(`Hálózati hiba: ${err.message}`, true);
-        } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.textContent = "💾 Mérő- és diktálási beállítások mentése";
-            }
-        }
-    }
-
     function buildUpdatePanelHtml() {
         return `
             <div class="card">
@@ -1695,7 +1256,6 @@ window.SystemGeneralModule = (() => {
         renderSkinCards();
         updateSecurityUiState(window.__eaAuthStatus || null);
         refreshSecurityStatus();
-        refreshMeterConfig(false);
     }
 
     function hideGeneralTab() {
@@ -1844,16 +1404,6 @@ window.SystemGeneralModule = (() => {
         window.addEventListener("ea-auth-status", (ev) => {
             if (ev && ev.detail) {
                 updateSecurityUiState(ev.detail);
-                if (ev.detail.authenticated && generalPanelEl && generalPanelEl.style.display !== "none") {
-                    refreshMeterConfig(false);
-                }
-            }
-        });
-        window.addEventListener("ea-dictation-alerts", (ev) => {
-            if (ev && ev.detail && meterConfigState.loaded) {
-                meterConfigState.meters_status = ev.detail.meters_status || meterConfigState.meters_status;
-                meterConfigState.due_count = Number(ev.detail.due_count || 0);
-                renderMeterConfigTable();
             }
         });
         if (window.__eaAuthStatus) {
@@ -1880,6 +1430,263 @@ window.SystemGeneralModule = (() => {
         init();
     }
 
+    // ==================== ADATBÁZIS ANOMÁLIA-KERESŐ & SNAPSHOT HELYREÁLLÍTÓ ====================
+
+    let dbAnomCache = null;
+
+    function ensureDbAnomalyModalDom() {
+        let modal = document.getElementById("sys-db-anom-modal");
+        if (modal) return modal;
+
+        modal = document.createElement("div");
+        modal.id = "sys-db-anom-modal";
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.style.cssText =
+            "position:fixed; inset:0; z-index:10200; display:none; align-items:center; justify-content:center; padding:16px; background:rgba(9,13,22,0.78); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); box-sizing:border-box;";
+
+        const dNow = new Date();
+        const pad2 = (n) => String(n).padStart(2, "0");
+        const todayStr = `${dNow.getFullYear()}-${pad2(dNow.getMonth() + 1)}-${pad2(dNow.getDate())}`;
+        const dPast = new Date(dNow.getTime() - 29 * 86400000);
+        const pastStr = `${dPast.getFullYear()}-${pad2(dPast.getMonth() + 1)}-${pad2(dPast.getDate())}`;
+
+        modal.innerHTML = `
+            <div class="card" style="width:100%; max-width:940px; max-height:90vh; display:flex; flex-direction:column; margin:0; padding:18px; overflow:hidden; box-sizing:border-box;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--border);">
+                    <div>
+                        <h2 style="margin:0; border:none; padding:0; font-size:1.1rem;">🔍 Adatbázis anomália-kereső & Snapshot helyreállító</h2>
+                        <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;">
+                            Összehasonlítja a napi összesítő (<code>daily_energy_rollup</code>) értékeit a percenkénti <code>telemetry_snapshots</code> mintákból újraintegrált értékekkel.
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                        <button type="button" class="btn btn-secondary" style="padding:5px 10px;" onclick="SystemGeneralModule.closeDbAnomalyModal()" aria-label="Bezárás">✕</button>
+                    </div>
+                </div>
+
+                <!-- Szűrősáv: oszlop + időszak -->
+                <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; padding:10px 12px; border-radius:8px; background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); margin-bottom:10px;">
+                    <div class="field" style="min-width:210px; max-width:280px;">
+                        <label for="sys-db-anom-col">Vizsgált oszlop</label>
+                        <select id="sys-db-anom-col" onchange="SystemGeneralModule.scanDbAnomalies()" style="padding:6px 8px; font-size:0.8rem;">
+                            <option value="">Minden oszlop</option>
+                        </select>
+                    </div>
+                    <div class="field" style="max-width:145px;">
+                        <label for="sys-db-anom-start">Mettől</label>
+                        <input type="date" id="sys-db-anom-start" value="${pastStr}" style="padding:5px 7px; font-size:0.8rem;">
+                    </div>
+                    <div class="field" style="max-width:145px;">
+                        <label for="sys-db-anom-end">Meddig</label>
+                        <input type="date" id="sys-db-anom-end" value="${todayStr}" style="padding:5px 7px; font-size:0.8rem;">
+                    </div>
+                    <button type="button" id="sys-db-anom-scan-btn" class="btn" style="padding:6px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.scanDbAnomalies()">🔎 Keresés</button>
+                    <button type="button" id="sys-db-anom-all-btn" class="btn" style="display:none; background:#10b981; padding:6px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.repairAllDbAnomalies()">⚡ Összes találat javítása</button>
+                </div>
+
+                <div id="sys-db-anom-summary" style="font-size:0.8rem; color:var(--muted); margin-bottom:8px;">Betöltés...</div>
+
+                <div id="sys-db-anom-msg" style="display:none; margin-bottom:10px; padding:8px 11px; border-radius:6px; font-size:0.81rem; font-weight:600;"></div>
+
+                <!-- Találati lista -->
+                <div id="sys-db-anom-list" style="overflow-y:auto; flex:1; border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--ha-bg-subpanel, #151b23); font-size:0.8rem;">
+                    Vizsgálat folyamatban...
+                </div>
+            </div>
+        `;
+
+        modal.addEventListener("click", (e) => {
+            if (e.target === modal) closeDbAnomalyModal();
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && modal.style.display === "flex") {
+                closeDbAnomalyModal();
+            }
+        });
+        document.body.appendChild(modal);
+        return modal;
+    }
+
+    async function openDbAnomalyModal() {
+        const modal = ensureDbAnomalyModalDom();
+        modal.style.display = "flex";
+        await scanDbAnomalies();
+    }
+
+    function closeDbAnomalyModal() {
+        const modal = document.getElementById("sys-db-anom-modal");
+        if (modal) modal.style.display = "none";
+    }
+
+    async function scanDbAnomalies() {
+        const listEl = document.getElementById("sys-db-anom-list");
+        const sumEl = document.getElementById("sys-db-anom-summary");
+        const allBtn = document.getElementById("sys-db-anom-all-btn");
+        const colSel = document.getElementById("sys-db-anom-col");
+        const sInp = document.getElementById("sys-db-anom-start");
+        const eInp = document.getElementById("sys-db-anom-end");
+        if (!listEl) return;
+
+        const prevCol = colSel ? colSel.value : "";
+        const sDate = sInp ? sInp.value : "";
+        const eDate = eInp ? eInp.value : "";
+
+        listEl.innerHTML = `<div style="color:var(--muted); padding:8px;">Snapshotok és napi összesítők összehasonlítása...</div>`;
+        if (allBtn) allBtn.style.display = "none";
+
+        try {
+            const qs = new URLSearchParams();
+            if (prevCol) qs.set("columns", prevCol);
+            if (sDate) qs.set("start_date", sDate);
+            if (eDate) qs.set("end_date", eDate);
+            qs.set("_t", String(Date.now()));
+
+            const res = await fetch(`/api/system/update/db-anomalies?${qs.toString()}`, {
+                cache: "no-store",
+                credentials: "same-origin",
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                listEl.innerHTML = `<div style="color:#f87171; padding:8px;">❌ ${esc(data.detail || "Lekérdezési hiba.")}</div>`;
+                return;
+            }
+            dbAnomCache = data;
+
+            if (colSel && Array.isArray(data.available_columns)) {
+                const opts = [`<option value="">Minden oszlop</option>`].concat(
+                    data.available_columns.map((c) =>
+                        `<option value="${esc(c.col)}"${c.col === prevCol ? " selected" : ""}>${esc(c.label)} (${esc(c.col)})</option>`
+                    )
+                );
+                colSel.innerHTML = opts.join("");
+            }
+
+            const rows = Array.isArray(data.rows) ? data.rows : [];
+            const totalCells = Number(data.findings_count || 0);
+
+            if (sumEl) {
+                sumEl.innerHTML = `Vizsgált snapshot napok: <strong>${data.snapshot_days_count || 0}</strong> • Talált eltérés: <strong>${totalCells} cella</strong> (<strong>${rows.length} nap</strong>)`;
+            }
+            if (allBtn) {
+                allBtn.style.display = totalCells > 0 ? "inline-flex" : "none";
+                allBtn.textContent = `⚡ Összes találat javítása (${totalCells} cella)`;
+            }
+
+            if (rows.length === 0) {
+                listEl.innerHTML = `<div style="color:#34d399; padding:10px;">✅ Nem található eltérés a napi összesítő és a snapshotok között a kiválasztott szűrővel.</div>`;
+                return;
+            }
+
+            const fmtV = (v, u) => `${Number(v || 0).toLocaleString("hu-HU", { minimumFractionDigits: 2, maximumFractionDigits: 3 })} ${esc(u || "")}`;
+
+            listEl.innerHTML = rows.map((r) => {
+                const cellsHtml = (r.cells || []).map((c) => {
+                    const diffSign = Number(c.diff_value || 0) >= 0 ? "+" : "";
+                    return `
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 8px; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(148,163,184,0.14);">
+                            <div>
+                                <strong>${esc(c.label)}</strong> <span style="color:var(--muted); font-size:0.73rem;">(<code>${esc(c.col)}</code>)</span><br>
+                                <span style="color:var(--muted);">Napi:</span> <strong>${fmtV(c.current_value, c.unit)}</strong>
+                                &nbsp;→&nbsp;
+                                <span style="color:#38bdf8;">Snapshot:</span> <strong>${fmtV(c.snapshot_value, c.unit)}</strong>
+                                <span style="color:#fbbf24; font-size:0.74rem;">(${diffSign}${Number(c.diff_value || 0).toFixed(2)})</span>
+                            </div>
+                            <button type="button" class="btn btn-secondary" style="padding:3px 9px; font-size:0.74rem; white-space:nowrap;" onclick="SystemGeneralModule.repairDbTargets([{date_str:'${esc(c.date_str)}',col:'${esc(c.col)}'}])">
+                                🔧 Cella javítása
+                            </button>
+                        </div>
+                    `;
+                }).join("");
+
+                return `
+                    <div style="border:1px solid var(--border); border-radius:8px; padding:9px 10px; margin-bottom:8px; background:var(--card, #1c232d);">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:7px; padding-bottom:6px; border-bottom:1px solid rgba(148,163,184,0.15);">
+                            <div>
+                                <strong style="font-size:0.88rem;">📅 ${esc(r.date_str)}</strong>
+                                <span style="color:var(--muted); font-size:0.75rem; margin-left:6px;">(${r.samples_count} minta • ${r.cells_count} eltérő cella)</span>
+                            </div>
+                            <button type="button" class="btn" style="padding:4px 10px; font-size:0.75rem;" onclick="SystemGeneralModule.repairDbDay('${esc(r.date_str)}')">
+                                📅 Nap összes hibájának javítása (${r.cells_count})
+                            </button>
+                        </div>
+                        <div style="display:flex; flex-direction:column; gap:5px;">
+                            ${cellsHtml}
+                        </div>
+                    </div>
+                `;
+            }).join("");
+        } catch (err) {
+            listEl.innerHTML = `<div style="color:#f87171; padding:8px;">❌ Hálózati hiba: ${esc(err.message)}</div>`;
+        }
+    }
+
+    async function repairDbDay(dateStr) {
+        if (!dbAnomCache || !Array.isArray(dbAnomCache.rows)) return;
+        const rowObj = dbAnomCache.rows.find((x) => x.date_str === dateStr);
+        if (!rowObj || !Array.isArray(rowObj.cells) || rowObj.cells.length === 0) return;
+        const targets = rowObj.cells.map((c) => ({ date_str: c.date_str, col: c.col }));
+        await repairDbTargets(targets);
+    }
+
+    async function repairAllDbAnomalies() {
+        if (!dbAnomCache || !Array.isArray(dbAnomCache.findings) || dbAnomCache.findings.length === 0) return;
+        const targets = dbAnomCache.findings.map((f) => ({ date_str: f.date_str, col: f.col }));
+        if (!confirm(`Biztosan helyreállítod mind a ${targets.length} eltérő cellát a snapshotokból?\n\nElőtte automatikus biztonsági mentés készül.`)) {
+            return;
+        }
+        await repairDbTargets(targets);
+    }
+
+    async function repairDbTargets(targets) {
+        if (!Array.isArray(targets) || targets.length === 0) return;
+        const msgEl = document.getElementById("sys-db-anom-msg");
+        const sInp = document.getElementById("sys-db-anom-start");
+        const eInp = document.getElementById("sys-db-anom-end");
+
+        try {
+            const res = await fetch("/api/system/update/db-anomalies/repair", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({
+                    targets,
+                    start_date: sInp ? sInp.value : null,
+                    end_date: eInp ? eInp.value : null,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (msgEl) {
+                    msgEl.style.display = "block";
+                    msgEl.style.background = "rgba(239,68,68,0.14)";
+                    msgEl.style.color = "#f87171";
+                    msgEl.textContent = `❌ ${data.detail || "Javítási hiba."}`;
+                }
+                return;
+            }
+            if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.background = "rgba(16,185,129,0.14)";
+                msgEl.style.border = "1px solid rgba(16,185,129,0.45)";
+                msgEl.style.color = "#34d399";
+                msgEl.textContent = `✅ Helyreállítva: ${data.updated_cells} cella (${data.updated_days} nap).${data.backup ? ` Mentés #${data.backup.id} létrehozva.` : ""}`;
+            }
+            if (typeof showToast === "function") {
+                showToast(`✅ ${data.updated_cells} cella helyreállítva snapshotból!`);
+            }
+            await scanDbAnomalies();
+            if (typeof loadDbInfo === "function") loadDbInfo();
+        } catch (err) {
+            if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.background = "rgba(239,68,68,0.14)";
+                msgEl.style.color = "#f87171";
+                msgEl.textContent = `❌ Hálózati hiba: ${err.message}`;
+            }
+        }
+    }
+
     return {
         applySkin,
         setLiveRefresh,
@@ -1896,8 +1703,11 @@ window.SystemGeneralModule = (() => {
         confirmSecurityModal,
         closeSecurityModal,
         logoutSession,
-        refreshMeterConfig,
-        saveMeterConfig,
-        onMeterRowInputChange,
+        openDbAnomalyModal,
+        closeDbAnomalyModal,
+        scanDbAnomalies,
+        repairDbDay,
+        repairAllDbAnomalies,
+        repairDbTargets,
     };
 })();

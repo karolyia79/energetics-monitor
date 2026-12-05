@@ -838,6 +838,16 @@ def _estimate_cop_for_outdoor_temp(scop: float, outdoor_temp_c: Optional[float])
     return estimate_cop_for_outdoor_temp(scop, outdoor_temp_c)
 
 
+def estimate_eer_for_outdoor_temp(scop: float, outdoor_temp_c: Optional[float]) -> float:
+    """Hűtési hatékonyság (EER) becslése külső hőmérséklet alapján klímákhoz."""
+    base_scop = float(scop) if (scop and float(scop) > 1.2) else DEFAULT_AC_SCOP
+    base_eer = max(2.4, min(6.5, base_scop * 1.12))
+    if outdoor_temp_c is None:
+        return round(base_eer, 2)
+    adj = base_eer - max(0.0, float(outdoor_temp_c) - 25.0) * 0.08
+    return round(max(2.0, min(base_eer * 1.2, adj)), 2)
+
+
 def compute_local_generators_power(
     units: List[Dict[str, Any]],
     outdoor_temp_c: Optional[float] = None,
@@ -849,14 +859,14 @@ def compute_local_generators_power(
     electric_specs_map: Optional[Dict[int, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    Egységenkénti villamos- és hőteljesítmény számítás helyi hőtermelőkhöz:
-    - Valódi HA mérő mindig elsődleges.
+    Egységenkénti villamos-, fűtési és hűtési teljesítmény számítás helyi hőtermelőkhöz:
+    - Valódi HA mérő mindig elsődleges (fűtésnél fűtési áram, hűtésnél hűtési áram).
     - Direkt elektromos fűtések (befújó, infrapanel, konvektor):
         1. Valós HA wattmérő (ha van)
         2. Élő fokozat-segédentitás (vagy termosztát fan_mode) + beállított fokozat W -> automatikusan felülírja a manuális/névleges értéket
         3. Manuális W (ha be van állítva)
         4. Fix 100% névleges teljesítmény
-    - Klímák: egységenként 'scop_house_cap' vagy 'fixed_ratio'.
+    - Klímák: egységenként 'scop_house_cap' vagy 'fixed_ratio' (fűtésnél COP, hűtésnél EER alapon).
     """
     specs_map = ac_specs_map or {}
     elec_specs_map = electric_specs_map or {}
@@ -887,7 +897,9 @@ def compute_local_generators_power(
                 "elec_w": 0.0,
                 "elec_kw": 0.0,
                 "heating_elec_w": 0.0,
+                "cooling_elec_w": 0.0,
                 "thermal_kw": 0.0,
+                "cooling_kw": 0.0,
                 "is_cooling": False,
                 "source": "boiler",
                 "source_label": "Kazán",
@@ -904,15 +916,20 @@ def compute_local_generators_power(
         unit_scop = float(ac_spec.get("scop") or u.get("default_scop") or fallback_scop)
         unit_ratio = float(ac_spec.get("load_ratio") or fallback_ratio)
         unit_cop = _estimate_cop_for_outdoor_temp(unit_scop, outdoor_temp_c)
+        unit_eer = estimate_eer_for_outdoor_temp(unit_scop, outdoor_temp_c)
 
         if has_meter and measured_w is not None:
             elec_w = round(measured_w, 1)
             elec_kw = round(elec_w / 1000.0, 3)
+            cooling_elec_w = 0.0
+            cooling_kw = 0.0
             # Hűtés és készenléti (standby) fogyasztás NEM számíthat fűtési hőnek
             if is_cooling:
                 therm_kw = 0.0
                 heating_elec_w = 0.0
-                src_label = "Valós HA mérő (hűtés)"
+                cooling_elec_w = elec_w if elec_w > 25.0 else 0.0
+                cooling_kw = round((cooling_elec_w / 1000.0) * unit_eer, 2) if cooling_elec_w > 0.0 else 0.0
+                src_label = "Valós HA mérő (hűtés)" if cooling_elec_w > 0.0 else "Valós HA mérő (hűtés készenlét)"
             elif kind == "ac":
                 ac_active_heating = (is_heating and elec_w > 25.0) or ((not has_ctrl) and elec_w > 40.0)
                 therm_kw = round(elec_kw * unit_cop, 2) if ac_active_heating else 0.0
@@ -929,13 +946,16 @@ def compute_local_generators_power(
                 "elec_w": elec_w,
                 "elec_kw": round(elec_kw, 2),
                 "heating_elec_w": heating_elec_w,
+                "cooling_elec_w": cooling_elec_w,
                 "thermal_kw": therm_kw,
+                "cooling_kw": cooling_kw,
                 "is_cooling": is_cooling,
                 "source": "measured_sensor",
                 "source_label": src_label,
                 "is_estimated": False,
                 "calc_mode": unit_mode,
                 "cop": unit_cop if kind == "ac" else 1.0,
+                "eer": unit_eer if kind == "ac" else 1.0,
                 "active_level": detected_level if therm_kw > 0.0 else None,
             }
             continue
@@ -953,7 +973,11 @@ def compute_local_generators_power(
                 results_by_link[link_id] = {
                     "elec_w": 0.0,
                     "elec_kw": 0.0,
+                    "heating_elec_w": 0.0,
+                    "cooling_elec_w": 0.0,
                     "thermal_kw": 0.0,
+                    "cooling_kw": 0.0,
+                    "is_cooling": False,
                     "source": "idle",
                     "source_label": "Áll",
                     "is_estimated": False,
@@ -978,7 +1002,11 @@ def compute_local_generators_power(
                 results_by_link[link_id] = {
                     "elec_w": elec_w,
                     "elec_kw": elec_kw,
+                    "heating_elec_w": elec_w,
+                    "cooling_elec_w": 0.0,
                     "thermal_kw": elec_kw,
+                    "cooling_kw": 0.0,
+                    "is_cooling": False,
                     "source": src_code,
                     "source_label": src_lbl,
                     "is_estimated": True,
@@ -992,7 +1020,11 @@ def compute_local_generators_power(
                 results_by_link[link_id] = {
                     "elec_w": 0.0,
                     "elec_kw": 0.0,
+                    "heating_elec_w": 0.0,
+                    "cooling_elec_w": 0.0,
                     "thermal_kw": 0.0,
+                    "cooling_kw": 0.0,
+                    "is_cooling": False,
                     "source": "ha_level_entity",
                     "source_label": "HA fokozat (Ki)",
                     "is_estimated": False,
@@ -1010,7 +1042,11 @@ def compute_local_generators_power(
                 results_by_link[link_id] = {
                     "elec_w": elec_w,
                     "elec_kw": elec_kw,
+                    "heating_elec_w": elec_w,
+                    "cooling_elec_w": 0.0,
                     "thermal_kw": elec_kw,
+                    "cooling_kw": 0.0,
+                    "is_cooling": False,
                     "source": "manual_fixed_w",
                     "source_label": f"Kézi fix ({int(round(manual_w))} W)",
                     "is_estimated": True,
@@ -1025,7 +1061,11 @@ def compute_local_generators_power(
                 results_by_link[link_id] = {
                     "elec_w": 0.0,
                     "elec_kw": 0.0,
+                    "heating_elec_w": 0.0,
+                    "cooling_elec_w": 0.0,
                     "thermal_kw": 0.0,
+                    "cooling_kw": 0.0,
+                    "is_cooling": False,
                     "source": "idle",
                     "source_label": "Áll",
                     "is_estimated": False,
@@ -1040,7 +1080,11 @@ def compute_local_generators_power(
             results_by_link[link_id] = {
                 "elec_w": elec_w,
                 "elec_kw": round(nom_kw, 2),
+                "heating_elec_w": elec_w,
+                "cooling_elec_w": 0.0,
                 "thermal_kw": round(nom_kw, 2),
+                "cooling_kw": 0.0,
+                "is_cooling": False,
                 "source": "fixed_nominal",
                 "source_label": "Fix névleges (100%)",
                 "is_estimated": True,
@@ -1050,37 +1094,67 @@ def compute_local_generators_power(
             }
             continue
 
-        if not is_heating or nom_kw <= 0.0:
+        # Klíma (AC): sem fűtés, sem hűtés (vagy nincs névleges teljesítmény)
+        if (not is_heating and not is_cooling) or nom_kw <= 0.0:
             results_by_link[link_id] = {
                 "elec_w": 0.0,
                 "elec_kw": 0.0,
+                "heating_elec_w": 0.0,
+                "cooling_elec_w": 0.0,
                 "thermal_kw": 0.0,
+                "cooling_kw": 0.0,
+                "is_cooling": False,
                 "source": "idle",
                 "source_label": "Áll",
                 "is_estimated": False,
                 "calc_mode": unit_mode,
                 "cop": unit_cop,
+                "eer": unit_eer,
                 "active_level": None,
             }
             continue
 
-        raw_elec_w = ((nom_kw * 1000.0) / unit_cop) * unit_ratio
+        eff_factor = unit_eer if is_cooling else unit_cop
+        raw_elec_w = ((nom_kw * 1000.0) / eff_factor) * unit_ratio
 
         if unit_mode == "fixed_ratio":
             elec_w = round(raw_elec_w, 1)
             elec_kw = elec_w / 1000.0
             known_electric_w += elec_w
-            results_by_link[link_id] = {
-                "elec_w": elec_w,
-                "elec_kw": round(elec_kw, 2),
-                "thermal_kw": round(elec_kw * unit_cop, 2),
-                "source": "fixed_ratio",
-                "source_label": f"Fix SCOP {unit_scop:.1f} ({int(round(unit_ratio * 100))}%)",
-                "is_estimated": True,
-                "calc_mode": "fixed_ratio",
-                "cop": unit_cop,
-                "active_level": None,
-            }
+            if is_cooling:
+                results_by_link[link_id] = {
+                    "elec_w": elec_w,
+                    "elec_kw": round(elec_kw, 2),
+                    "heating_elec_w": 0.0,
+                    "cooling_elec_w": elec_w,
+                    "thermal_kw": 0.0,
+                    "cooling_kw": round(elec_kw * unit_eer, 2),
+                    "is_cooling": True,
+                    "source": "fixed_ratio",
+                    "source_label": f"Hűtés EER {unit_eer:.1f} ({int(round(unit_ratio * 100))}%)",
+                    "is_estimated": True,
+                    "calc_mode": "fixed_ratio",
+                    "cop": unit_cop,
+                    "eer": unit_eer,
+                    "active_level": None,
+                }
+            else:
+                results_by_link[link_id] = {
+                    "elec_w": elec_w,
+                    "elec_kw": round(elec_kw, 2),
+                    "heating_elec_w": elec_w,
+                    "cooling_elec_w": 0.0,
+                    "thermal_kw": round(elec_kw * unit_cop, 2),
+                    "cooling_kw": 0.0,
+                    "is_cooling": False,
+                    "source": "fixed_ratio",
+                    "source_label": f"Fix SCOP {unit_scop:.1f} ({int(round(unit_ratio * 100))}%)",
+                    "is_estimated": True,
+                    "calc_mode": "fixed_ratio",
+                    "cop": unit_cop,
+                    "eer": unit_eer,
+                    "active_level": None,
+                }
         else:
             capped_ac_candidates.append({
                 "link_id": link_id,
@@ -1088,6 +1162,8 @@ def compute_local_generators_power(
                 "unit_scop": unit_scop,
                 "unit_ratio": unit_ratio,
                 "unit_cop": unit_cop,
+                "unit_eer": unit_eer,
+                "is_cooling": is_cooling,
             })
 
     if capped_ac_candidates:
@@ -1105,30 +1181,47 @@ def compute_local_generators_power(
         for c in capped_ac_candidates:
             elec_w = round(c["raw_elec_w"] * scale, 1)
             elec_kw = elec_w / 1000.0
+            c_cool = bool(c.get("is_cooling"))
             if not has_house_meter:
                 src = "estimated_ratio_no_house_meter"
-                lbl = f"SCOP {c['unit_scop']:.1f} ({int(round(c['unit_ratio'] * 100))}%, nincs házmérő)"
+                lbl = (
+                    f"Hűtés EER {c['unit_eer']:.1f} ({int(round(c['unit_ratio'] * 100))}%, nincs házmérő)"
+                    if c_cool
+                    else f"SCOP {c['unit_scop']:.1f} ({int(round(c['unit_ratio'] * 100))}%, nincs házmérő)"
+                )
             elif was_capped:
                 src = "estimated_house_capped"
-                lbl = "SCOP + Ház korlát"
+                lbl = "Hűtés + Ház korlát" if c_cool else "SCOP + Ház korlát"
             else:
                 src = "estimated_scop_house_verified"
-                lbl = f"SCOP {c['unit_scop']:.1f} + Ház ok"
+                lbl = (
+                    f"Hűtés EER {c['unit_eer']:.1f} + Ház ok"
+                    if c_cool
+                    else f"SCOP {c['unit_scop']:.1f} + Ház ok"
+                )
 
             results_by_link[c["link_id"]] = {
                 "elec_w": elec_w,
                 "elec_kw": round(elec_kw, 2),
-                "thermal_kw": round(elec_kw * c["unit_cop"], 2),
+                "heating_elec_w": 0.0 if c_cool else elec_w,
+                "cooling_elec_w": elec_w if c_cool else 0.0,
+                "thermal_kw": 0.0 if c_cool else round(elec_kw * c["unit_cop"], 2),
+                "cooling_kw": round(elec_kw * c["unit_eer"], 2) if c_cool else 0.0,
+                "is_cooling": c_cool,
                 "source": src,
                 "source_label": lbl,
                 "is_estimated": True,
                 "calc_mode": "scop_house_cap",
                 "cop": c["unit_cop"],
+                "eer": c["unit_eer"],
                 "active_level": None,
             }
 
     total_elec_w = round(sum(r["elec_w"] for r in results_by_link.values()), 1)
+    total_heating_elec_w = round(sum(r.get("heating_elec_w", 0.0) for r in results_by_link.values()), 1)
+    total_cooling_elec_w = round(sum(r.get("cooling_elec_w", 0.0) for r in results_by_link.values()), 1)
     total_thermal_kw = round(sum(r["thermal_kw"] for r in results_by_link.values()), 2)
+    total_cooling_kw = round(sum(r.get("cooling_kw", 0.0) for r in results_by_link.values()), 2)
     any_estimated = any(r["is_estimated"] and r["elec_w"] > 0 for r in results_by_link.values())
     any_measured = any(r["source"] == "measured_sensor" and r["elec_w"] > 0 for r in results_by_link.values())
 
@@ -1149,7 +1242,10 @@ def compute_local_generators_power(
         "by_link": results_by_link,
         "total_elec_w": total_elec_w,
         "total_elec_kw": round(total_elec_w / 1000.0, 2),
+        "total_heating_elec_w": total_heating_elec_w,
+        "total_cooling_elec_w": total_cooling_elec_w,
         "total_thermal_kw": total_thermal_kw,
+        "total_cooling_kw": total_cooling_kw,
         "source": agg_source,
         "source_label": agg_label,
         "is_estimated": any_estimated,

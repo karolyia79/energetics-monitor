@@ -2,11 +2,20 @@ window.EnergyCostsViewModule = (() => {
     let initialized = false;
     let navBtnEl = null;
     let viewEl = null;
-    let activeSubTab = "monitor"; // monitor | report | settings
+    let activeSubTab = "monitor"; // monitor | report | meters | settings
     let reportGranularity = "monthly"; // daily | weekly | monthly | yearly
+    let reportAnchorDate = "";
+    let reportCustomStart = "";
+    let reportCustomEnd = "";
+    let dailyAnchorDate = "";
+    let dailyCustomStart = "";
+    let dailyCustomEnd = "";
     let lastSummary = null;
     let lastReport = null;
+    let lastDailyReport = null;
     let readingsFilter = "all";
+    let syncBackupsCache = [];
+    let currentEditorDate = "";
 
     const ICON_COSTS = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/><line x1="6" y1="15" x2="10" y2="15"/></svg>`;
 
@@ -83,7 +92,7 @@ window.EnergyCostsViewModule = (() => {
         const sidebarNav = document.getElementById("ha-sidebar-nav");
         if (sidebarNav) {
             Array.from(sidebarNav.children).forEach((btn) => {
-                btn.classList.remove("ha-nav-active");
+                btn.classList.remove("ha-nav-active", "active");
                 btn.classList.add("btn-secondary");
             });
         }
@@ -98,6 +107,8 @@ window.EnergyCostsViewModule = (() => {
             switchSubTab("monitor", false);
         } else if (focusMode === "report") {
             switchSubTab("report", false);
+        } else if (focusMode === "meters") {
+            switchSubTab("meters", false);
         } else if (focusMode === "settings") {
             switchSubTab("settings", false);
         }
@@ -122,8 +133,8 @@ window.EnergyCostsViewModule = (() => {
     }
 
     function switchSubTab(tab, triggerLoad = true) {
-        activeSubTab = ["monitor", "report", "settings"].includes(tab) ? tab : "monitor";
-        ["monitor", "report", "settings"].forEach((t) => {
+        activeSubTab = ["monitor", "report", "meters", "settings"].includes(tab) ? tab : "monitor";
+        ["monitor", "report", "meters", "settings"].forEach((t) => {
             const panel = document.getElementById(`ec-subtab-${t}`);
             const btn = document.getElementById(`ec-subbtn-${t}`);
             if (panel) panel.style.display = (t === activeSubTab) ? "block" : "none";
@@ -131,6 +142,10 @@ window.EnergyCostsViewModule = (() => {
         });
         if (triggerLoad && activeSubTab === "report") {
             refreshReport(reportGranularity);
+        }
+        if (triggerLoad && activeSubTab === "meters") {
+            refreshMetersTab(false);
+            refreshSyncBackups(false);
         }
     }
 
@@ -144,6 +159,7 @@ window.EnergyCostsViewModule = (() => {
                     </div>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule.openAnomalyModal()">🔍 Kiugró adatok & Napi szerkesztő</button>
                     <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule.downloadReportPdf()">📄 Kimutatás PDF</button>
                     <button type="button" id="ec-refresh-btn" class="btn" onclick="EnergyCostsViewModule.refresh()">🔄 Frissítés</button>
                 </div>
@@ -152,6 +168,7 @@ window.EnergyCostsViewModule = (() => {
             <div class="sub-tabs" style="margin-bottom:16px;">
                 <button type="button" id="ec-subbtn-monitor" class="sub-tab-btn active" onclick="EnergyCostsViewModule.switchSubTab('monitor')">📊 Rezsi Monitor & Óraállások</button>
                 <button type="button" id="ec-subbtn-report" class="sub-tab-btn" onclick="EnergyCostsViewModule.switchSubTab('report')">📈 Kimutatás (Szöveg, Diagram, PDF)</button>
+                <button type="button" id="ec-subbtn-meters" class="sub-tab-btn" onclick="EnergyCostsViewModule.switchSubTab('meters')">🔌 Közműórák & Diktálás</button>
                 <button type="button" id="ec-subbtn-settings" class="sub-tab-btn" onclick="EnergyCostsViewModule.switchSubTab('settings')">⚙️ Díjak & Keretek Beállítása</button>
             </div>
 
@@ -221,6 +238,10 @@ window.EnergyCostsViewModule = (() => {
                             <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; padding-bottom:8px;">
                                 <input type="checkbox" id="ec-read-reset" style="width:auto;">
                                 <span>Óracsere (új bázis)</span>
+                            </label>
+                            <label id="ec-read-claimed-wrap" style="display:none; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; padding-bottom:8px; color:#34d399; font-weight:600;">
+                                <input type="checkbox" id="ec-read-export-claimed" style="width:auto;">
+                                <span>✅ Visszaigényelve (hónap)</span>
                             </label>
                             <button type="button" class="btn" onclick="EnergyCostsViewModule.submitMeterReading()">+ Óraállás mentése</button>
                         </div>
@@ -313,7 +334,7 @@ window.EnergyCostsViewModule = (() => {
                         <div>
                             <h2 style="margin:0; border:none; padding:0;">📈 Részletes Rezsi Kimutatás</h2>
                             <div id="ec-rep-subtitle" style="font-size:0.82rem; color:var(--muted); margin-top:3px;">
-                                Válaszd ki a bontást (napi, heti, havi, éves) a szöveges értékeléshez, diagramokhoz és PDF generáláshoz.
+                                Válaszd ki a bontást (napi, heti, havi, éves) vagy lapozz az időszakok között.
                             </div>
                         </div>
                         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
@@ -323,21 +344,37 @@ window.EnergyCostsViewModule = (() => {
                                 <button type="button" class="btn" data-ec-gran="monthly" style="padding:5px 10px; font-size:0.8rem;" onclick="EnergyCostsViewModule.setReportGranularity('monthly')">Havi</button>
                                 <button type="button" class="btn btn-secondary" data-ec-gran="yearly" style="padding:5px 10px; font-size:0.8rem;" onclick="EnergyCostsViewModule.setReportGranularity('yearly')">Éves</button>
                             </div>
-                            <button type="button" class="btn" onclick="EnergyCostsViewModule.downloadReportPdf()">📄 PDF Letöltése</button>
+                            <div style="display:inline-flex; gap:4px; align-items:center;">
+                                <button type="button" id="ec-rep-prev-btn" class="btn btn-secondary" style="padding:5px 9px; font-size:0.8rem;" title="Előző időszak" onclick="EnergyCostsViewModule.pageReport(-1)">◀</button>
+                                <button type="button" id="ec-rep-today-btn" class="btn btn-secondary" style="padding:5px 9px; font-size:0.78rem;" title="Ugrás az aktuális időszakra" onclick="EnergyCostsViewModule.resetReportRange()">Ma</button>
+                                <button type="button" id="ec-rep-next-btn" class="btn btn-secondary" style="padding:5px 9px; font-size:0.8rem;" title="Következő időszak" onclick="EnergyCostsViewModule.pageReport(1)">▶</button>
+                            </div>
+                            <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:0.8rem;" onclick="EnergyCostsViewModule.openAnomalyModal()">🔍 Kiugró adatok</button>
+                            <button type="button" class="btn" style="padding:5px 11px; font-size:0.8rem;" onclick="EnergyCostsViewModule.downloadReportPdf()">📄 PDF</button>
                         </div>
+                    </div>
+
+                    <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px; padding-top:10px; border-top:1px solid var(--border); font-size:0.78rem;">
+                        <span style="color:var(--muted); font-weight:600;">📆 Egyéni időszak:</span>
+                        <input type="date" id="ec-rep-start" style="padding:4px 7px; font-size:0.78rem; width:auto;">
+                        <span style="color:var(--muted);">–</span>
+                        <input type="date" id="ec-rep-end" style="padding:4px 7px; font-size:0.78rem; width:auto;">
+                        <button type="button" class="btn btn-secondary" style="padding:4px 10px; font-size:0.76rem;" onclick="EnergyCostsViewModule.applyReportCustomRange()">Szűrés</button>
+                        <button type="button" id="ec-rep-clear-range-btn" class="btn btn-secondary" style="display:none; padding:4px 9px; font-size:0.76rem;" onclick="EnergyCostsViewModule.resetReportRange()">✕ Szűrő törlése</button>
+                        <span id="ec-rep-window-badge" class="badge" style="margin-left:auto; font-size:0.74rem;">—</span>
                     </div>
                 </div>
 
                 <!-- 4 Kimutatás KPI -->
                 <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap:12px; margin-bottom:14px;">
                     <div class="card" style="margin:0;">
-                        <div style="font-size:0.78rem; color:var(--muted);">💰 Összesített költség</div>
+                        <div style="font-size:0.78rem; color:var(--muted);">💰 Teljes rezsi</div>
                         <div id="ec-rep-kpi-total" style="font-size:1.35rem; font-weight:700; color:var(--accent); margin:4px 0 2px 0;">—</div>
                         <div id="ec-rep-kpi-avg" style="font-size:0.76rem; color:var(--muted);">—</div>
                     </div>
                     <div class="card" style="margin:0;">
-                        <div style="font-size:0.78rem; color:var(--muted);">🔥 Földgáz & 🪵 Tűzifa</div>
-                        <div id="ec-rep-kpi-heat" style="font-size:1.25rem; font-weight:700; margin:4px 0 2px 0;">—</div>
+                        <div style="font-size:0.78rem; color:var(--muted);">🔥❄️ Fűtés–Hűtés ára</div>
+                        <div id="ec-rep-kpi-heat" style="font-size:1.25rem; font-weight:700; color:#f59e0b; margin:4px 0 2px 0;">—</div>
                         <div id="ec-rep-kpi-heat-sub" style="font-size:0.76rem; color:var(--muted);">—</div>
                     </div>
                     <div class="card" style="margin:0;">
@@ -364,69 +401,191 @@ window.EnergyCostsViewModule = (() => {
                     <div class="card" style="margin:0;">
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
                             <h2 style="margin:0; border:none; padding:0; font-size:0.98rem;">💰 Költségek alakulása közművenként (Ft)</h2>
-                            <div style="font-size:0.73rem; color:var(--muted);">
-                                <span style="color:#f97316;">■</span> Gáz &nbsp;
-                                <span style="color:#38bdf8;">■</span> Villany &nbsp;
-                                <span style="color:#22c55e;">■</span> Fa &nbsp;
-                                <span style="color:#60a5fa;">■</span> Víz &nbsp;
-                                <span style="color:#14b8a6;">■</span> Szennyvíz
-                            </div>
+                            <div id="ec-rep-costs-legend" style="font-size:0.73rem; color:var(--muted);"></div>
                         </div>
                         <div id="ec-rep-svg-costs" style="width:100%; min-height:220px;"></div>
                     </div>
 
-                    <div class="card" style="margin:0;">
+                    <div class="card" id="ec-rep-elec-chart-card" style="margin:0;">
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                            <h2 style="margin:0; border:none; padding:0; font-size:0.98rem;">⚡ Villamos energia: Bejövő vs. Kimenő PV (kWh)</h2>
-                            <div style="font-size:0.73rem; color:var(--muted);">
-                                <span style="color:#38bdf8;">■</span> Bejövő (vételezett) &nbsp;
-                                <span style="color:#22c55e;">■</span> Kimenő (PV export)
-                            </div>
+                            <h2 style="margin:0; border:none; padding:0; font-size:0.98rem;">⚡ Villamos energia: Összes, Fűtés & Hűtés (kWh)</h2>
+                            <div id="ec-rep-elec-legend" style="font-size:0.73rem; color:var(--muted);"></div>
                         </div>
                         <div id="ec-rep-svg-elec" style="width:100%; min-height:220px;"></div>
                     </div>
                 </div>
 
-                <div class="card" style="margin-bottom:14px;">
+                <div class="card" id="ec-rep-vol-chart-card" style="margin-bottom:14px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                        <h2 style="margin:0; border:none; padding:0; font-size:0.98rem;">💧 Térfogat alapú közművek (Gáz, Víz, Szennyvíz — m³)</h2>
-                        <div style="font-size:0.73rem; color:var(--muted);">
-                            <span style="color:#f97316;">■</span> Földgáz &nbsp;
-                            <span style="color:#60a5fa;">■</span> Víz &nbsp;
-                            <span style="color:#14b8a6;">■</span> Szennyvíz
-                        </div>
+                        <h2 style="margin:0; border:none; padding:0; font-size:0.98rem;">💧 Térfogat alapú közművek (m³)</h2>
+                        <div id="ec-rep-vol-legend" style="font-size:0.73rem; color:var(--muted);"></div>
                     </div>
                     <div id="ec-rep-svg-vol" style="width:100%; min-height:210px;"></div>
                 </div>
 
+                <!-- Napi energiafelhasználás elemzés (7 napos lapozó + kézi Mettől–Meddig, fix 7 napos görgős box) -->
+                <div class="card" id="ec-rep-daily-analysis-card" style="margin-bottom:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border); padding-bottom:8px; margin-bottom:10px;">
+                        <div>
+                            <h2 style="margin:0; border:none; padding:0; font-size:1rem;">⚡ Napi energiafelhasználás elemzés (fűtés, hűtés, HVAC)</h2>
+                            <div id="ec-rep-daily-window-lbl" style="font-size:0.75rem; color:var(--muted); margin-top:2px;">Utolsó 7 nap</div>
+                        </div>
+                        <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                            <div style="display:inline-flex; gap:3px; align-items:center;">
+                                <button type="button" id="ec-daily-prev-btn" class="btn btn-secondary" style="padding:3px 8px; font-size:0.76rem;" title="Előző 7 nap" onclick="EnergyCostsViewModule.pageDaily(-1)">◀ 7 nap</button>
+                                <button type="button" id="ec-daily-today-btn" class="btn btn-secondary" style="padding:3px 8px; font-size:0.75rem;" onclick="EnergyCostsViewModule.resetDailyRange()">Ma</button>
+                                <button type="button" id="ec-daily-next-btn" class="btn btn-secondary" style="padding:3px 8px; font-size:0.76rem;" title="Következő 7 nap" onclick="EnergyCostsViewModule.pageDaily(1)">7 nap ▶</button>
+                            </div>
+                            <div style="display:inline-flex; gap:4px; align-items:center;">
+                                <input type="date" id="ec-daily-start" style="padding:3px 6px; font-size:0.75rem; width:auto;" title="Mettől">
+                                <span style="font-size:0.75rem; color:var(--muted);">–</span>
+                                <input type="date" id="ec-daily-end" style="padding:3px 6px; font-size:0.75rem; width:auto;" title="Meddig">
+                                <button type="button" class="btn btn-secondary" style="padding:3px 9px; font-size:0.75rem;" onclick="EnergyCostsViewModule.applyDailyCustomRange()">Szűrés</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="ec-rep-daily-summary" style="font-size:0.82rem; color:var(--muted); margin-bottom:10px;">Napi bontású adatok betöltése...</div>
+                    <div id="ec-rep-daily-scrollbox" style="overflow:auto; max-height:325px; border:1px solid var(--border); border-radius:8px;">
+                        <table style="width:100%; border-collapse:collapse; font-size:0.79rem;">
+                            <thead id="ec-rep-daily-thead" style="position:sticky; top:0; z-index:2; background:var(--ha-bg-card, var(--card));">
+                                <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
+                                    <th style="padding:7px 6px; white-space:nowrap;">Nap</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">Áram össz. (be / ki)</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">Fűtési áram</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">Hűtési áram</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">HVAC gépészet</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">Egyéb közművek</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">Fűtés–Hűtés</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">Összesen</th>
+                                    <th style="padding:7px 6px; text-align:right;"></th>
+                                </tr>
+                            </thead>
+                            <tbody id="ec-rep-daily-tbody"></tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <!-- Részletes Kimutatás táblázat -->
                 <div class="card">
-                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
                         <h2 style="margin:0; border:none; padding:0;">📋 Részletes Idősor Táblázat</h2>
-                        <button type="button" class="btn btn-secondary" style="padding:5px 11px; font-size:0.78rem;" onclick="EnergyCostsViewModule.downloadReportPdf()">📄 Aktuális bontás PDF-be</button>
+                        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                            <div id="ec-rep-claims-summary" style="display:none; gap:6px; align-items:center; flex-wrap:wrap;"></div>
+                            <button type="button" class="btn btn-secondary" style="padding:5px 11px; font-size:0.78rem;" onclick="EnergyCostsViewModule.downloadReportPdf()">📄 Aktuális bontás PDF-be</button>
+                        </div>
                     </div>
                     <div style="overflow-x:auto;">
                         <table style="width:100%; border-collapse:collapse; font-size:0.8rem;">
-                            <thead>
-                                <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                    <th style="padding:7px;">Időszak</th>
-                                    <th style="padding:7px;">Földgáz</th>
-                                    <th style="padding:7px;">Villany be / ki</th>
-                                    <th style="padding:7px;">Villany Ft</th>
-                                    <th style="padding:7px;">Tűzifa</th>
-                                    <th style="padding:7px;">Víz</th>
-                                    <th style="padding:7px;">Szennyvíz</th>
-                                    <th style="padding:7px;">Összesen</th>
-                                    <th style="padding:7px;">Forrás</th>
-                                </tr>
-                            </thead>
+                            <thead id="ec-rep-table-thead"></thead>
                             <tbody id="ec-rep-table-tbody"></tbody>
                         </table>
                     </div>
                 </div>
             </div>
 
-            <!-- ==================== 3. FÜL: BEÁLLÍTÁSOK ==================== -->
+            <!-- ==================== 3. FÜL: KÖZMŰÓRÁK & DIKTÁLÁS ==================== -->
+            <div id="ec-subtab-meters" style="display:none;">
+                <div class="card">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
+                        <div>
+                            <h2 style="margin:0; border:none; padding:0;">🔌 Közmű mérőórák, HA Entitások & Havi Diktálás</h2>
+                            <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--muted);">
+                                Állítsd be közművenként a mérőentitást és a havi rögzítési / diktálási napot (1–28). HA entitás esetén automatikusan ment a havi állás; nélküle az oldalsáv alján szól a diktálási infobox.
+                            </p>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span id="ec-meters-summary-badge" class="badge" style="padding:5px 10px;">⏳ Betöltés...</span>
+                            <button type="button" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="EnergyCostsViewModule.refreshMetersTab(true)">🔄 Frissítés</button>
+                        </div>
+                    </div>
+
+                    <div style="overflow-x:auto;">
+                        <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
+                            <thead>
+                                <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
+                                    <th style="padding:7px 6px; white-space:nowrap;">Közmű / Aktív</th>
+                                    <th style="padding:7px 6px; min-width:165px;">Forrásmód</th>
+                                    <th style="padding:7px 6px; min-width:225px;">Home Assistant mérőentitás</th>
+                                    <th style="padding:7px 6px; white-space:nowrap;">Havi nap (1–28)</th>
+                                    <th style="padding:7px 6px; min-width:155px;">Állapot / Utolsó állás</th>
+                                </tr>
+                            </thead>
+                            <tbody id="ec-meters-tbody">
+                                <tr><td colspan="5" style="padding:12px; color:var(--muted);">Közmű mérőbeállítások betöltése...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div id="ec-meters-msg" style="display:none; margin-top:10px; padding:8px 11px; border-radius:6px; font-size:0.82rem; font-weight:600;"></div>
+
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:14px; padding-top:10px; border-top:1px solid var(--border);">
+                        <div style="font-size:0.77rem; color:var(--muted); max-width:680px;">
+                            💡 <strong>Hibrid</strong> módban korábbi hónapokra is felvihetsz kézi óraállást a HA indulása elé. Saját kút esetén kapcsold ki a <strong>Vizet</strong>, a <strong>Szennyvíznél</strong> pedig válaszd a <strong>Külön szennyvízmérő</strong> módot!
+                        </div>
+                        <button type="button" id="ec-meters-save-btn" class="btn" onclick="EnergyCostsViewModule.saveMetersTab()">
+                            💾 Mérő- és diktálási beállítások mentése
+                        </button>
+                    </div>
+                </div>
+
+                <!-- HA Történeti Adatszinkronizálás (LTS) & Visszaállítás -->
+                <div class="card" id="ec-lts-sync-card" style="margin-top:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
+                        <div>
+                            <h2 style="margin:0; border:none; padding:0;">🔄 Home Assistant Történeti Adatszinkronizálás (LTS) & Visszaállítás</h2>
+                            <p style="margin:4px 0 0 0; font-size:0.83rem; color:var(--muted);">
+                                Húzd át a HA Long-Term Statistics (akár 1–2 évnyi) napi mérőóra-adatait a WebSocket API-n keresztül. Minden szinkron előtt automatikus biztonsági mentés készül, amely egy kattintással visszaállítható.
+                            </p>
+                        </div>
+                        <button type="button" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="EnergyCostsViewModule.openAnomalyModal()">
+                            🔍 Kiugró adatok & Napi szerkesztő
+                        </button>
+                    </div>
+
+                    <div class="grid-3-eq" style="gap:10px; margin-bottom:12px;">
+                        <div class="field">
+                            <label for="ec-sync-days">Szinkronizálandó időtáv</label>
+                            <select id="ec-sync-days">
+                                <option value="30">Elmúlt 30 nap</option>
+                                <option value="90">Elmúlt 90 nap</option>
+                                <option value="365" selected>Elmúlt 1 év (365 nap)</option>
+                                <option value="730">Elmúlt 2 év (730 nap)</option>
+                            </select>
+                        </div>
+                        <div class="field">
+                            <label for="ec-sync-mode">Ütközéskezelés</label>
+                            <select id="ec-sync-mode">
+                                <option value="fill_missing" selected>Csak hiányzó / 0-s napok pótlása (ajánlott)</option>
+                                <option value="overwrite">Napi adatok felülírása HA-ból (kiugrások javítása)</option>
+                            </select>
+                        </div>
+                        <div class="field" style="justify-content:flex-end;">
+                            <button type="button" id="ec-sync-run-btn" class="btn" style="width:100%;" onclick="EnergyCostsViewModule.runHaLtsSync()">
+                                🔄 Adatszinkronizálás HA-ból
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="ec-sync-result-box" style="display:none; margin-bottom:12px; padding:10px 12px; border-radius:8px; font-size:0.81rem; line-height:1.5;"></div>
+
+                    <div style="padding-top:12px; border-top:1px solid var(--border); display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; justify-content:space-between;">
+                        <div class="field" style="flex:1 1 320px; margin:0;">
+                            <label for="ec-sync-backup-select">↩️ Elérhető visszaállítási pontok (szinkron / kézi módosítás előtti állapot)</label>
+                            <select id="ec-sync-backup-select">
+                                <option value="">Még nincs mentett visszaállítási pont</option>
+                            </select>
+                        </div>
+                        <div style="display:flex; gap:8px; align-items:center;">
+                            <button type="button" class="btn btn-secondary" style="padding:7px 10px; font-size:0.8rem;" onclick="EnergyCostsViewModule.refreshSyncBackups(true)">🔄</button>
+                            <button type="button" id="ec-sync-restore-btn" class="btn btn-danger" style="padding:7px 13px; font-size:0.82rem;" onclick="EnergyCostsViewModule.restoreSyncBackup()">
+                                ↩️ Adatok visszaállítása
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== 4. FÜL: BEÁLLÍTÁSOK ==================== -->
             <div id="ec-subtab-settings" style="display:none;">
                 <div class="card">
                     <h2>📅 Elszámolási év & Sávos árazás</h2>
@@ -701,7 +860,7 @@ window.EnergyCostsViewModule = (() => {
 
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                     <span style="font-size:0.78rem; color:var(--muted);">
-                        💡 A HA mérőentitások és a havi diktálási napok a <strong>Rendszerbeállítások → Általános</strong> fülön is bármikor módosíthatók.
+                        💡 A HA mérőentitásokat és a havi diktálási napokat a <a href="#" onclick="event.preventDefault(); EnergyCostsViewModule.switchSubTab('meters');" style="color:var(--accent); font-weight:600; text-decoration:none;">🔌 Közműórák & Diktálás</a> fülön tudod beállítani.
                     </span>
                     <button type="button" id="ec-save-settings-btn" class="btn" onclick="EnergyCostsViewModule.saveSettings()">
                         💾 Díjak és keretek mentése
@@ -778,8 +937,14 @@ window.EnergyCostsViewModule = (() => {
                 ? `
                     <div style="margin-top:8px; padding-top:7px; border-top:1px dashed var(--border); font-size:0.77rem;">
                         ☀️ <strong>Kimenő PV (${esc(e.pv_billing_label || "Bruttó")}):</strong> ${fmtNum(exp.total_kwh, 1, " kWh")}
-                        <span style="color:#34d399;">(jóváírás: -${fmtFt(e.export_credit_ft)})</span>
-                        <div style="font-size:0.73rem; color:var(--muted);">
+                        <span style="color:#34d399;">(jóváírás: ${fmtFt(e.export_credit_ft)})</span>
+                        ${(e.pv_billing_mode === "gross") ? `
+                            <div style="font-size:0.73rem; margin-top:2px;">
+                                <span style="color:#34d399;">✅ Igényelve: ${fmtNum(e.export_claimed_kwh || 0, 1, " kWh")} (${fmtFt(e.export_claimed_ft || 0)})</span> •
+                                <span style="color:#f59e0b;">⏳ Nem: ${fmtNum(e.export_unclaimed_kwh || 0, 1, " kWh")} (${fmtFt(e.export_unclaimed_ft || 0)})</span>
+                            </div>
+                        ` : ""}
+                        <div style="font-size:0.73rem; color:var(--muted); margin-top:2px;">
                             Előzetes: ${fmtNum(exp.pre_used_kwh, 0)} • Kézi: ${fmtNum(exp.manual_part_kwh, 0)} • HA: ${fmtNum(exp.ha_part_kwh, 0)} kWh
                         </div>
                     </div>
@@ -880,12 +1045,15 @@ window.EnergyCostsViewModule = (() => {
                 ? `<span class="badge badge-central" style="font-size:0.68rem;">HA auto</span>`
                 : `<span class="badge" style="font-size:0.68rem;">Kézi</span>`;
             const resetBadge = r.is_meter_reset ? `<span class="badge badge-win" style="font-size:0.68rem;">Óracsere</span>` : "";
+            const claimBadge = (r.utility_type === "elec_export" && r.export_claimed)
+                ? `<span class="badge badge-central" style="font-size:0.68rem;">✅ Igényelve</span>`
+                : "";
             return `
                 <tr style="border-bottom:1px solid rgba(148,163,184,0.14);">
                     <td style="padding:6px 5px; white-space:nowrap;">${esc(r.reading_date)}</td>
                     <td style="padding:6px 5px; white-space:nowrap;">${meta.icon} ${esc(meta.label)}</td>
                     <td style="padding:6px 5px; font-weight:600; white-space:nowrap;">${fmtNum(r.reading_value, 2)} ${esc(r.unit || meta.unit)}</td>
-                    <td style="padding:6px 5px;">${srcBadge}${resetBadge}<span style="font-size:0.74rem; color:var(--muted);">${esc(r.note || "")}</span></td>
+                    <td style="padding:6px 5px;">${srcBadge}${resetBadge}${claimBadge}<span style="font-size:0.74rem; color:var(--muted);">${esc(r.note || "")}</span></td>
                     <td style="padding:6px 5px; text-align:right;">
                         <button type="button" class="btn btn-danger" style="padding:2px 7px; font-size:0.72rem;" onclick="EnergyCostsViewModule.deleteReading(${r.id})">✕</button>
                     </td>
@@ -1018,6 +1186,10 @@ window.EnergyCostsViewModule = (() => {
         renderWoodLogsTable(d.wood_logs || []);
         fillSettingsForm(d.settings || null);
 
+        if (Array.isArray(d.sync_backups)) {
+            syncBackupsCache = d.sync_backups;
+            renderSyncBackupsDropdown();
+        }
         if (window.HaLayout && typeof window.HaLayout.applyDictationBadge === "function" && dict.meters_status) {
             window.HaLayout.applyDictationBadge(dict);
         }
@@ -1135,23 +1307,54 @@ window.EnergyCostsViewModule = (() => {
         const series = rep.series || [];
         const nar = rep.narrative || {};
         const snap = rep.settings_snapshot || {};
+        const nav = rep.navigation || {};
+        const claimsSum = rep.export_claims_summary || {};
+        const isGrossExport = Boolean(snap.elec_enabled && snap.elec_export_enabled && snap.elec_pv_billing_mode === "gross");
 
         const subEl = document.getElementById("ec-rep-subtitle");
         if (subEl) subEl.textContent = `${rep.granularity_label || ""} • Időszak: ${rep.window_label || ""}`;
 
+        const winBadge = document.getElementById("ec-rep-window-badge");
+        if (winBadge) winBadge.textContent = rep.window_label || "—";
+
+        const nextBtn = document.getElementById("ec-rep-next-btn");
+        if (nextBtn) {
+            nextBtn.disabled = !nav.can_go_next;
+            nextBtn.style.opacity = nav.can_go_next ? "1" : "0.45";
+        }
+        const clrRangeBtn = document.getElementById("ec-rep-clear-range-btn");
+        if (clrRangeBtn) clrRangeBtn.style.display = nav.is_custom_range ? "inline-flex" : "none";
+
+        const sInp = document.getElementById("ec-rep-start");
+        const eInp = document.getElementById("ec-rep-end");
+        if (sInp && !reportCustomStart && rep.window_start) sInp.value = rep.window_start;
+        if (eInp && !reportCustomEnd && rep.window_end) eInp.value = rep.window_end;
+
+        // 4 KPI kártya
         document.getElementById("ec-rep-kpi-total").textContent = fmtFt(tot.grand_total_ft);
         document.getElementById("ec-rep-kpi-avg").textContent = `Átlag / aktív egység: ${fmtFt(tot.avg_per_bucket_ft)}`;
 
-        document.getElementById("ec-rep-kpi-heat").textContent = fmtFt((tot.gas_cost_ft || 0) + (tot.wood_cost_ft || 0));
-        document.getElementById("ec-rep-kpi-heat-sub").textContent = `Gáz: ${fmtNum(tot.gas_m3, 1, " m³")} • Fa: ${fmtNum(tot.wood_q, 1, " q")}`;
+        const hvacSubParts = [];
+        if (snap.elec_enabled) hvacSubParts.push(`HVAC áram: ${fmtFt(tot.hvac_elec_cost_ft || 0)}`);
+        if (snap.wood_enabled) hvacSubParts.push(`Fa: ${fmtNum(tot.wood_q, 1, " q")} (${fmtFt(tot.wood_cost_ft)})`);
+        if (snap.gas_enabled) hvacSubParts.push(`Fűtési gáz: ${fmtFt(tot.gas_heating_cost_ft || 0)}`);
+        document.getElementById("ec-rep-kpi-heat").textContent = fmtFt(tot.hvac_total_cost_ft || 0);
+        document.getElementById("ec-rep-kpi-heat-sub").textContent = hvacSubParts.join(" • ") || "Nincs aktív fűtés–hűtés";
 
+        const eTotKwh = Number(tot.elec_total_kwh ?? tot.elec_import_kwh ?? 0);
+        const eHeatKwh = Number(tot.elec_heating_kwh ?? 0);
+        const eCoolKwh = Number(tot.elec_cooling_kwh ?? 0);
+        const eHeatPct = Number(tot.elec_heating_share_pct ?? (eTotKwh > 0.1 ? (eHeatKwh / eTotKwh) * 100 : 0));
         document.getElementById("ec-rep-kpi-elec").textContent = fmtFt(tot.elec_cost_ft);
         document.getElementById("ec-rep-kpi-elec-sub").textContent = snap.elec_export_enabled
-            ? `Be: ${fmtNum(tot.elec_import_kwh, 1)} • Ki: ${fmtNum(tot.elec_export_kwh, 1, " kWh")} (jóváírás: ${fmtFt(tot.elec_export_credit_ft)})`
-            : `Vételezett: ${fmtNum(tot.elec_import_kwh, 1, " kWh")}`;
+            ? `Össz: ${fmtNum(eTotKwh, 1)} • Fűtés: ${fmtNum(eHeatKwh, 1)} / Hűtés: ${fmtNum(eCoolKwh, 1)} kWh • Be/Ki: ${fmtNum(tot.elec_import_kwh, 0)} / ${fmtNum(tot.elec_export_kwh, 0)} kWh`
+            : `Össz: ${fmtNum(eTotKwh, 1, " kWh")} • Fűtés: ${fmtNum(eHeatKwh, 1, " kWh")} (${fmtNum(eHeatPct, 0, "%")}) • Hűtés: ${fmtNum(eCoolKwh, 1, " kWh")}`;
 
+        const wsSubParts = [];
+        if (snap.water_enabled) wsSubParts.push(`Víz: ${fmtNum(tot.water_m3, 1, " m³")}`);
+        if (snap.sewage_enabled) wsSubParts.push(`Szennyvíz: ${fmtNum(tot.sewage_m3, 1, " m³")}`);
         document.getElementById("ec-rep-kpi-water").textContent = fmtFt((tot.water_cost_ft || 0) + (tot.sewage_cost_ft || 0));
-        document.getElementById("ec-rep-kpi-water-sub").textContent = `Víz: ${fmtNum(tot.water_m3, 1, " m³")} • Szennyvíz: ${fmtNum(tot.sewage_m3, 1, " m³")}`;
+        document.getElementById("ec-rep-kpi-water-sub").textContent = wsSubParts.join(" • ") || "Nincs aktív víz/szennyvíz";
 
         const narEl = document.getElementById("ec-rep-narrative");
         if (narEl) {
@@ -1163,46 +1366,208 @@ window.EnergyCostsViewModule = (() => {
             hlEl.innerHTML = (nar.highlights || []).map((h) => `<span class="badge" style="padding:4px 9px;">${esc(h)}</span>`).join("");
         }
 
-        renderSvgStackedBars("ec-rep-svg-costs", series, [
-            { key: "gas_cost_ft", label: "Földgáz", color: "#f97316" },
-            { key: "elec_cost_ft", label: "Villamos energia", color: "#38bdf8" },
-            { key: "wood_cost_ft", label: "Tűzifa", color: "#22c55e" },
-            { key: "water_cost_ft", label: "Víz", color: "#60a5fa" },
-            { key: "sewage_cost_ft", label: "Szennyvíz", color: "#14b8a6" },
-        ], "Ft");
-
-        const elecBars = [{ key: "elec_import_kwh", label: "Bejövő (vételezett)", color: "#38bdf8" }];
-        if (snap.elec_export_enabled) {
-            elecBars.push({ key: "elec_export_kwh", label: "Kimenő (PV export)", color: "#22c55e" });
+        // 1. Költségek halmozott diagram (csak az aktív közművekkel)
+        const costDefs = [];
+        if (snap.gas_enabled) costDefs.push({ key: "gas_cost_ft", label: "Gáz", color: "#f97316" });
+        if (snap.elec_enabled) costDefs.push({ key: "elec_cost_ft", label: "Villany", color: "#38bdf8" });
+        if (snap.wood_enabled) costDefs.push({ key: "wood_cost_ft", label: "Tűzifa", color: "#22c55e" });
+        if (snap.water_enabled) costDefs.push({ key: "water_cost_ft", label: "Víz", color: "#60a5fa" });
+        if (snap.sewage_enabled) costDefs.push({ key: "sewage_cost_ft", label: "Szennyvíz", color: "#14b8a6" });
+        const costsLeg = document.getElementById("ec-rep-costs-legend");
+        if (costsLeg) {
+            costsLeg.innerHTML = costDefs.map((d) => `<span style="color:${d.color};">■</span> ${esc(d.label)}`).join(" &nbsp; ");
         }
-        renderSvgGroupedBars("ec-rep-svg-elec", series, elecBars, "kWh");
+        renderSvgStackedBars("ec-rep-svg-costs", series, costDefs.length ? costDefs : [{ key: "total_cost_ft", label: "Összes", color: "#38bdf8" }], "Ft");
 
-        renderSvgGroupedBars("ec-rep-svg-vol", series, [
-            { key: "gas_m3", label: "Földgáz", color: "#f97316" },
-            { key: "water_m3", label: "Víz", color: "#60a5fa" },
-            { key: "sewage_m3", label: "Szennyvíz", color: "#14b8a6" },
-        ], "m³");
+        // 2. Villamos energia diagram: Összes + Fűtés + Hűtés (+ Kimenő PV ha aktív)
+        const elecCard = document.getElementById("ec-rep-elec-chart-card");
+        if (elecCard) elecCard.style.display = snap.elec_enabled ? "block" : "none";
+        if (snap.elec_enabled) {
+            const hasCoolSeries = series.some((p) => Number(p.elec_cooling_kwh || 0) > 0.05);
+            const elecBars = [
+                { key: "elec_total_kwh", label: "Összes áram", color: "#38bdf8" },
+                { key: "elec_heating_kwh", label: "Fűtési áram", color: "#f59e0b" },
+            ];
+            if (hasCoolSeries) {
+                elecBars.push({ key: "elec_cooling_kwh", label: "Hűtési áram", color: "#a855f7" });
+            }
+            if (snap.elec_export_enabled) {
+                elecBars.push({ key: "elec_export_kwh", label: "Kimenő PV", color: "#22c55e" });
+            }
+            const elecLeg = document.getElementById("ec-rep-elec-legend");
+            if (elecLeg) {
+                elecLeg.innerHTML = elecBars.map((b) => `<span style="color:${b.color};">■</span> ${esc(b.label)}`).join(" &nbsp; ");
+            }
+            const elecSeriesNorm = series.map((p) => Object.assign({}, p, {
+                elec_total_kwh: p.elec_total_kwh !== undefined ? p.elec_total_kwh : (p.elec_import_kwh || 0),
+                elec_heating_kwh: p.elec_heating_kwh || 0,
+                elec_cooling_kwh: p.elec_cooling_kwh || 0,
+            }));
+            renderSvgGroupedBars("ec-rep-svg-elec", elecSeriesNorm, elecBars, "kWh");
+        }
 
+        // 3. Térfogat alapú közművek diagram
+        const volDefs = [];
+        if (snap.gas_enabled) volDefs.push({ key: "gas_m3", label: "Földgáz", color: "#f97316" });
+        if (snap.water_enabled) volDefs.push({ key: "water_m3", label: "Víz", color: "#60a5fa" });
+        if (snap.sewage_enabled) volDefs.push({ key: "sewage_m3", label: "Szennyvíz", color: "#14b8a6" });
+        const volCard = document.getElementById("ec-rep-vol-chart-card");
+        if (volCard) volCard.style.display = volDefs.length ? "block" : "none";
+        if (volDefs.length) {
+            const volLeg = document.getElementById("ec-rep-vol-legend");
+            if (volLeg) {
+                volLeg.innerHTML = volDefs.map((v) => `<span style="color:${v.color};">■</span> ${esc(v.label)}`).join(" &nbsp; ");
+            }
+            renderSvgGroupedBars("ec-rep-svg-vol", series, volDefs, "m³");
+        }
+
+        // 4. PV Visszaigénylés összesítő a táblázat fejlécében (havi bruttó esetén)
+        const claimSumEl = document.getElementById("ec-rep-claims-summary");
+        if (claimSumEl) {
+            if (isGrossExport) {
+                claimSumEl.style.display = "inline-flex";
+                claimSumEl.innerHTML = `
+                    <span class="badge" style="background:rgba(16,185,129,0.16); border-color:rgba(16,185,129,0.45); color:#34d399; font-size:0.74rem; padding:4px 8px;" title="Visszaigényelt kitáplálás az aktuális nézetben">
+                        ✅ Visszaigényelve: <strong>${fmtNum(claimsSum.claimed_kwh || 0, 1, " kWh")}</strong> (${fmtFt(claimsSum.claimed_ft || 0)})
+                    </span>
+                    <span class="badge" style="background:rgba(245,158,11,0.14); border-color:rgba(245,158,11,0.45); color:#fbbf24; font-size:0.74rem; padding:4px 8px;" title="Még nem visszaigényelt kitáplálás az aktuális nézetben">
+                        ⏳ Nem igényelve: <strong>${fmtNum(claimsSum.unclaimed_kwh || 0, 1, " kWh")}</strong> (${fmtFt(claimsSum.unclaimed_ft || 0)})
+                    </span>
+                `;
+            } else {
+                claimSumEl.style.display = "none";
+                claimSumEl.innerHTML = "";
+            }
+        }
+
+        // 5. Dinamikus idősor táblázat
+        const showClaimedCol = Boolean(isGrossExport && rep.granularity === "monthly");
+        const thead = document.getElementById("ec-rep-table-thead");
         const tbody = document.getElementById("ec-rep-table-tbody");
-        if (tbody) {
-            tbody.innerHTML = series.map((p) => `
-                <tr style="border-bottom:1px solid rgba(148,163,184,0.14);">
-                    <td style="padding:6px 7px; font-weight:600; white-space:nowrap;">${esc(p.label)}</td>
-                    <td style="padding:6px 7px;">${snap.gas_enabled ? `${fmtNum(p.gas_m3, 1, " m³")} (${fmtFt(p.gas_cost_ft)})` : "—"}</td>
-                    <td style="padding:6px 7px;">${snap.elec_enabled ? (snap.elec_export_enabled ? `${fmtNum(p.elec_import_kwh, 1)} / ${fmtNum(p.elec_export_kwh, 1)} kWh` : fmtNum(p.elec_import_kwh, 1, " kWh")) : "—"}</td>
-                    <td style="padding:6px 7px;">${snap.elec_enabled ? fmtFt(p.elec_cost_ft) : "—"}</td>
-                    <td style="padding:6px 7px;">${snap.wood_enabled ? `${fmtNum(p.wood_q, 1, " q")} (${fmtFt(p.wood_cost_ft)})` : "—"}</td>
-                    <td style="padding:6px 7px;">${snap.water_enabled ? `${fmtNum(p.water_m3, 1, " m³")} (${fmtFt(p.water_cost_ft)})` : "—"}</td>
-                    <td style="padding:6px 7px;">${snap.sewage_enabled ? `${fmtNum(p.sewage_m3, 1, " m³")} (${fmtFt(p.sewage_cost_ft)})` : "—"}</td>
-                    <td style="padding:6px 7px; font-weight:700;">${fmtFt(p.total_cost_ft)}</td>
-                    <td style="padding:6px 7px;"><span class="badge" style="font-size:0.7rem;">${esc(p.source_tag || "—")}</span></td>
+        if (thead && tbody) {
+            const cols = [{ key: "label", label: "Időszak" }];
+            if (snap.gas_enabled) cols.push({ key: "gas", label: "Földgáz" });
+            if (snap.elec_enabled) {
+                cols.push({ key: "elec_total", label: snap.elec_export_enabled ? "Áram össz. (be / ki)" : "Áram összesen" });
+                cols.push({ key: "elec_heat", label: "Fűtési áram" });
+                cols.push({ key: "elec_cool", label: "Hűtési áram" });
+                cols.push({ key: "hvac_mech", label: "HVAC gépészet" });
+                if (showClaimedCol) cols.push({ key: "claimed", label: "Visszaigényelve" });
+            }
+            if (snap.wood_enabled) cols.push({ key: "wood", label: "Tűzifa" });
+            if (snap.water_enabled) cols.push({ key: "water", label: "Víz" });
+            if (snap.sewage_enabled) cols.push({ key: "sewage", label: "Szennyvíz" });
+            cols.push({ key: "hvac_total", label: "Fűtés–Hűtés ára" });
+            cols.push({ key: "total", label: "Összesen" });
+            cols.push({ key: "source", label: "Forrás" });
+
+            thead.innerHTML = `
+                <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
+                    ${cols.map((c) => `<th style="padding:7px 6px; white-space:nowrap;">${esc(c.label)}</th>`).join("")}
                 </tr>
-            `).join("");
+            `;
+
+            const bodyRowsHtml = series.map((p) => {
+                const pTotE = Number(p.elec_total_kwh ?? p.elec_import_kwh ?? 0);
+                const pHeatE = Number(p.elec_heating_kwh ?? 0);
+                const pCoolE = Number(p.elec_cooling_kwh ?? 0);
+                const pMechE = Number(p.elec_mech_kwh ?? 0);
+                const pHeatPct = Number(p.elec_heating_share_pct ?? (pTotE > 0.1 ? (pHeatE / pTotE) * 100 : 0));
+                const pCoolPct = Number(p.elec_cooling_share_pct ?? (pTotE > 0.1 ? (pCoolE / pTotE) * 100 : 0));
+                const pExpKwh = Number(p.elec_export_kwh ?? 0);
+
+                const cells = cols.map((c) => {
+                    switch (c.key) {
+                        case "label":
+                            return `<td style="padding:6px; font-weight:600; white-space:nowrap;">${esc(p.label)}</td>`;
+                        case "gas":
+                            return `<td style="padding:6px; white-space:nowrap;">${fmtNum(p.gas_m3, 1, " m³")} <span style="color:var(--muted);">(${fmtFt(p.gas_cost_ft)})</span></td>`;
+                        case "elec_total": {
+                            const beKiTxt = snap.elec_export_enabled
+                                ? ` <span style="color:var(--muted); font-size:0.74rem;">(${fmtNum(p.elec_import_kwh, 1)} / <span style="color:#34d399;">${fmtNum(pExpKwh, 1)}</span>)</span>`
+                                : "";
+                            const elecBillLine = `<div style="font-size:0.73rem; color:var(--muted);">Villany: <strong>${fmtFt(p.elec_cost_ft)}</strong>${p.elec_export_credit_ft > 0 ? ` <span style="color:#34d399;">(jóváírás: ${fmtFt(p.elec_export_credit_ft)})</span>` : ""}</div>`;
+                            return `<td style="padding:6px; white-space:nowrap;"><div><strong>${fmtNum(pTotE, 1, " kWh")}</strong>${beKiTxt}</div>${elecBillLine}</td>`;
+                        }
+                        case "elec_heat":
+                            return `<td style="padding:6px; color:#f59e0b; font-weight:600; white-space:nowrap;">${fmtNum(pHeatE, 1, " kWh")}${pHeatE > 0.05 ? ` <span style="opacity:0.8; font-size:0.73rem;">(${fmtNum(pHeatPct, 0, "%")})</span>` : ""}</td>`;
+                        case "elec_cool":
+                            return `<td style="padding:6px; color:#a855f7; font-weight:600; white-space:nowrap;">${fmtNum(pCoolE, 1, " kWh")}${pCoolE > 0.05 ? ` <span style="opacity:0.8; font-size:0.73rem;">(${fmtNum(pCoolPct, 0, "%")})</span>` : ""}</td>`;
+                        case "hvac_mech": {
+                            const pMechFt = Number(p.mech_elec_cost_ft ?? 0);
+                            const mechHint = ` title="Gépészeti segédüzem (fancoil ventilátor, szivattyúk): ${fmtNum(pMechE, 2, " kWh")} • Teljes HVAC áram: ${fmtFt(p.hvac_elec_cost_ft || 0)}"`;
+                            return `<td style="padding:6px; white-space:nowrap;"${mechHint}><strong>${fmtNum(pMechE, 1, " kWh")}</strong> <span style="color:var(--muted);">(${fmtFt(pMechFt)})</span></td>`;
+                        }
+                        case "claimed": {
+                            if (pExpKwh <= 0.05) {
+                                return `<td style="padding:6px; text-align:center; color:var(--muted);">—</td>`;
+                            }
+                            const mk = String(p.month_key || p.key || "");
+                            const chk = p.export_claimed ? " checked" : "";
+                            const potFt = Math.round(pExpKwh * Number(snap.elec_export_price_ft_per_kwh || 5));
+                            return `
+                                <td style="padding:6px; white-space:nowrap;">
+                                    <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; font-size:0.75rem;" title="${fmtNum(pExpKwh, 1, " kWh")} ≈ ${fmtFt(potFt)}">
+                                        <input type="checkbox"${chk} style="width:auto;" onchange="EnergyCostsViewModule.toggleMonthlyExportClaim('${esc(mk)}', this.checked)">
+                                        <span style="color:${p.export_claimed ? "#34d399" : "var(--muted)"};">${p.export_claimed ? fmtFt(p.elec_export_claimed_ft || potFt) : fmtFt(potFt)}</span>
+                                    </label>
+                                </td>
+                            `;
+                        }
+                        case "wood":
+                            return `<td style="padding:6px; white-space:nowrap;">${fmtNum(p.wood_q, 1, " q")} <span style="color:var(--muted);">(${fmtFt(p.wood_cost_ft)})</span></td>`;
+                        case "water":
+                            return `<td style="padding:6px; white-space:nowrap;">${fmtNum(p.water_m3, 1, " m³")} <span style="color:var(--muted);">(${fmtFt(p.water_cost_ft)})</span></td>`;
+                        case "sewage":
+                            return `<td style="padding:6px; white-space:nowrap;">${fmtNum(p.sewage_m3, 1, " m³")} <span style="color:var(--muted);">(${fmtFt(p.sewage_cost_ft)})</span></td>`;
+                        case "hvac_total":
+                            return `<td style="padding:6px; font-weight:700; color:#f59e0b; white-space:nowrap;">${fmtFt(p.hvac_total_cost_ft || 0)}</td>`;
+                        case "total":
+                            return `<td style="padding:6px; font-weight:700; white-space:nowrap;">${fmtFt(p.total_cost_ft)}</td>`;
+                        case "source":
+                            return `<td style="padding:6px;"><span class="badge" style="font-size:0.7rem;">${esc(p.source_tag || "—")}</span></td>`;
+                        default:
+                            return `<td style="padding:6px;">—</td>`;
+                    }
+                });
+                return `<tr style="border-bottom:1px solid rgba(148,163,184,0.14);">${cells.join("")}</tr>`;
+            }).join("");
+
+            const eCoolPct = Number(tot.elec_cooling_share_pct ?? (eTotKwh > 0.1 ? (eCoolKwh / eTotKwh) * 100 : 0));
+            const sumCells = cols.map((c) => {
+                switch (c.key) {
+                    case "label": return `<td style="padding:7px 6px; font-weight:700;">ÖSSZESEN</td>`;
+                    case "gas": return `<td style="padding:7px 6px; font-weight:700;">${fmtNum(tot.gas_m3, 1, " m³")} (${fmtFt(tot.gas_cost_ft)})</td>`;
+                    case "elec_total":
+                        return snap.elec_export_enabled
+                            ? `<td style="padding:7px 6px; font-weight:700;"><div>${fmtNum(eTotKwh, 1, " kWh")} <span style="font-weight:500; color:var(--muted);">(${fmtNum(tot.elec_import_kwh, 1)} / <span style="color:#34d399;">${fmtNum(tot.elec_export_kwh, 1)}</span>)</span></div><div style="font-size:0.74rem; color:var(--muted);">Villany: ${fmtFt(tot.elec_cost_ft)}</div></td>`
+                            : `<td style="padding:7px 6px; font-weight:700;"><div>${fmtNum(eTotKwh, 1, " kWh")}</div><div style="font-size:0.74rem; color:var(--muted);">Villany: ${fmtFt(tot.elec_cost_ft)}</div></td>`;
+                    case "elec_heat": return `<td style="padding:7px 6px; font-weight:700; color:#f59e0b;">${fmtNum(eHeatKwh, 1, " kWh")}${eHeatKwh > 0.05 ? ` (${fmtNum(eHeatPct, 0, "%")})` : ""}</td>`;
+                    case "elec_cool": return `<td style="padding:7px 6px; font-weight:700; color:#a855f7;">${fmtNum(eCoolKwh, 1, " kWh")}${eCoolKwh > 0.05 ? ` (${fmtNum(eCoolPct, 0, "%")})` : ""}</td>`;
+                    case "hvac_mech": return `<td style="padding:7px 6px; font-weight:700;">${fmtNum(tot.elec_mech_kwh || 0, 1, " kWh")} (${fmtFt(tot.mech_elec_cost_ft || 0)})</td>`;
+                    case "claimed": {
+                        const cc = Number(claimsSum.claimed_months_count || 0);
+                        const uc = Number(claimsSum.unclaimed_months_count || 0);
+                        return `<td style="padding:7px 6px; font-weight:700; font-size:0.76rem; color:#34d399;">${cc}/${cc + uc} hó</td>`;
+                    }
+                    case "wood": return `<td style="padding:7px 6px; font-weight:700;">${fmtNum(tot.wood_q, 1, " q")} (${fmtFt(tot.wood_cost_ft)})</td>`;
+                    case "water": return `<td style="padding:7px 6px; font-weight:700;">${fmtNum(tot.water_m3, 1, " m³")} (${fmtFt(tot.water_cost_ft)})</td>`;
+                    case "sewage": return `<td style="padding:7px 6px; font-weight:700;">${fmtNum(tot.sewage_m3, 1, " m³")} (${fmtFt(tot.sewage_cost_ft)})</td>`;
+                    case "hvac_total": return `<td style="padding:7px 6px; font-weight:700; color:#f59e0b;">${fmtFt(tot.hvac_total_cost_ft || 0)}</td>`;
+                    case "total": return `<td style="padding:7px 6px; font-weight:700; color:var(--accent);">${fmtFt(tot.grand_total_ft)}</td>`;
+                    default: return `<td style="padding:7px 6px;"></td>`;
+                }
+            }).join("");
+
+            tbody.innerHTML = bodyRowsHtml + `<tr style="border-top:2px solid var(--border); background:var(--ha-bg-subpanel);">${sumCells}</tr>`;
         }
     }
 
     function setReportGranularity(gran) {
         reportGranularity = ["daily", "weekly", "monthly", "yearly"].includes(gran) ? gran : "monthly";
+        reportAnchorDate = "";
+        reportCustomStart = "";
+        reportCustomEnd = "";
         document.querySelectorAll("button[data-ec-gran]").forEach((b) => {
             const active = b.getAttribute("data-ec-gran") === reportGranularity;
             b.classList.toggle("btn-secondary", !active);
@@ -1210,30 +1575,109 @@ window.EnergyCostsViewModule = (() => {
         refreshReport(reportGranularity);
     }
 
+    function pageReport(dir) {
+        const nav = (lastReport && lastReport.navigation) || {};
+        reportCustomStart = "";
+        reportCustomEnd = "";
+        if (dir < 0 && nav.prev_anchor) {
+            reportAnchorDate = nav.prev_anchor;
+        } else if (dir > 0 && nav.can_go_next && nav.next_anchor) {
+            reportAnchorDate = nav.next_anchor;
+        } else {
+            return;
+        }
+        refreshReport(reportGranularity);
+    }
+
+    function applyReportCustomRange() {
+        const sVal = String(document.getElementById("ec-rep-start")?.value || "").trim();
+        const eVal = String(document.getElementById("ec-rep-end")?.value || "").trim();
+        if (!sVal || !eVal) {
+            if (typeof showToast === "function") showToast("⚠️ Add meg a kezdő és a záró dátumot is!");
+            return;
+        }
+        reportCustomStart = sVal;
+        reportCustomEnd = eVal;
+        reportAnchorDate = "";
+        refreshReport(reportGranularity);
+    }
+
+    function resetReportRange() {
+        reportAnchorDate = "";
+        reportCustomStart = "";
+        reportCustomEnd = "";
+        refreshReport(reportGranularity);
+    }
+
+    function buildReportQueryParams() {
+        const qs = new URLSearchParams();
+        qs.set("granularity", reportGranularity);
+        if (reportCustomStart && reportCustomEnd) {
+            qs.set("start_date", reportCustomStart);
+            qs.set("end_date", reportCustomEnd);
+        } else if (reportAnchorDate) {
+            qs.set("anchor_date", reportAnchorDate);
+        }
+        return qs;
+    }
+
     async function refreshReport(gran = reportGranularity) {
         reportGranularity = gran || reportGranularity;
         try {
-            const res = await fetch(`/api/energy-costs/report?granularity=${encodeURIComponent(reportGranularity)}&_t=${Date.now()}`, {
-                cache: "no-store",
-            });
+            const qs = buildReportQueryParams();
+            qs.set("_t", String(Date.now()));
+            const res = await fetch(`/api/energy-costs/report?${qs.toString()}`, { cache: "no-store" });
             if (!res.ok) return;
             const rep = await res.json();
             renderReport(rep);
+            await refreshDailyAnalysis();
         } catch (err) {
             console.error("Kimutatás betöltési hiba:", err);
         }
     }
 
+    async function toggleMonthlyExportClaim(monthKey, claimed) {
+        try {
+            const res = await fetch("/api/energy-costs/export-claims", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ month_key: monthKey, claimed: Boolean(claimed) }),
+            });
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                if (typeof showToast === "function") showToast(`❌ ${err.detail || "Mentési hiba."}`);
+                return;
+            }
+            if (typeof showToast === "function") {
+                showToast(claimed
+                    ? `✅ ${monthKey} kitáplálás visszaigényelve!`
+                    : `↩️ ${monthKey} visszaigénylés visszavonva.`
+                );
+            }
+            await refresh();
+        } catch (err) {
+            console.error("Visszaigénylés mentési hiba:", err);
+        }
+    }
+
     function downloadReportPdf() {
-        window.open(`/api/reports/energy-costs.pdf?granularity=${encodeURIComponent(reportGranularity)}`, "_blank");
+        const qs = buildReportQueryParams();
+        window.open(`/api/reports/energy-costs.pdf?${qs.toString()}`, "_blank");
     }
 
     function onReadingTypeChange() {
         const sel = document.getElementById("ec-read-type");
         const lbl = document.getElementById("ec-read-val-label");
+        const claimedWrap = document.getElementById("ec-read-claimed-wrap");
         if (!sel || !lbl) return;
         const meta = UTILITY_LABELS[sel.value] || { unit: "m³" };
         lbl.textContent = `Óraállás (${meta.unit})`;
+        if (claimedWrap) {
+            const isExport = sel.value === "elec_export";
+            const isGross = !(lastSummary && lastSummary.settings && lastSummary.settings.elec_pv_billing_mode === "net");
+            claimedWrap.style.display = (isExport && isGross) ? "inline-flex" : "none";
+        }
     }
 
     function setReadingsFilter(val) {
@@ -1249,6 +1693,7 @@ window.EnergyCostsViewModule = (() => {
         const val = parseFloat(document.getElementById("ec-read-value").value);
         const note = document.getElementById("ec-read-note").value.trim();
         const isReset = Boolean(document.getElementById("ec-read-reset").checked);
+        const expClaimed = Boolean(utype === "elec_export" && document.getElementById("ec-read-export-claimed")?.checked);
 
         if (!Number.isFinite(val) || val < 0) {
             if (typeof showToast === "function") showToast("⚠️ Adj meg érvényes, nem negatív óraállást!");
@@ -1264,6 +1709,7 @@ window.EnergyCostsViewModule = (() => {
                 reading_value: val,
                 unit: meta.unit,
                 is_meter_reset: isReset,
+                export_claimed: expClaimed,
                 note,
             }),
         });
@@ -1275,6 +1721,8 @@ window.EnergyCostsViewModule = (() => {
         document.getElementById("ec-read-value").value = "";
         document.getElementById("ec-read-note").value = "";
         document.getElementById("ec-read-reset").checked = false;
+        const clEl = document.getElementById("ec-read-export-claimed");
+        if (clEl) clEl.checked = false;
         if (typeof showToast === "function") showToast("✅ Óraállás sikeresen rögzítve!");
         window.dispatchEvent(new CustomEvent("ea-dictation-refresh"));
         await refresh();
@@ -1435,11 +1883,1029 @@ window.EnergyCostsViewModule = (() => {
             const res = await fetch(`/api/energy-costs/summary?_t=${Date.now()}`, { cache: "no-store" });
             if (res.ok) {
                 const data = await res.json();
+                window.__eaEnergyCostsSummary = data;
                 renderSummary(data);
+                window.dispatchEvent(new CustomEvent("ea-energy-summary-updated", { detail: data }));
             }
             if (activeSubTab === "report") {
                 await refreshReport(reportGranularity);
             }
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+
+    const METERS_ROWS_SPEC = [
+        { key: "gas", icon: "🔥", label: "Földgáz", unit: "m³", kind: "volume", role: "gas_meter" },
+        { key: "elec", icon: "⚡", label: "Villany (bejövő)", unit: "kWh", kind: "energy", role: "elec_meter" },
+        { key: "elec_export", icon: "☀️", label: "Villany (kimenő / PV)", unit: "kWh", kind: "energy", role: "elec_export_meter" },
+        { key: "water", icon: "💧", label: "Víz", unit: "m³", kind: "volume", role: "water_meter" },
+        { key: "sewage", icon: "🚰", label: "Szennyvíz", unit: "m³", kind: "volume", role: "sewage_meter" },
+    ];
+    let metersMetaCache = { settings: null, meters_status: [], available_ha_entities: [], due_count: 0 };
+
+    async function refreshDailyAnalysis() {
+        try {
+            const qs = new URLSearchParams();
+            qs.set("granularity", "daily");
+            if (dailyCustomStart && dailyCustomEnd) {
+                qs.set("start_date", dailyCustomStart);
+                qs.set("end_date", dailyCustomEnd);
+            } else {
+                qs.set("days", "7");
+                if (dailyAnchorDate) qs.set("anchor_date", dailyAnchorDate);
+            }
+            qs.set("_t", String(Date.now()));
+            const res = await fetch(`/api/energy-costs/report?${qs.toString()}`, { cache: "no-store" });
+            if (!res.ok) return;
+            const dRep = await res.json();
+            renderDailyAnalysis(dRep, dRep.settings_snapshot || (lastReport && lastReport.settings_snapshot) || {});
+        } catch (err) {
+            console.error("Napi elemzés betöltési hiba:", err);
+        }
+    }
+
+    function pageDaily(dir) {
+        const nav = (lastDailyReport && lastDailyReport.navigation) || {};
+        dailyCustomStart = "";
+        dailyCustomEnd = "";
+        if (dir < 0 && nav.prev_anchor) {
+            dailyAnchorDate = nav.prev_anchor;
+        } else if (dir > 0 && nav.can_go_next && nav.next_anchor) {
+            dailyAnchorDate = nav.next_anchor;
+        } else {
+            return;
+        }
+        refreshDailyAnalysis();
+    }
+
+    function applyDailyCustomRange() {
+        const sVal = String(document.getElementById("ec-daily-start")?.value || "").trim();
+        const eVal = String(document.getElementById("ec-daily-end")?.value || "").trim();
+        if (!sVal || !eVal) {
+            if (typeof showToast === "function") showToast("⚠️ Add meg a Mettől és Meddig dátumot!");
+            return;
+        }
+        dailyCustomStart = sVal;
+        dailyCustomEnd = eVal;
+        dailyAnchorDate = "";
+        refreshDailyAnalysis();
+    }
+
+    function resetDailyRange() {
+        dailyAnchorDate = "";
+        dailyCustomStart = "";
+        dailyCustomEnd = "";
+        refreshDailyAnalysis();
+    }
+
+    function renderDailyAnalysis(rep, snap) {
+        if (rep && rep.granularity === "daily") {
+            lastDailyReport = rep;
+        }
+        const dailySrc = lastDailyReport;
+        const tbody = document.getElementById("ec-rep-daily-tbody");
+        const sumEl = document.getElementById("ec-rep-daily-summary");
+        const winLbl = document.getElementById("ec-rep-daily-window-lbl");
+        if (!tbody) return;
+
+        const nav = (dailySrc && dailySrc.navigation) || {};
+        const nextBtn = document.getElementById("ec-daily-next-btn");
+        if (nextBtn) {
+            nextBtn.disabled = !nav.can_go_next;
+            nextBtn.style.opacity = nav.can_go_next ? "1" : "0.45";
+        }
+        const dsInp = document.getElementById("ec-daily-start");
+        const deInp = document.getElementById("ec-daily-end");
+        if (dsInp && dailySrc && dailySrc.window_start) dsInp.value = dailySrc.window_start;
+        if (deInp && dailySrc && dailySrc.window_end) deInp.value = dailySrc.window_end;
+        if (winLbl && dailySrc) {
+            winLbl.textContent = `${dailySrc.window_label || ""} (${(dailySrc.series || []).length} nap${nav.is_custom_range ? " • görgethető egyéni nézet" : ""})`;
+        }
+
+        const srcSeries = (dailySrc && Array.isArray(dailySrc.series))
+            ? dailySrc.series.slice().reverse()
+            : [];
+
+        if (!srcSeries.length) {
+            tbody.innerHTML = `<tr><td colspan="9" style="padding:12px; color:var(--muted);">Nincs napi adat a kiválasztott időszakra.</td></tr>`;
+            if (sumEl) sumEl.textContent = "Nincs napi adat a kiválasztott időszakra.";
+            return;
+        }
+
+        let totAllKwh = 0, totHeatKwh = 0, totCoolKwh = 0, totMechKwh = 0, totMechFt = 0, totHvacAllFt = 0, totCost = 0;
+        tbody.innerHTML = srcSeries.map((d) => {
+            const ds = String(d.start_date || d.key || d.label || "");
+            const allKwh = Number(d.elec_total_kwh ?? d.elec_import_kwh ?? 0);
+            const heatKwh = Number(d.elec_heating_kwh ?? 0);
+            const coolKwh = Number(d.elec_cooling_kwh ?? 0);
+            const mechKwh = Number(d.elec_mech_kwh ?? 0);
+            const hPct = Number(d.elec_heating_share_pct ?? (allKwh > 0.1 ? Math.min(100, (heatKwh / allKwh) * 100) : 0));
+            const cPct = Number(d.elec_cooling_share_pct ?? (allKwh > 0.1 ? Math.min(100, (coolKwh / allKwh) * 100) : 0));
+            const impKwh = Number(d.elec_import_kwh ?? 0);
+            const expKwh = Number(d.elec_export_kwh ?? 0);
+            const mechFt = Number(d.mech_elec_cost_ft ?? 0);
+            const hvacTotFt = Number(d.hvac_total_cost_ft ?? 0);
+            const cFt = Number(d.total_cost_ft ?? 0);
+
+            totAllKwh += allKwh;
+            totHeatKwh += heatKwh;
+            totCoolKwh += coolKwh;
+            totMechKwh += mechKwh;
+            totMechFt += mechFt;
+            totHvacAllFt += hvacTotFt;
+            totCost += cFt;
+
+            const mixParts = [];
+            if (snap.gas_enabled && Number(d.gas_m3 || 0) > 0) mixParts.push(`🔥 ${fmtNum(d.gas_m3, 2, " m³")}`);
+            if (snap.wood_enabled && Number(d.wood_q || 0) > 0) mixParts.push(`🪵 ${fmtNum(d.wood_q, 2, " q")}`);
+            if (snap.water_enabled && Number(d.water_m3 || 0) > 0) mixParts.push(`💧 ${fmtNum(d.water_m3, 2, " m³")}`);
+            if (snap.sewage_enabled && Number(d.sewage_m3 || 0) > 0) mixParts.push(`🚰 ${fmtNum(d.sewage_m3, 2, " m³")}`);
+
+            const heatBar = (snap.elec_enabled && allKwh > 0.1 && heatKwh > 0.05)
+                ? `<div style="width:62px; height:4px; border-radius:999px; background:rgba(148,163,184,0.22); overflow:hidden; margin-top:2px;"><div style="width:${Math.min(100, hPct).toFixed(0)}%; height:100%; background:#f59e0b;"></div></div>`
+                : "";
+            const coolBar = (snap.elec_enabled && allKwh > 0.1 && coolKwh > 0.05)
+                ? `<div style="width:62px; height:4px; border-radius:999px; background:rgba(148,163,184,0.22); overflow:hidden; margin-top:2px;"><div style="width:${Math.min(100, cPct).toFixed(0)}%; height:100%; background:#a855f7;"></div></div>`
+                : "";
+
+            const elecCell = !snap.elec_enabled
+                ? "—"
+                : `<div><strong>${fmtNum(allKwh, 1, " kWh")}</strong>${snap.elec_export_enabled ? ` <span style="font-size:0.73rem; color:var(--muted);">(${fmtNum(impKwh, 1)} / <span style="color:#34d399;">${fmtNum(expKwh, 1)}</span>)</span>` : ""}</div><div style="font-size:0.72rem; color:var(--muted);">Villany: ${fmtFt(d.elec_cost_ft || 0)}</div>`;
+
+            return `
+                <tr style="border-bottom:1px solid rgba(148,163,184,0.14);">
+                    <td style="padding:6px; font-weight:600; white-space:nowrap;">${esc(ds)}</td>
+                    <td style="padding:6px; white-space:nowrap;">${elecCell}</td>
+                    <td style="padding:6px; color:#f59e0b; font-weight:600; white-space:nowrap;">
+                        ${snap.elec_enabled ? `${fmtNum(heatKwh, 1, " kWh")}${heatKwh > 0.05 ? ` <span style="opacity:0.8; font-size:0.72rem;">(${fmtNum(hPct, 0, "%")})</span>` : ""}` : "—"}
+                        ${heatBar}
+                    </td>
+                    <td style="padding:6px; color:#a855f7; font-weight:600; white-space:nowrap;">
+                        ${snap.elec_enabled ? `${fmtNum(coolKwh, 1, " kWh")}${coolKwh > 0.05 ? ` <span style="opacity:0.8; font-size:0.72rem;">(${fmtNum(cPct, 0, "%")})</span>` : ""}` : "—"}
+                        ${coolBar}
+                    </td>
+                    <td style="padding:6px; white-space:nowrap;">${snap.elec_enabled ? `<strong>${fmtNum(mechKwh, 1, " kWh")}</strong> <span style="color:var(--muted);">(${fmtFt(mechFt)})</span>` : "—"}</td>
+                    <td style="padding:6px; font-size:0.75rem; color:var(--muted);">${mixParts.length ? mixParts.join(" • ") : "—"}</td>
+                    <td style="padding:6px; font-weight:700; color:#f59e0b; white-space:nowrap;">${fmtFt(hvacTotFt)}</td>
+                    <td style="padding:6px; font-weight:700; white-space:nowrap;">${fmtFt(cFt)}</td>
+                    <td style="padding:6px; text-align:right; white-space:nowrap;">
+                        <button type="button" class="btn btn-secondary" style="padding:2px 6px; font-size:0.72rem;" title="Nap szerkesztése / javítása" onclick="EnergyCostsViewModule.openAnomalyModal('${esc(ds)}')">✏️</button>
+                    </td>
+                </tr>
+            `;
+        }).join("");
+
+        if (sumEl) {
+            const hRatio = totAllKwh > 0.1 ? ((totHeatKwh / totAllKwh) * 100).toFixed(1) : "0.0";
+            const avgDayKwh = (totAllKwh / Math.max(1, srcSeries.length)).toFixed(1);
+            sumEl.innerHTML = `Megjelenített <strong>${srcSeries.length} nap</strong> összesen: <strong>${fmtNum(totAllKwh, 1, " kWh")}</strong> áram (átl. ${avgDayKwh} kWh/nap) • Fűtés: <strong style="color:#f59e0b;">${fmtNum(totHeatKwh, 1, " kWh")} (${hRatio}%)</strong> • Hűtés: <strong style="color:#a855f7;">${fmtNum(totCoolKwh, 1, " kWh")}</strong> • HVAC gépészet: <strong>${fmtNum(totMechKwh, 1, " kWh")} (${fmtFt(totMechFt)})</strong> • Fűtés–Hűtés: <strong style="color:#f59e0b;">${fmtFt(totHvacAllFt)}</strong> • Teljes rezsi: <strong>${fmtFt(totCost)}</strong>.`;
+        }
+    }
+
+    // ==================== HA LTS SZINKRON & VISSZAÁLLÍTÁS ====================
+
+    function renderSyncBackupsDropdown() {
+        const sel = document.getElementById("ec-sync-backup-select");
+        const restoreBtn = document.getElementById("ec-sync-restore-btn");
+        if (!sel) return;
+        if (!Array.isArray(syncBackupsCache) || syncBackupsCache.length === 0) {
+            sel.innerHTML = `<option value="">Még nincs mentett visszaállítási pont</option>`;
+            if (restoreBtn) {
+                restoreBtn.disabled = true;
+                restoreBtn.style.opacity = "0.5";
+            }
+            return;
+        }
+        sel.innerHTML = syncBackupsCache.map((b) =>
+            `<option value="${b.id}">#${b.id} • ${esc(b.created_at)} — ${esc(b.reason || "Mentés")} (${b.days_count} nap)</option>`
+        ).join("");
+        if (restoreBtn) {
+            restoreBtn.disabled = false;
+            restoreBtn.style.opacity = "1";
+        }
+    }
+
+    async function refreshSyncBackups(showNotify = false) {
+        try {
+            const res = await fetch(`/api/energy-costs/sync/backups?limit=15&_t=${Date.now()}`, {
+                cache: "no-store",
+                credentials: "same-origin",
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            syncBackupsCache = Array.isArray(data.backups) ? data.backups : [];
+            renderSyncBackupsDropdown();
+            if (showNotify && typeof showToast === "function") {
+                showToast(`✅ ${syncBackupsCache.length} visszaállítási pont elérhető.`);
+            }
+        } catch (err) {
+            console.error("Mentések betöltési hiba:", err);
+        }
+    }
+
+    async function runHaLtsSync() {
+        const daysBack = parseInt(document.getElementById("ec-sync-days")?.value || "365", 10) || 365;
+        const mode = String(document.getElementById("ec-sync-mode")?.value || "fill_missing");
+        const btn = document.getElementById("ec-sync-run-btn");
+        const resBox = document.getElementById("ec-sync-result-box");
+
+        const modeDesc = mode === "overwrite"
+            ? "FELÜLÍRJA a napi közműadatokat a Home Assistant Long-Term Statistics adataival"
+            : "pótolja a hiányzó / 0-s napi közműadatokat a Home Assistantból";
+
+        if (!confirm(`Elindítod a HA adatszinkronizálást az elmúlt ${daysBack} napra?
+
+Ez ${modeDesc}.
+A rendszer előtte automatikusan biztonsági mentést készít, amellyel bármikor visszaállítható az előző állapot.`)) {
+            return;
+        }
+
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = "⏳ Szinkronizálás HA-ból...";
+        }
+        if (resBox) {
+            resBox.style.display = "block";
+            resBox.style.background = "rgba(14,165,233,0.12)";
+            resBox.style.border = "1px solid rgba(14,165,233,0.4)";
+            resBox.style.color = "var(--text)";
+            resBox.textContent = "⏳ Csatlakozás a Home Assistant WebSocket LTS API-hoz és napi adatok feldolgozása...";
+        }
+
+        try {
+            const res = await fetch("/api/energy-costs/sync/ha-lts", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ days_back: daysBack, mode }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (resBox) {
+                    resBox.style.background = "rgba(239,68,68,0.14)";
+                    resBox.style.border = "1px solid rgba(239,68,68,0.45)";
+                    resBox.style.color = "#f87171";
+                    resBox.textContent = `❌ Szinkronizálási hiba: ${data.detail || "Ismeretlen hiba"}`;
+                }
+                return;
+            }
+
+            const lines = (data.utilities || []).map((u) =>
+                `• <strong>${esc(u.label)}</strong> (<code>${esc(u.entity_id)}</code>): ${u.updated_days} frissített nap, ${u.skipped_existing} megtartott, ${u.filtered_spikes} kiszűrt tüske`
+            );
+            const bkInfo = data.backup ? `Mentés létrehozva: <strong>#${data.backup.id}</strong> (${esc(data.backup.created_at)})` : "";
+            if (resBox) {
+                resBox.style.background = "rgba(16,185,129,0.14)";
+                resBox.style.border = "1px solid rgba(16,185,129,0.45)";
+                resBox.style.color = "#34d399";
+                resBox.innerHTML = `
+                    <div>✅ <strong>Szinkronizálás kész!</strong> (${esc(data.start_date)} – ${esc(data.end_date)} • ${data.touched_days} érintett nap • ${data.filtered_spikes} kiszűrt kiugrás)</div>
+                    <div style="font-size:0.77rem; margin-top:4px; color:var(--text);">${lines.join("<br>")}</div>
+                    ${bkInfo ? `<div style="font-size:0.76rem; margin-top:5px; color:var(--muted);">🛡️ ${bkInfo}</div>` : ""}
+                `;
+            }
+            if (typeof showToast === "function") showToast(`✅ HA szinkron kész (${data.touched_days} nap frissítve)!`);
+            await refreshSyncBackups(false);
+            await refresh();
+            if (activeSubTab === "report") await refreshReport(reportGranularity);
+            window.dispatchEvent(new CustomEvent("ea-dictation-refresh"));
+        } catch (err) {
+            if (resBox) {
+                resBox.style.background = "rgba(239,68,68,0.14)";
+                resBox.style.border = "1px solid rgba(239,68,68,0.45)";
+                resBox.style.color = "#f87171";
+                resBox.textContent = `❌ Hálózati hiba: ${err.message}`;
+            }
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = "🔄 Adatszinkronizálás HA-ból";
+            }
+        }
+    }
+
+    async function restoreSyncBackup() {
+        const sel = document.getElementById("ec-sync-backup-select");
+        const bkIdRaw = sel ? sel.value : "";
+        const bkId = bkIdRaw ? parseInt(bkIdRaw, 10) : null;
+        if (!bkId) {
+            if (typeof showToast === "function") showToast("⚠️ Nincs kiválasztható visszaállítási pont.");
+            return;
+        }
+        const bkLabel = sel.options[sel.selectedIndex]?.textContent || `#${bkId}`;
+        if (!confirm(`Biztosan visszaállítod a napi közműadatokat erre az állapotra?
+
+${bkLabel}
+
+(A kézi óraállások, tűzifa-naplók és árak nem módosulnak.)`)) {
+            return;
+        }
+
+        const btn = document.getElementById("ec-sync-restore-btn");
+        if (btn) btn.disabled = true;
+        try {
+            const res = await fetch("/api/energy-costs/sync/restore", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ backup_id: bkId }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (typeof showToast === "function") showToast(`❌ ${data.detail || "Visszaállítási hiba."}`);
+                return;
+            }
+            if (Array.isArray(data.backups)) {
+                syncBackupsCache = data.backups;
+                renderSyncBackupsDropdown();
+            }
+            const resBox = document.getElementById("ec-sync-result-box");
+            if (resBox) {
+                resBox.style.display = "block";
+                resBox.style.background = "rgba(245,158,11,0.14)";
+                resBox.style.border = "1px solid rgba(245,158,11,0.45)";
+                resBox.style.color = "#fbbf24";
+                resBox.innerHTML = `↩️ <strong>Adatok visszaállítva!</strong> Mentés #${data.backup_id} (${esc(data.backup_created_at)}) — ${data.restored_days} napi sor helyreállítva.`;
+            }
+            if (typeof showToast === "function") showToast(`↩️ Visszaállítás sikeres (${data.restored_days} nap)!`);
+            await refresh();
+            if (activeSubTab === "report") await refreshReport(reportGranularity);
+            window.dispatchEvent(new CustomEvent("ea-dictation-refresh"));
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    // ==================== KIUGRÓ ADATOK & NAPI SZERKESZTŐ ABLAK ====================
+
+    const DAILY_EDITOR_FIELDS = [
+        { key: "elec_meter_kwh", label: "⚡ Villany bejövő (kWh)", group: "elec" },
+        { key: "house_consumed_kwh", label: "🏠 Ház összes áram (kWh)", group: "elec" },
+        { key: "elec_export_meter_kwh", label: "☀️ Kimenő PV óra (kWh)", group: "elec" },
+        { key: "grid_import_kwh", label: "🔌 Hálózati import (kWh)", group: "elec" },
+        { key: "grid_export_kwh", label: "↗️ Hálózati export (kWh)", group: "elec" },
+        { key: "pv_generated_kwh", label: "🔆 PV termelés (kWh)", group: "elec" },
+        { key: "ac_elec_kwh", label: "🔥 Klíma fűtési áram (kWh)", group: "hvac" },
+        { key: "direct_elec_kwh", label: "⚡ Direkt fűtési áram (kWh)", group: "hvac" },
+        { key: "cooling_elec_kwh", label: "❄️ Hűtési áram (kWh)", group: "hvac" },
+        { key: "mech_elec_kwh", label: "⚙️ Gépészet / Fancoil (kWh)", group: "hvac" },
+        { key: "heating_delivered_kwh", label: "🌡️ Vízköri hő (kWh)", group: "hvac" },
+        { key: "gas_consumed_m3", label: "🔥 Földgáz (m³)", group: "other" },
+        { key: "water_consumed_m3", label: "💧 Víz (m³)", group: "other" },
+        { key: "sewage_consumed_m3", label: "🚰 Szennyvíz (m³)", group: "other" },
+    ];
+
+    function ensureAnomalyModalDom() {
+        let modal = document.getElementById("ec-anomaly-modal");
+        if (modal) return modal;
+
+        modal = document.createElement("div");
+        modal.id = "ec-anomaly-modal";
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.style.cssText =
+            "position:fixed; inset:0; z-index:2600; display:none; align-items:center; justify-content:center; padding:16px; background:rgba(0,0,0,0.66); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); box-sizing:border-box;";
+
+        modal.innerHTML = `
+            <div class="card" style="width:100%; max-width:860px; max-height:90vh; display:flex; flex-direction:column; margin:0; padding:18px; overflow:hidden; box-sizing:border-box;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--border);">
+                    <div>
+                        <h2 style="margin:0; border:none; padding:0; font-size:1.08rem;">🔍 Kiugró adatok figyelő & Napi adatszerkesztő</h2>
+                        <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;">
+                            Azonosítsd a hibás/kiugró napokat, keress rá bármely dátumra, javítsd kézzel vagy húzd újra HA-ból egyetlen kattintással.
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:6px; align-items:center;">
+                        <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:0.78rem;" onclick="EnergyCostsViewModule.loadAnomaliesList()">🔄 Újraellenőrzés</button>
+                        <button type="button" class="btn btn-secondary" style="padding:5px 10px;" onclick="EnergyCostsViewModule.closeAnomalyModal()" aria-label="Bezárás">✕</button>
+                    </div>
+                </div>
+
+                <div style="overflow-y:auto; padding-right:2px; display:flex; flex-direction:column; gap:12px;">
+                    <!-- Kereső bármely napra -->
+                    <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; border-radius:8px; background:var(--ha-bg-subpanel); border:1px solid var(--border);">
+                        <strong style="font-size:0.83rem;">🔎 Napra keresés:</strong>
+                        <input type="date" id="ec-anom-search-date" value="${todayIso()}" style="padding:5px 8px; font-size:0.82rem; width:auto;">
+                        <button type="button" class="btn" style="padding:5px 12px; font-size:0.8rem;" onclick="EnergyCostsViewModule.searchDailyRecord()">Nap betöltése</button>
+                        <span id="ec-anom-count-badge" class="badge" style="margin-left:auto; padding:4px 9px;">⏳ Vizsgálat...</span>
+                    </div>
+
+                    <!-- Kiugró értékeket tartalmazó napok listája -->
+                    <div style="border:1px solid var(--border); border-radius:8px; overflow:hidden;">
+                        <div style="padding:8px 12px; background:var(--ha-bg-subpanel); border-bottom:1px solid var(--border); font-weight:700; font-size:0.83rem;">
+                            ⚠️ Gyanús / kiugró értékeket tartalmazó napok
+                        </div>
+                        <div id="ec-anom-list-wrap" style="max-height:210px; overflow-y:auto; padding:8px 10px; font-size:0.8rem;">
+                            Betöltés...
+                        </div>
+                    </div>
+
+                    <!-- Korábban jóváhagyott kiugró napok (visszavonható) -->
+                    <div id="ec-anom-approved-box" style="display:none; border:1px solid var(--border); border-radius:8px; overflow:hidden;">
+                        <div style="padding:7px 12px; background:var(--ha-bg-subpanel); border-bottom:1px solid var(--border); font-weight:600; font-size:0.79rem; color:#34d399;">
+                            ✅ Jóváhagyott kiugró napok (EV töltés, hegesztés, medencetöltés stb.)
+                        </div>
+                        <div id="ec-anom-approved-wrap" style="max-height:130px; overflow-y:auto; padding:6px 10px; font-size:0.77rem;"></div>
+                    </div>
+
+                    <!-- Kiválasztott nap szerkesztő -->
+                    <div id="ec-anom-editor-card" style="display:none; border:1px solid var(--border); border-radius:8px; padding:12px; background:var(--ha-bg-subpanel);">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid var(--border);">
+                            <div>
+                                <strong id="ec-anom-ed-title" style="font-size:0.92rem;">✏️ Nap szerkesztése</strong>
+                                <span id="ec-anom-ed-meta" style="font-size:0.76rem; color:var(--muted); margin-left:8px;"></span>
+                            </div>
+                            <button type="button" id="ec-anom-ed-sync-btn" class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="EnergyCostsViewModule.syncSelectedDayFromHa()">
+                                🔄 Csak ezt a napot újrahúzom HA-ból
+                            </button>
+                        </div>
+
+                        <div id="ec-anom-ed-fields" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap:8px; margin-bottom:10px;"></div>
+
+                        <div id="ec-anom-ed-msg" style="display:none; margin-bottom:10px; padding:7px 10px; border-radius:6px; font-size:0.8rem; font-weight:600;"></div>
+
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                            <span style="font-size:0.75rem; color:var(--muted);">
+                                🛡️ Mentés előtt automatikus visszaállítási pont készül (visszavonható a Közműórák fülön).
+                            </span>
+                            <button type="button" id="ec-anom-ed-save-btn" class="btn" onclick="EnergyCostsViewModule.saveDailyRecordEdit()">
+                                💾 Napi adatok mentése
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        modal.addEventListener("click", (e) => {
+            if (e.target === modal) closeAnomalyModal();
+        });
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "Escape" && modal.style.display === "flex") {
+                closeAnomalyModal();
+            }
+        });
+        document.body.appendChild(modal);
+        return modal;
+    }
+
+    async function openAnomalyModal(preselectDate = "") {
+        const modal = ensureAnomalyModalDom();
+        modal.style.display = "flex";
+        await loadAnomaliesList();
+        if (preselectDate) {
+            const inp = document.getElementById("ec-anom-search-date");
+            if (inp) inp.value = preselectDate;
+            await loadDailyRecordForEdit(preselectDate);
+        }
+    }
+
+    function closeAnomalyModal() {
+        const modal = document.getElementById("ec-anomaly-modal");
+        if (modal) modal.style.display = "none";
+    }
+
+    async function loadAnomaliesList() {
+        const wrap = document.getElementById("ec-anom-list-wrap");
+        const badge = document.getElementById("ec-anom-count-badge");
+        if (!wrap) return;
+        wrap.innerHTML = `<div style="color:var(--muted); padding:6px;">Napi adatbázis átvizsgálása...</div>`;
+        try {
+            const res = await fetch(`/api/energy-costs/anomalies?limit=100&_t=${Date.now()}`, {
+                cache: "no-store",
+                credentials: "same-origin",
+            });
+            if (!res.ok) {
+                wrap.innerHTML = `<div style="color:#f87171;">Nem sikerült lekérdezni a kiugró adatokat.</div>`;
+                return;
+            }
+            const data = await res.json();
+            const list = Array.isArray(data.anomalies) ? data.anomalies : [];
+            if (badge) {
+                if (list.length > 0) {
+                    badge.className = "badge";
+                    badge.style.background = "rgba(239,68,68,0.18)";
+                    badge.style.color = "#f87171";
+                    badge.textContent = `⚠️ ${list.length} gyanús nap / ${data.total_days_scanned || 0} vizsgált nap`;
+                } else {
+                    badge.className = "badge badge-central";
+                    badge.style.background = "";
+                    badge.style.color = "";
+                    badge.textContent = `✅ Nincs kiugró adat (${data.total_days_scanned || 0} nap OK)`;
+                }
+            }
+
+            const appBox = document.getElementById("ec-anom-approved-box");
+            const appWrap = document.getElementById("ec-anom-approved-wrap");
+            const appList = Array.isArray(data.approved_items) ? data.approved_items : [];
+            if (appBox && appWrap) {
+                if (appList.length > 0) {
+                    appBox.style.display = "block";
+                    appWrap.innerHTML = appList.map((a) => `
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:4px 2px; border-bottom:1px solid rgba(148,163,184,0.12);">
+                            <div>
+                                <strong>${esc(a.date_str)}</strong> • ${esc(a.label)}: <strong>${fmtNum(a.approved_value, 2)} ${esc(a.unit)}</strong>
+                                ${a.note ? `<span style="color:var(--muted);"> — ${esc(a.note)}</span>` : ""}
+                            </div>
+                            <button type="button" class="btn btn-secondary" style="padding:2px 7px; font-size:0.72rem;" onclick="EnergyCostsViewModule.unapproveAnomalyDay('${esc(a.date_str)}', '${esc(a.col)}')">↩️ Visszavonás</button>
+                        </div>
+                    `).join("");
+                } else {
+                    appBox.style.display = "none";
+                    appWrap.innerHTML = "";
+                }
+            }
+
+            if (list.length === 0) {
+                wrap.innerHTML = `<div style="color:#34d399; padding:8px 4px;">✅ Minden vizsgált napi adat normál tartományban van. Fent bármelyik konkrét napra rákereshetsz manuális szerkesztéshez.</div>`;
+                return;
+            }
+
+            wrap.innerHTML = list.map((item) => {
+                const tags = (item.issues || []).map((iss) => {
+                    const isHigh = iss.severity === "high";
+                    const bg = isHigh ? "rgba(239,68,68,0.16)" : "rgba(245,158,11,0.16)";
+                    const col = isHigh ? "#f87171" : "#fbbf24";
+                    return `<span class="badge" style="background:${bg}; color:${col}; font-size:0.72rem; margin-right:4px;" title="${esc(iss.reason)}">${esc(iss.label)}: <strong>${fmtNum(iss.value, 2)} ${esc(iss.unit)}</strong> (${esc(iss.reason)})</span>`;
+                }).join("");
+                return `
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:7px 4px; border-bottom:1px solid rgba(148,163,184,0.16);">
+                        <div style="display:flex; flex-direction:column; gap:4px; min-width:200px; flex:1;">
+                            <strong style="font-size:0.84rem;">📅 ${esc(item.date_str)}</strong>
+                            <div style="display:flex; flex-wrap:wrap; gap:4px;">${tags}</div>
+                        </div>
+                        <div style="display:flex; gap:6px; flex-shrink:0; flex-wrap:wrap;">
+                            <button type="button" class="btn btn-secondary" style="padding:4px 9px; font-size:0.76rem; border-color:rgba(16,185,129,0.5); color:#34d399;" title="Jóváhagyás (jogos kiugrás: pl. EV töltés, hegesztés, medencetöltés stb.)" onclick="EnergyCostsViewModule.approveAnomalyDay('${esc(item.date_str)}')">✅ Jóváhagyás</button>
+                            <button type="button" class="btn btn-secondary" style="padding:4px 9px; font-size:0.76rem;" onclick="EnergyCostsViewModule.loadDailyRecordForEdit('${esc(item.date_str)}')">✏️ Szerkesztés</button>
+                            <button type="button" class="btn" style="padding:4px 9px; font-size:0.76rem;" onclick="EnergyCostsViewModule.syncDayDirectlyFromAnomalies('${esc(item.date_str)}')">🔄 HA szinkron</button>
+                        </div>
+                    </div>
+                `;
+            }).join("");
+        } catch (err) {
+            wrap.innerHTML = `<div style="color:#f87171;">Hálózati hiba: ${esc(err.message)}</div>`;
+        }
+    }
+
+    function searchDailyRecord() {
+        const dStr = String(document.getElementById("ec-anom-search-date")?.value || "").trim();
+        if (!dStr) {
+            if (typeof showToast === "function") showToast("⚠️ Válassz ki egy dátumot!");
+            return;
+        }
+        loadDailyRecordForEdit(dStr);
+    }
+
+    async function loadDailyRecordForEdit(dateStr) {
+        const card = document.getElementById("ec-anom-editor-card");
+        const titleEl = document.getElementById("ec-anom-ed-title");
+        const metaEl = document.getElementById("ec-anom-ed-meta");
+        const fieldsEl = document.getElementById("ec-anom-ed-fields");
+        const msgEl = document.getElementById("ec-anom-ed-msg");
+        if (!card || !fieldsEl) return;
+
+        currentEditorDate = String(dateStr || "").slice(0, 10);
+        const searchInp = document.getElementById("ec-anom-search-date");
+        if (searchInp) searchInp.value = currentEditorDate;
+
+        card.style.display = "block";
+        if (msgEl) msgEl.style.display = "none";
+        if (titleEl) titleEl.textContent = `✏️ ${currentEditorDate} napi adatai`;
+        if (metaEl) metaEl.textContent = "Betöltés...";
+
+        try {
+            const res = await fetch(`/api/energy-costs/daily-record?date_str=${encodeURIComponent(currentEditorDate)}&_t=${Date.now()}`, {
+                cache: "no-store",
+                credentials: "same-origin",
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (metaEl) metaEl.textContent = data.detail || "Betöltési hiba";
+                return;
+            }
+            const vals = data.values || {};
+            if (metaEl) {
+                metaEl.textContent = data.exists
+                    ? `Rögzített nap (${data.samples_count || 0} telemetria minta)`
+                    : "Még nincs napi sor — mentéssel létrehozható";
+            }
+
+            fieldsEl.innerHTML = DAILY_EDITOR_FIELDS
+                .filter((f) => Object.prototype.hasOwnProperty.call(vals, f.key))
+                .map((f) => `
+                    <div class="field" style="margin:0;">
+                        <label for="ec-ed-f-${f.key}" style="font-size:0.75rem;">${esc(f.label)}</label>
+                        <input type="number" step="0.01" min="0" id="ec-ed-f-${f.key}" value="${Number(vals[f.key] || 0)}" style="padding:5px 7px; font-size:0.82rem;">
+                    </div>
+                `).join("");
+        } catch (err) {
+            if (metaEl) metaEl.textContent = `Hiba: ${err.message}`;
+        }
+    }
+
+    async function saveDailyRecordEdit() {
+        if (!currentEditorDate) return;
+        const btn = document.getElementById("ec-anom-ed-save-btn");
+        const msgEl = document.getElementById("ec-anom-ed-msg");
+        if (btn) btn.disabled = true;
+
+        const values = {};
+        DAILY_EDITOR_FIELDS.forEach((f) => {
+            const inp = document.getElementById(`ec-ed-f-${f.key}`);
+            if (!inp) return;
+            const n = parseFloat(inp.value);
+            if (Number.isFinite(n) && n >= 0) {
+                values[f.key] = n;
+            }
+        });
+
+        try {
+            const res = await fetch("/api/energy-costs/daily-record", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ date_str: currentEditorDate, values }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (msgEl) {
+                    msgEl.style.display = "block";
+                    msgEl.style.background = "rgba(239,68,68,0.14)";
+                    msgEl.style.color = "#f87171";
+                    msgEl.textContent = `❌ ${data.detail || "Mentési hiba."}`;
+                }
+                return;
+            }
+            if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.background = "rgba(16,185,129,0.14)";
+                msgEl.style.color = "#34d399";
+                msgEl.textContent = `✅ ${currentEditorDate} elmentve!${data.backup ? ` (Mentés #${data.backup.id} létrehozva)` : ""}`;
+            }
+            if (typeof showToast === "function") showToast(`✅ ${currentEditorDate} napi adatai frissítve!`);
+            await loadAnomaliesList();
+            await refreshSyncBackups(false);
+            await refresh();
+            if (activeSubTab === "report") await refreshReport(reportGranularity);
+            window.dispatchEvent(new CustomEvent("ea-dictation-refresh"));
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function approveAnomalyDay(dateStr, col = null, value = null) {
+        const reason = prompt(
+            `${dateStr} kiugrásának jóváhagyása.\nOpcionális megjegyzés (pl. EV töltés, hegesztés, medencetöltés):`,
+            ""
+        );
+        if (reason === null) return;
+        const cleanNote = String(reason || "").trim() || "Jóváhagyott jogos kiugrás";
+        try {
+            const res = await fetch("/api/energy-costs/anomalies/approve", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({
+                    date_str: dateStr,
+                    col,
+                    value,
+                    note: cleanNote,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (typeof showToast === "function") showToast(`❌ ${data.detail || "Jóváhagyási hiba."}`);
+                return;
+            }
+            if (typeof showToast === "function") showToast(`✅ ${dateStr} jóváhagyva (${cleanNote})!`);
+            await loadAnomaliesList();
+        } catch (err) {
+            if (typeof showToast === "function") showToast(`❌ Hálózati hiba: ${err.message}`);
+        }
+    }
+
+    async function unapproveAnomalyDay(dateStr, col = null) {
+        try {
+            const res = await fetch("/api/energy-costs/anomalies/unapprove", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ date_str: dateStr, col }),
+            });
+            if (!res.ok) {
+                if (typeof showToast === "function") showToast("❌ Nem sikerült visszavonni a jóváhagyást.");
+                return;
+            }
+            if (typeof showToast === "function") showToast(`↩️ ${dateStr} jóváhagyása visszavonva.`);
+            await loadAnomaliesList();
+        } catch (err) {
+            if (typeof showToast === "function") showToast(`❌ Hálózati hiba: ${err.message}`);
+        }
+    }
+
+    async function syncSelectedDayFromHa() {
+        if (!currentEditorDate) return;
+        await syncDayDirectlyFromAnomalies(currentEditorDate);
+    }
+
+    async function syncDayDirectlyFromAnomalies(dateStr) {
+        const msgEl = document.getElementById("ec-anom-ed-msg");
+        const btn = document.getElementById("ec-anom-ed-sync-btn");
+        if (btn) btn.disabled = true;
+        try {
+            const res = await fetch("/api/energy-costs/daily-record/sync-ha", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ date_str: dateStr }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (typeof showToast === "function") showToast(`❌ ${data.detail || "HA szinkron hiba."}`);
+                if (msgEl) {
+                    msgEl.style.display = "block";
+                    msgEl.style.background = "rgba(239,68,68,0.14)";
+                    msgEl.style.color = "#f87171";
+                    msgEl.textContent = `❌ ${data.detail || "HA szinkron hiba."}`;
+                }
+                return;
+            }
+            if (typeof showToast === "function") showToast(`✅ ${dateStr} frissítve a HA LTS adataiból!`);
+            await loadAnomaliesList();
+            await loadDailyRecordForEdit(dateStr);
+            if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.background = "rgba(16,185,129,0.14)";
+                msgEl.style.color = "#34d399";
+                msgEl.textContent = `✅ ${dateStr} újraszinkronizálva a Home Assistantból!`;
+            }
+            await refreshSyncBackups(false);
+            await refresh();
+            if (activeSubTab === "report") await refreshReport(reportGranularity);
+            window.dispatchEvent(new CustomEvent("ea-dictation-refresh"));
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function updateMetersRowStates() {
+        METERS_ROWS_SPEC.forEach((spec) => {
+            const k = spec.key;
+            const enEl = document.getElementById(`ec-m-${k}-enabled`);
+            const srcEl = document.getElementById(`ec-m-${k}-source`);
+            const eidEl = document.getElementById(`ec-m-${k}-entity`);
+            const dayEl = document.getElementById(`ec-m-${k}-day`);
+            const rowEl = document.getElementById(`ec-m-row-${k}`);
+
+            const enabled = Boolean(enEl && enEl.checked);
+            let isMirror = false;
+            if (k === "sewage") {
+                const smEl = document.getElementById("ec-m-sewage-mode");
+                if (smEl) {
+                    smEl.disabled = !enabled;
+                    isMirror = smEl.value === "water_mirror";
+                }
+            }
+            if (k === "elec") {
+                const pvEl = document.getElementById("ec-m-elec-pvmode");
+                if (pvEl) pvEl.disabled = !enabled;
+            }
+            const dis = (!enabled) || isMirror;
+            if (srcEl) { srcEl.disabled = dis; srcEl.style.opacity = dis ? "0.45" : "1"; }
+            if (eidEl) {
+                const manOnly = srcEl && srcEl.value === "manual";
+                eidEl.disabled = dis || manOnly;
+                eidEl.style.opacity = (dis || manOnly) ? "0.45" : "1";
+            }
+            if (dayEl) { dayEl.disabled = dis; dayEl.style.opacity = dis ? "0.45" : "1"; }
+            if (rowEl) rowEl.style.opacity = enabled ? "1" : "0.62";
+        });
+    }
+
+    function buildMetersEntityOptions(spec, selEid, effEid) {
+        const avail = Array.isArray(metersMetaCache.available_ha_entities) ? metersMetaCache.available_ha_entities : [];
+        const sel = String(selEid || "").trim();
+        const eff = String(effEid || "").trim();
+        const isMatch = (ent) => {
+            const u = String(ent.unit || "").toLowerCase().replace(/\s+/g, "");
+            if (ent.role && ent.role === spec.role) return true;
+            return spec.kind === "energy" ? ["kwh", "wh", "mwh", "mj"].includes(u) : ["m³", "m3", "l", "liter", "ft³", "ccf"].includes(u);
+        };
+        const pref = [], oth = [];
+        avail.forEach((ent) => (isMatch(ent) ? pref : oth).push(ent));
+        const fmtOpt = (ent) => {
+            const uTxt = ent.unit ? ` [${ent.unit}]` : "";
+            const stTxt = (ent.state !== null && ent.state !== undefined && ent.state !== "") ? ` (${ent.state})` : "";
+            const nm = ent.friendly_name && ent.friendly_name !== ent.entity_id ? `${ent.friendly_name} — ${ent.entity_id}` : ent.entity_id;
+            return `<option value="${esc(ent.entity_id)}"${ent.entity_id === sel ? " selected" : ""}>${esc(nm + uTxt + stTxt)}</option>`;
+        };
+        const emptyLbl = (!sel && eff) ? `— Automatikus szerepkörből (${eff}) —` : "— Nincs entitás (havi kézi diktálás) —";
+        let html = `<option value=""${!sel ? " selected" : ""}>${esc(emptyLbl)}</option>`;
+        let found = !sel;
+        if (pref.length) {
+            html += `<optgroup label="Ajánlott (${spec.unit}) mérőentitások">`;
+            pref.forEach((ent) => { if (ent.entity_id === sel) found = true; html += fmtOpt(ent); });
+            html += `</optgroup>`;
+        }
+        if (oth.length) {
+            html += `<optgroup label="Egyéb mérő szenzorok">`;
+            oth.forEach((ent) => { if (ent.entity_id === sel) found = true; html += fmtOpt(ent); });
+            html += `</optgroup>`;
+        }
+        if (sel && !found) html += `<option value="${esc(sel)}" selected>${esc(sel)} (mentett)</option>`;
+        return html;
+    }
+
+    function renderMetersTabTable() {
+        const tbody = document.getElementById("ec-meters-tbody");
+        const badge = document.getElementById("ec-meters-summary-badge");
+        const cfg = metersMetaCache.settings;
+        if (!tbody || !cfg) return;
+
+        const stByKey = {};
+        (metersMetaCache.meters_status || []).forEach((it) => { stByKey[it.utility_type] = it; });
+
+        if (badge) {
+            const dueCnt = Number(metersMetaCache.due_count || 0);
+            if (dueCnt > 0) {
+                badge.className = "badge";
+                badge.style.background = "rgba(249,115,22,0.2)";
+                badge.style.color = "#fb923c";
+                badge.textContent = `🔔 ${dueCnt} diktálás esedékes`;
+            } else {
+                badge.className = "badge badge-central";
+                badge.style.background = "";
+                badge.style.color = "";
+                badge.textContent = "✅ Minden mérő naprakész";
+            }
+        }
+
+        tbody.innerHTML = METERS_ROWS_SPEC.map((spec) => {
+            const k = spec.key;
+            const enabled = Boolean(cfg[`${k}_enabled`]);
+            const rawSrc = String(cfg[`${k}_source_mode`] || "hybrid");
+            const src = rawSrc === "auto" ? "hybrid" : rawSrc;
+            const eid = String(cfg[`${k}_entity_id`] || "");
+            const dayVal = Number(cfg[`${k}_dictation_day`] || 1);
+            const stItem = stByKey[k] || null;
+            const effEid = stItem ? (stItem.effective_entity_id || "") : "";
+
+            let extraHtml = "";
+            if (k === "elec") {
+                const pv = String(cfg.elec_pv_billing_mode || "gross");
+                extraHtml = `<div style="margin-top:5px;"><select id="ec-m-elec-pvmode" style="width:100%; padding:5px 7px; font-size:0.78rem;"><option value="gross"${pv === "gross" ? " selected" : ""}>PV mód: Bruttó elszámolás</option><option value="net"${pv === "net" ? " selected" : ""}>PV mód: Szaldó (nettó)</option></select></div>`;
+            } else if (k === "sewage") {
+                const sm = String(cfg.sewage_mode || "water_mirror");
+                extraHtml = `<div style="margin-top:5px;"><select id="ec-m-sewage-mode" onchange="EnergyCostsViewModule.onMetersTabInput()" style="width:100%; padding:5px 7px; font-size:0.78rem;"><option value="water_mirror"${sm === "water_mirror" ? " selected" : ""}>💧 Bejövő vízmérő alapján</option><option value="separate_meter"${sm === "separate_meter" ? " selected" : ""}>🚰 Külön szennyvízmérő</option></select></div>`;
+            }
+
+            let stBadge = `<span class="badge">⏸️ Kikapcsolva</span>`;
+            if (stItem) {
+                if (stItem.tracking_mode === "water_mirror") stBadge = `<span class="badge badge-central">💧 Vízórát követi</span>`;
+                else if (stItem.tracking_mode === "ha_auto") stBadge = `<span class="badge badge-central">🤖 HA auto (${stItem.dictation_day}. nap)</span>`;
+                else if (stItem.tracking_mode === "manual_dictation") {
+                    stBadge = stItem.is_due
+                        ? `<span class="badge" style="background:rgba(249,115,22,0.2); color:#fb923c;">🔔 Diktálás esedékes!</span>`
+                        : (stItem.recorded_this_cycle ? `<span class="badge badge-central">✅ Kézi • Kész</span>` : `<span class="badge badge-win">📝 Kézi (${stItem.dictation_day}. nap)</span>`);
+                }
+            }
+            const lastTxt = (stItem && stItem.last_reading_value !== null && stItem.last_reading_value !== undefined)
+                ? `${fmtNum(stItem.last_reading_value, 2)} ${esc(stItem.unit || "")} (${esc(stItem.last_reading_date || "—")})`
+                : "Még nincs rögzített állás";
+
+            return `
+                <tr id="ec-m-row-${k}" style="border-bottom:1px solid rgba(148,163,184,0.16); vertical-align:top;">
+                    <td style="padding:9px 6px; white-space:nowrap;">
+                        <label style="display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-weight:600; color:var(--text);">
+                            <input type="checkbox" id="ec-m-${k}-enabled"${enabled ? " checked" : ""} onchange="EnergyCostsViewModule.onMetersTabInput()" style="width:auto;">
+                            <span>${spec.icon} ${esc(spec.label)}</span>
+                        </label>
+                    </td>
+                    <td style="padding:9px 6px;">
+                        <select id="ec-m-${k}-source" onchange="EnergyCostsViewModule.onMetersTabInput()" style="width:100%; padding:6px 8px; font-size:0.8rem;">
+                            <option value="hybrid"${src === "hybrid" ? " selected" : ""}>Hibrid (Kézi + HA)</option>
+                            <option value="ha"${src === "ha" ? " selected" : ""}>Csak HA mérés</option>
+                            <option value="manual"${src === "manual" ? " selected" : ""}>Csak kézi diktálás</option>
+                        </select>
+                        ${extraHtml}
+                    </td>
+                    <td style="padding:9px 6px;">
+                        <select id="ec-m-${k}-entity" style="width:100%; max-width:300px; padding:6px 8px; font-size:0.8rem;">
+                            ${buildMetersEntityOptions(spec, eid, effEid)}
+                        </select>
+                    </td>
+                    <td style="padding:9px 6px; white-space:nowrap;">
+                        <div style="display:inline-flex; align-items:center; gap:5px;">
+                            <span style="font-size:0.76rem; color:var(--muted);">Hó</span>
+                            <input type="number" id="ec-m-${k}-day" min="1" max="28" value="${dayVal}" style="width:62px; padding:5px 7px; font-size:0.82rem; text-align:center;">
+                            <span style="font-size:0.76rem; color:var(--muted);">. nap</span>
+                        </div>
+                    </td>
+                    <td style="padding:9px 6px;">
+                        <div>${stBadge}</div>
+                        <div style="font-size:0.73rem; color:var(--muted); margin-top:2px;">${lastTxt}</div>
+                    </td>
+                </tr>
+            `;
+        }).join("");
+        updateMetersRowStates();
+    }
+
+    function onMetersTabInput() {
+        updateMetersRowStates();
+    }
+
+    async function refreshMetersTab(showNotify = false) {
+        try {
+            const res = await fetch(`/api/energy-costs/meter-config?_t=${Date.now()}`, { cache: "no-store", credentials: "same-origin" });
+            if (!res.ok) return;
+            const data = await res.json();
+            metersMetaCache = {
+                settings: data.settings || null,
+                meters_status: data.meters_status || [],
+                available_ha_entities: data.available_ha_entities || [],
+                due_count: Number(data.due_count || 0),
+            };
+            renderMetersTabTable();
+            if (showNotify && typeof showToast === "function") showToast("✅ Közmű mérőbeállítások frissítve.");
+        } catch (err) {
+            console.error("Mérőbeállítások betöltési hiba:", err);
+        }
+    }
+
+    async function saveMetersTab() {
+        const msgEl = document.getElementById("ec-meters-msg");
+        const btn = document.getElementById("ec-meters-save-btn");
+        if (btn) btn.disabled = true;
+        if (msgEl) msgEl.style.display = "none";
+
+        const gB = (id) => Boolean(document.getElementById(id)?.checked);
+        const gV = (id, fb = "") => String(document.getElementById(id)?.value ?? fb);
+        const gD = (id) => Math.max(1, Math.min(28, parseInt(gV(id, "1"), 10) || 1));
+
+        const payload = {
+            gas_enabled: gB("ec-m-gas-enabled"),
+            gas_source_mode: gV("ec-m-gas-source", "hybrid"),
+            gas_entity_id: gV("ec-m-gas-entity", ""),
+            gas_dictation_day: gD("ec-m-gas-day"),
+            elec_enabled: gB("ec-m-elec-enabled"),
+            elec_source_mode: gV("ec-m-elec-source", "hybrid"),
+            elec_entity_id: gV("ec-m-elec-entity", ""),
+            elec_dictation_day: gD("ec-m-elec-day"),
+            elec_pv_billing_mode: gV("ec-m-elec-pvmode", "gross"),
+            elec_export_enabled: gB("ec-m-elec_export-enabled"),
+            elec_export_source_mode: gV("ec-m-elec_export-source", "hybrid"),
+            elec_export_entity_id: gV("ec-m-elec_export-entity", ""),
+            elec_export_dictation_day: gD("ec-m-elec_export-day"),
+            water_enabled: gB("ec-m-water-enabled"),
+            water_source_mode: gV("ec-m-water-source", "hybrid"),
+            water_entity_id: gV("ec-m-water-entity", ""),
+            water_dictation_day: gD("ec-m-water-day"),
+            sewage_enabled: gB("ec-m-sewage-enabled"),
+            sewage_mode: gV("ec-m-sewage-mode", "water_mirror"),
+            sewage_source_mode: gV("ec-m-sewage-source", "hybrid"),
+            sewage_entity_id: gV("ec-m-sewage-entity", ""),
+            sewage_dictation_day: gD("ec-m-sewage-day"),
+        };
+
+        try {
+            const res = await fetch("/api/energy-costs/meter-config", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (msgEl) {
+                    msgEl.style.display = "block";
+                    msgEl.style.background = "rgba(239,68,68,0.14)";
+                    msgEl.style.color = "#f87171";
+                    msgEl.textContent = data.detail || "Mentési hiba.";
+                }
+                return;
+            }
+            if (data.settings) metersMetaCache.settings = data.settings;
+            if (data.alerts) {
+                metersMetaCache.meters_status = data.alerts.meters_status || [];
+                metersMetaCache.due_count = Number(data.alerts.due_count || 0);
+                if (window.HaLayout && typeof window.HaLayout.applyDictationBadge === "function") {
+                    window.HaLayout.applyDictationBadge(data.alerts);
+                }
+            }
+            renderMetersTabTable();
+            if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.background = "rgba(16,185,129,0.14)";
+                msgEl.style.border = "1px solid rgba(16,185,129,0.45)";
+                msgEl.style.color = "#34d399";
+                msgEl.textContent = "✅ Közmű mérő- és diktálási beállítások elmentve!";
+            }
+            window.dispatchEvent(new CustomEvent("ea-dictation-refresh"));
+            if (typeof showToast === "function") showToast("✅ Közmű mérő- és diktálási beállítások elmentve!");
+            await refresh();
         } finally {
             if (btn) btn.disabled = false;
         }
@@ -1526,5 +2992,29 @@ window.EnergyCostsViewModule = (() => {
         submitWoodLog,
         deleteWoodLog,
         saveSettings,
+        refreshMetersTab,
+        saveMetersTab,
+        onMetersTabInput,
+        pageReport,
+        applyReportCustomRange,
+        resetReportRange,
+        toggleMonthlyExportClaim,
+        pageDaily,
+        applyDailyCustomRange,
+        resetDailyRange,
+        refreshDailyAnalysis,
+        refreshSyncBackups,
+        runHaLtsSync,
+        restoreSyncBackup,
+        openAnomalyModal,
+        closeAnomalyModal,
+        loadAnomaliesList,
+        searchDailyRecord,
+        loadDailyRecordForEdit,
+        saveDailyRecordEdit,
+        syncSelectedDayFromHa,
+        syncDayDirectlyFromAnomalies,
+        approveAnomalyDay,
+        unapproveAnomalyDay,
     };
 })();

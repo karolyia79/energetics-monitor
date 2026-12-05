@@ -981,6 +981,10 @@
         {
           "name": "created_at",
           "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "export_claimed",
+          "def": "INTEGER DEFAULT 0"
         }
       ]
     },
@@ -1061,6 +1065,58 @@
         {
           "name": "updated_at",
           "def": "TEXT DEFAULT ''"
+        }
+      ]
+    },
+    "monthly_export_claims": {
+      "columns": [
+        {
+          "name": "month_key",
+          "def": "TEXT PRIMARY KEY"
+        },
+        {
+          "name": "claimed",
+          "def": "INTEGER NOT NULL DEFAULT 0"
+        },
+        {
+          "name": "note",
+          "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "updated_at",
+          "def": "TEXT DEFAULT ''"
+        }
+      ]
+    },
+    "energy_sync_backups": {
+      "columns": [
+        {
+          "name": "id",
+          "def": "INTEGER PRIMARY KEY AUTOINCREMENT"
+        },
+        {
+          "name": "created_at",
+          "def": "TEXT NOT NULL"
+        },
+        {
+          "name": "reason",
+          "def": "TEXT DEFAULT ''"
+        },
+        {
+          "name": "days_count",
+          "def": "INTEGER DEFAULT 0"
+        },
+        {
+          "name": "readings_count",
+          "def": "INTEGER DEFAULT 0"
+        },
+        {
+          "name": "rollup_json",
+          "def": "TEXT NOT NULL DEFAULT '[]'"
+        },
+        {
+          "name": "readings_json",
+          "def": "TEXT NOT NULL DEFAULT '[]'"
         }
       ]
     }

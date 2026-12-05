@@ -18,6 +18,9 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from core_engine.ha_lts_sync import repair_rollup_from_snapshots, scan_rollup_vs_snapshots_anomalies
 
 from web_ui.db_migrator import sync_database
 from web_ui.logger import sys_logger
@@ -579,3 +582,56 @@ def apply_latest_update() -> Dict[str, Any]:
 
     threading.Thread(target=_run_update_worker, daemon=True).start()
     return {"status": "started", "update_state": _get_update_state_snapshot()}
+
+
+class DbAnomalyRepairTarget(BaseModel):
+    date_str: str
+    col: str
+
+
+class DbAnomalyRepairPayload(BaseModel):
+    targets: List[DbAnomalyRepairTarget]
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    days_back: int = 30
+
+
+@router.get("/db-anomalies")
+def get_db_snapshot_anomalies(
+    columns: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    days_back: int = Query(30),
+) -> Dict[str, Any]:
+    col_list = [c.strip() for c in (columns or "").split(",") if c.strip()] if columns else None
+    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        return scan_rollup_vs_snapshots_anomalies(
+            conn,
+            columns=col_list,
+            start_date_str=start_date,
+            end_date_str=end_date,
+            days_back=days_back,
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/db-anomalies/repair")
+def post_db_snapshot_repair(payload: DbAnomalyRepairPayload) -> Dict[str, Any]:
+    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        t_dicts = [{"date_str": t.date_str, "col": t.col} for t in (payload.targets or [])]
+        return repair_rollup_from_snapshots(
+            conn,
+            targets=t_dicts,
+            start_date_str=payload.start_date,
+            end_date_str=payload.end_date,
+            days_back=payload.days_back,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()

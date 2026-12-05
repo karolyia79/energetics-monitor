@@ -690,20 +690,32 @@ def export_analysis_pdf() -> Response:
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
 @router.get("/reports/energy-costs.pdf")
 def export_energy_costs_pdf(
     granularity: str = Query("monthly"),
     anchor_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    days: Optional[int] = Query(None),
 ) -> Response:
-    """Generálja az Energiaköltségek & Rezsi Kimutatás PDF-et napi/heti/havi/éves bontásban."""
+    """Generálja az Energiaköltségek & Rezsi Kimutatás PDF-et napi/heti/havi/éves vagy egyéni bontásban."""
     _register_hungarian_fonts()
-    rep = build_energy_costs_report(granularity=granularity, anchor_date_str=anchor_date)
+    rep = build_energy_costs_report(
+        granularity=granularity,
+        anchor_date_str=anchor_date,
+        start_date_str=start_date,
+        end_date_str=end_date,
+        days=days,
+    )
     tot = rep.get("totals") or {}
     series = rep.get("series") or []
     snap = rep.get("settings_snapshot") or {}
     nar = rep.get("narrative") or {}
     p_sum = rep.get("period_summary") or {}
     bp = rep.get("billing_period") or {}
+    claims_sum = rep.get("export_claims_summary") or {}
     address = _get_building_address()
     st = _build_styles()
 
@@ -726,24 +738,55 @@ def export_energy_costs_pdf(
     ))
     story.append(Spacer(1, 5 * mm))
 
-    pv_lbl = "Szaldó" if snap.get("elec_pv_billing_mode") == "net" else "Bruttó"
-    elec_sub = (
-        f"Be: {_fmt_num(tot.get('elec_import_kwh'), 1)} • Ki: {_fmt_num(tot.get('elec_export_kwh'), 1, ' kWh')} (jóváírás: {_fmt_ft(tot.get('elec_export_credit_ft'))})"
-        if snap.get("elec_export_enabled")
-        else f"Fogyasztás: {_fmt_num(tot.get('elec_import_kwh'), 1, ' kWh')}"
-    )
+    pv_mode = str(snap.get("elec_pv_billing_mode") or "gross")
+    pv_lbl = "Szaldó" if pv_mode == "net" else "Bruttó"
+    is_gross_export = bool(snap.get("elec_enabled") and snap.get("elec_export_enabled") and pv_mode == "gross")
+
+    elec_tot_kwh = float(tot.get("elec_total_kwh") if tot.get("elec_total_kwh") is not None else (tot.get("elec_import_kwh") or 0.0))
+    elec_heat_kwh = float(tot.get("elec_heating_kwh") or 0.0)
+    elec_cool_kwh = float(tot.get("elec_cooling_kwh") or 0.0)
+    elec_heat_pct = float(tot.get("elec_heating_share_pct") or 0.0)
+    elec_cool_pct = float(tot.get("elec_cooling_share_pct") or 0.0)
+
+    if snap.get("elec_export_enabled"):
+        elec_sub = (
+            f"Össz: {_fmt_num(elec_tot_kwh, 1)} kWh • Fűtés: {_fmt_num(elec_heat_kwh, 1)} / Hűtés: {_fmt_num(elec_cool_kwh, 1)} kWh • "
+            f"Be/Ki: {_fmt_num(tot.get('elec_import_kwh'), 0)} / {_fmt_num(tot.get('elec_export_kwh'), 0)} kWh"
+        )
+    else:
+        elec_sub = (
+            f"Össz: {_fmt_num(elec_tot_kwh, 1, ' kWh')} • "
+            f"Fűtés: {_fmt_num(elec_heat_kwh, 1)} ({_fmt_num(elec_heat_pct, 0, '%')}) • "
+            f"Hűtés: {_fmt_num(elec_cool_kwh, 1)} kWh"
+        )
+
+    hvac_sub_parts = []
+    if snap.get("elec_enabled"):
+        hvac_sub_parts.append(f"HVAC áram: {_fmt_ft(tot.get('hvac_elec_cost_ft'))}")
+    if snap.get("wood_enabled"):
+        hvac_sub_parts.append(f"Fa: {_fmt_num(tot.get('wood_q'), 1, ' q')} ({_fmt_ft(tot.get('wood_cost_ft'))})")
+    if snap.get("gas_enabled"):
+        hvac_sub_parts.append(f"Fűtési gáz: {_fmt_ft(tot.get('gas_heating_cost_ft'))}")
+    hvac_sub = " • ".join(hvac_sub_parts) or "Nincs aktív fűtés–hűtés"
+
     sew_mode_short = "külön mérő" if snap.get("sewage_mode") == "separate_meter" else "vízóra alapján"
+    ws_sub_parts = []
+    if snap.get("water_enabled"):
+        ws_sub_parts.append(f"Víz: {_fmt_num(tot.get('water_m3'), 1, ' m³')}")
+    if snap.get("sewage_enabled"):
+        ws_sub_parts.append(f"Szennyvíz ({sew_mode_short}): {_fmt_num(tot.get('sewage_m3'), 1, ' m³')}")
+    ws_sub = " • ".join(ws_sub_parts) or "Nincs aktív víz/szennyvíz"
 
     story.append(_kpi_strip([
         {
-            "label": "ÖSSZESÍTETT REZSI (IDŐSZAK)",
+            "label": "TELJES REZSI (IDŐSZAK)",
             "value": _fmt_ft(tot.get("grand_total_ft")),
             "sub": f"Átlag / aktív egység: {_fmt_ft(tot.get('avg_per_bucket_ft'))}",
         },
         {
-            "label": "FÖLDGÁZ & TŰZIFA",
-            "value": _fmt_ft((tot.get("gas_cost_ft") or 0) + (tot.get("wood_cost_ft") or 0)),
-            "sub": f"Gáz: {_fmt_num(tot.get('gas_m3'), 1, ' m³')} • Fa: {_fmt_num(tot.get('wood_q'), 1, ' q')}",
+            "label": "FŰTÉS–HŰTÉS ÁRA",
+            "value": _fmt_ft(tot.get("hvac_total_cost_ft")),
+            "sub": hvac_sub,
         },
         {
             "label": f"VILLAMOS ENERGIA ({pv_lbl.upper()})",
@@ -753,7 +796,7 @@ def export_energy_costs_pdf(
         {
             "label": "VÍZ & SZENNYVÍZ",
             "value": _fmt_ft((tot.get("water_cost_ft") or 0) + (tot.get("sewage_cost_ft") or 0)),
-            "sub": f"Víz: {_fmt_num(tot.get('water_m3'), 1, ' m³')} • Szennyvíz ({sew_mode_short}): {_fmt_num(tot.get('sewage_m3'), 1, ' m³')}",
+            "sub": ws_sub,
         },
     ], st))
     story.append(Spacer(1, 5 * mm))
@@ -819,29 +862,35 @@ def export_energy_costs_pdf(
     story.append(Spacer(1, 4 * mm))
 
     if snap.get("elec_enabled"):
+        elec_total_series = [
+            float(p.get("elec_total_kwh") if p.get("elec_total_kwh") is not None else (p.get("elec_import_kwh") or 0.0))
+            for p in series
+        ]
+        elec_heat_series = [float(p.get("elec_heating_kwh") or 0.0) for p in series]
+        elec_cool_series = [float(p.get("elec_cooling_kwh") or 0.0) for p in series]
+        has_cooling = any(v > 0.05 for v in elec_cool_series)
+
+        elec_series_list = [elec_total_series, elec_heat_series]
+        elec_names = ["Összes áram", "Fűtési áram"]
+        elec_colors = [C_ACCENT, C_AMBER]
+        if has_cooling:
+            elec_series_list.append(elec_cool_series)
+            elec_names.append("Hűtési áram")
+            elec_colors.append(C_PURPLE)
         if snap.get("elec_export_enabled"):
-            story.append(_bar_chart_drawing(
-                title=f"Villamos energia: Bejövő vételezés vs. Kimenő PV visszatáplálás ({pv_lbl}, kWh)",
-                labels=labels,
-                series_list=[
-                    [float(p.get("elec_import_kwh") or 0.0) for p in series],
-                    [float(p.get("elec_export_kwh") or 0.0) for p in series],
-                ],
-                series_names=["Bejövő (vételezett)", "Kimenő (PV export)"],
-                series_colors=[C_ACCENT, C_GREEN],
-                unit="kWh",
-                height_mm=50.0,
-            ))
-        else:
-            story.append(_bar_chart_drawing(
-                title="Villamos energia fogyasztás alakulása (kWh)",
-                labels=labels,
-                series_list=[[float(p.get("elec_import_kwh") or 0.0) for p in series]],
-                series_names=["Villany (bejövő)"],
-                series_colors=[C_ACCENT],
-                unit="kWh",
-                height_mm=46.0,
-            ))
+            elec_series_list.append([float(p.get("elec_export_kwh") or 0.0) for p in series])
+            elec_names.append("Kimenő PV")
+            elec_colors.append(C_GREEN)
+
+        story.append(_bar_chart_drawing(
+            title=f"Villamos energia bontás ({pv_lbl}, kWh)",
+            labels=labels,
+            series_list=elec_series_list,
+            series_names=elec_names,
+            series_colors=elec_colors,
+            unit="kWh",
+            height_mm=50.0,
+        ))
         story.append(Spacer(1, 4 * mm))
 
     vol_series_data: List[List[float]] = []
@@ -915,12 +964,18 @@ def export_energy_costs_pdf(
         ])
         exp_s = elec_s.get("export") or {}
         if exp_s.get("enabled"):
+            exp_mode_desc = (
+                f"{pv_lbl} • {_fmt_num(elec_s.get('export_price_ft_per_kwh'), 1, ' Ft/kWh')}<br/>"
+                f"Igényelve: {_fmt_num(elec_s.get('export_claimed_kwh'), 0, ' kWh')} • Nem: {_fmt_num(elec_s.get('export_unclaimed_kwh'), 0, ' kWh')}"
+                if pv_mode == "gross"
+                else f"{pv_lbl} • {_fmt_num(elec_s.get('export_price_ft_per_kwh'), 1, ' Ft/kWh')}"
+            )
             q_rows.append([
                 Paragraph("<b>Villany (kimenő PV)</b>", st["small"]),
                 Paragraph(_esc(exp_s.get("active_source") or "—"), st["small"]),
                 Paragraph(f"{_fmt_num(exp_s.get('pre_used_kwh'), 0)} + {_fmt_num(exp_s.get('manual_part_kwh'), 0)} + {_fmt_num(exp_s.get('ha_part_kwh'), 0)} kWh", st["small"]),
                 Paragraph(f"<b>{_fmt_num(exp_s.get('total_kwh'), 0, ' kWh')}</b>", st["small"]),
-                Paragraph(f"{pv_lbl} • {_fmt_num(elec_s.get('export_price_ft_per_kwh'), 1, ' Ft/kWh')}", st["small"]),
+                Paragraph(exp_mode_desc, st["small"]),
                 Paragraph(f"-{_fmt_ft(elec_s.get('export_credit_ft'))}", st["small"]),
             ])
 
@@ -973,77 +1028,195 @@ def export_energy_costs_pdf(
 
     # 4. Részletes idősoros táblázat
     story.append(Paragraph(f"3. Részletes költség- és fogyasztási táblázat ({rep.get('granularity_label', '')})", st["sec"]))
-    tbl_data = [[
-        Paragraph("<b>Időszak</b>", st["bold"]),
-        Paragraph("<b>Gáz (m³ / Ft)</b>", st["bold"]),
-        Paragraph("<b>Villany be / ki</b>", st["bold"]),
-        Paragraph("<b>Villany (Ft)</b>", st["bold"]),
-        Paragraph("<b>Tűzifa (q / Ft)</b>", st["bold"]),
-        Paragraph("<b>Víz (m³ / Ft)</b>", st["bold"]),
-        Paragraph("<b>Szennyvíz</b>", st["bold"]),
-        Paragraph("<b>Összesen</b>", st["bold"]),
-        Paragraph("<b>Forrás</b>", st["bold"]),
-    ]]
+
+    if is_gross_export and float(claims_sum.get("total_export_kwh") or 0.0) > 0.05:
+        claim_banner = Table(
+            [[
+                Paragraph(
+                    f"<b>PV Kitáplálás visszaigénylés összesítő (havi bruttó):</b> "
+                    f"<font color='#16a34a'><b>Visszaigényelve:</b> {_fmt_num(claims_sum.get('claimed_kwh'), 1, ' kWh')} ({_fmt_ft(claims_sum.get('claimed_ft'))})</font>  •  "
+                    f"<font color='#d97706'><b>Nem visszaigényelve:</b> {_fmt_num(claims_sum.get('unclaimed_kwh'), 1, ' kWh')} ({_fmt_ft(claims_sum.get('unclaimed_ft'))})</font>",
+                    st["small"],
+                )
+            ]],
+            colWidths=[180 * mm],
+        )
+        claim_banner.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), C_BG_CARD),
+            ("BOX", (0, 0), (-1, -1), 0.4, C_BORDER),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(claim_banner)
+        story.append(Spacer(1, 2.5 * mm))
+
+    show_claimed_col = bool(is_gross_export and rep.get("granularity") == "monthly")
+
+    col_specs: List[Dict[str, Any]] = [
+        {"key": "label", "title": "Időszak", "weight": 15.0},
+    ]
+    if snap.get("gas_enabled"):
+        col_specs.append({"key": "gas", "title": "Gáz<br/>(m³ / Ft)", "weight": 16.0})
+    if snap.get("elec_enabled"):
+        col_specs.append({
+            "key": "elec_total",
+            "title": "Áram össz.<br/>(be / ki • Ft)" if snap.get("elec_export_enabled") else "Áram össz.<br/>(kWh / Ft)",
+            "weight": 23.0,
+        })
+        col_specs.append({"key": "elec_heat", "title": "Fűtési<br/>áram", "weight": 14.0})
+        col_specs.append({"key": "elec_cool", "title": "Hűtési<br/>áram", "weight": 13.0})
+        col_specs.append({"key": "hvac_mech", "title": "HVAC<br/>gépészet", "weight": 16.0})
+        if show_claimed_col:
+            col_specs.append({"key": "claimed", "title": "Vissza-<br/>ig.", "weight": 11.0})
+    if snap.get("wood_enabled"):
+        col_specs.append({"key": "wood", "title": "Tűzifa<br/>(q / Ft)", "weight": 16.0})
+    if snap.get("water_enabled"):
+        col_specs.append({"key": "water", "title": "Víz<br/>(m³ / Ft)", "weight": 15.0})
+    if snap.get("sewage_enabled"):
+        col_specs.append({"key": "sewage", "title": "Szennyvíz", "weight": 16.0})
+    col_specs.append({"key": "hvac_total", "title": "Fűtés–<br/>Hűtés ára", "weight": 17.0})
+    col_specs.append({"key": "total", "title": "Összesen<br/>(Rezsi)", "weight": 18.0})
+    col_specs.append({"key": "source", "title": "Forrás", "weight": 11.0})
+
+    total_w = sum(c["weight"] for c in col_specs)
+    col_widths = [(180.0 * c["weight"] / total_w) * mm for c in col_specs]
+
+    # Sűrűbb oszlopszám esetén kompaktabb betűméret a szép tördeléshez
+    dense_tbl = len(col_specs) >= 11
+    cell_st = ParagraphStyle(
+        "DetCellHu",
+        parent=st["small"],
+        fontSize=6.3 if dense_tbl else 7.1,
+        leading=8.2 if dense_tbl else 9.4,
+    )
+    hdr_st = ParagraphStyle(
+        "DetHdrHu",
+        parent=st["bold"],
+        fontSize=6.5 if dense_tbl else 7.4,
+        leading=8.4 if dense_tbl else 9.5,
+    )
+
+    tbl_data: List[List[Any]] = [
+        [Paragraph(f"<b>{c['title']}</b>", hdr_st) for c in col_specs]
+    ]
 
     for p in series:
-        gas_cell = f"{_fmt_num(p['gas_m3'], 1)} m³<br/>{_fmt_ft(p['gas_cost_ft'])}" if snap.get("gas_enabled") else "—"
-        if snap.get("elec_enabled"):
-            elec_kwh_cell = (
-                f"{_fmt_num(p['elec_import_kwh'], 1)} / {_fmt_num(p['elec_export_kwh'], 1)} kWh"
-                if snap.get("elec_export_enabled")
-                else f"{_fmt_num(p['elec_import_kwh'], 1, ' kWh')}"
-            )
-            elec_ft_cell = _fmt_ft(p["elec_cost_ft"])
-        else:
-            elec_kwh_cell = "—"
-            elec_ft_cell = "—"
-        wood_cell = f"{_fmt_num(p['wood_q'], 1)} q<br/>{_fmt_ft(p['wood_cost_ft'])}" if snap.get("wood_enabled") else "—"
-        water_cell = f"{_fmt_num(p['water_m3'], 1)} m³<br/>{_fmt_ft(p['water_cost_ft'])}" if snap.get("water_enabled") else "—"
-        sew_cell = f"{_fmt_num(p['sewage_m3'], 1)} m³<br/>{_fmt_ft(p['sewage_cost_ft'])}" if snap.get("sewage_enabled") else "—"
+        row_cells: List[Any] = []
+        p_etot = float(p.get("elec_total_kwh") if p.get("elec_total_kwh") is not None else (p.get("elec_import_kwh") or 0.0))
+        p_eheat = float(p.get("elec_heating_kwh") or 0.0)
+        p_ecool = float(p.get("elec_cooling_kwh") or 0.0)
+        p_hpct = float(p.get("elec_heating_share_pct") or 0.0)
+        p_cpct = float(p.get("elec_cooling_share_pct") or 0.0)
+        p_eout = float(p.get("elec_export_kwh") or 0.0)
 
-        tbl_data.append([
-            Paragraph(_esc(p["label"]), st["small"]),
-            Paragraph(gas_cell, st["small"]),
-            Paragraph(elec_kwh_cell, st["small"]),
-            Paragraph(elec_ft_cell, st["small"]),
-            Paragraph(wood_cell, st["small"]),
-            Paragraph(water_cell, st["small"]),
-            Paragraph(sew_cell, st["small"]),
-            Paragraph(f"<b>{_fmt_ft(p['total_cost_ft'])}</b>", st["small"]),
-            Paragraph(_esc(p.get("source_tag") or "—"), st["small"]),
-        ])
+        for c in col_specs:
+            k = c["key"]
+            if k == "label":
+                row_cells.append(Paragraph(_esc(p["label"]), cell_st))
+            elif k == "gas":
+                row_cells.append(Paragraph(f"{_fmt_num(p['gas_m3'], 1)} m³<br/>{_fmt_ft(p['gas_cost_ft'])}", cell_st))
+            elif k == "elec_total":
+                if snap.get("elec_export_enabled"):
+                    cell_txt = (
+                        f"<b>{_fmt_num(p_etot, 1, ' kWh')}</b><br/>"
+                        f"{_fmt_num(p['elec_import_kwh'], 1)} / {_fmt_num(p_eout, 1)}<br/>"
+                        f"<font color='#475569'>{_fmt_ft(p['elec_cost_ft'])}</font>"
+                    )
+                else:
+                    cell_txt = (
+                        f"<b>{_fmt_num(p_etot, 1, ' kWh')}</b><br/>"
+                        f"<font color='#475569'>{_fmt_ft(p['elec_cost_ft'])}</font>"
+                    )
+                row_cells.append(Paragraph(cell_txt, cell_st))
+            elif k == "elec_heat":
+                pct_txt = f"<br/>({_fmt_num(p_hpct, 0, '%')})" if p_eheat > 0.05 else ""
+                row_cells.append(Paragraph(f"{_fmt_num(p_eheat, 1, ' kWh')}{pct_txt}", cell_st))
+            elif k == "elec_cool":
+                pct_txt = f"<br/>({_fmt_num(p_cpct, 0, '%')})" if p_ecool > 0.05 else ""
+                row_cells.append(Paragraph(f"{_fmt_num(p_ecool, 1, ' kWh')}{pct_txt}", cell_st))
+            elif k == "hvac_mech":
+                row_cells.append(Paragraph(
+                    f"{_fmt_num(p.get('elec_mech_kwh', 0), 1, ' kWh')}<br/>({_fmt_ft(p.get('mech_elec_cost_ft', 0))})",
+                    cell_st,
+                ))
+            elif k == "claimed":
+                if p_eout <= 0.05:
+                    row_cells.append(Paragraph("—", cell_st))
+                elif p.get("export_claimed"):
+                    row_cells.append(Paragraph("<font color='#16a34a'><b>Igen</b></font>", cell_st))
+                else:
+                    row_cells.append(Paragraph("<font color='#d97706'>Nem</font>", cell_st))
+            elif k == "wood":
+                row_cells.append(Paragraph(f"{_fmt_num(p['wood_q'], 1)} q<br/>{_fmt_ft(p['wood_cost_ft'])}", cell_st))
+            elif k == "water":
+                row_cells.append(Paragraph(f"{_fmt_num(p['water_m3'], 1)} m³<br/>{_fmt_ft(p['water_cost_ft'])}", cell_st))
+            elif k == "sewage":
+                row_cells.append(Paragraph(f"{_fmt_num(p['sewage_m3'], 1)} m³<br/>{_fmt_ft(p['sewage_cost_ft'])}", cell_st))
+            elif k == "hvac_total":
+                row_cells.append(Paragraph(f"<b>{_fmt_ft(p.get('hvac_total_cost_ft', 0))}</b>", cell_st))
+            elif k == "total":
+                row_cells.append(Paragraph(f"<b>{_fmt_ft(p['total_cost_ft'])}</b>", cell_st))
+            elif k == "source":
+                row_cells.append(Paragraph(_esc(p.get("source_tag") or "—"), cell_st))
+        tbl_data.append(row_cells)
 
-    tbl_data.append([
-        Paragraph("<b>ÖSSZESEN</b>", st["bold"]),
-        Paragraph(f"<b>{_fmt_num(tot.get('gas_m3'), 1)} m³<br/>{_fmt_ft(tot.get('gas_cost_ft'))}</b>" if snap.get("gas_enabled") else "—", st["small"]),
-        Paragraph(
-            f"<b>{_fmt_num(tot.get('elec_import_kwh'), 1)} / {_fmt_num(tot.get('elec_export_kwh'), 1)} kWh</b>"
-            if (snap.get("elec_enabled") and snap.get("elec_export_enabled"))
-            else (f"<b>{_fmt_num(tot.get('elec_import_kwh'), 1, ' kWh')}</b>" if snap.get("elec_enabled") else "—"),
-            st["small"],
-        ),
-        Paragraph(f"<b>{_fmt_ft(tot.get('elec_cost_ft'))}</b>" if snap.get("elec_enabled") else "—", st["small"]),
-        Paragraph(f"<b>{_fmt_num(tot.get('wood_q'), 1)} q<br/>{_fmt_ft(tot.get('wood_cost_ft'))}</b>" if snap.get("wood_enabled") else "—", st["small"]),
-        Paragraph(f"<b>{_fmt_num(tot.get('water_m3'), 1)} m³<br/>{_fmt_ft(tot.get('water_cost_ft'))}</b>" if snap.get("water_enabled") else "—", st["small"]),
-        Paragraph(f"<b>{_fmt_num(tot.get('sewage_m3'), 1)} m³<br/>{_fmt_ft(tot.get('sewage_cost_ft'))}</b>" if snap.get("sewage_enabled") else "—", st["small"]),
-        Paragraph(f"<b>{_fmt_ft(tot.get('grand_total_ft'))}</b>", st["bold"]),
-        Paragraph("", st["small"]),
-    ])
+    sum_cells: List[Any] = []
+    for c in col_specs:
+        k = c["key"]
+        if k == "label":
+            sum_cells.append(Paragraph("<b>ÖSSZESEN</b>", hdr_st))
+        elif k == "gas":
+            sum_cells.append(Paragraph(f"<b>{_fmt_num(tot.get('gas_m3'), 1)} m³<br/>{_fmt_ft(tot.get('gas_cost_ft'))}</b>", cell_st))
+        elif k == "elec_total":
+            if snap.get("elec_export_enabled"):
+                sum_cells.append(Paragraph(
+                    f"<b>{_fmt_num(elec_tot_kwh, 1, ' kWh')}<br/>{_fmt_num(tot.get('elec_import_kwh'), 1)} / {_fmt_num(tot.get('elec_export_kwh'), 1)}<br/>{_fmt_ft(tot.get('elec_cost_ft'))}</b>",
+                    cell_st,
+                ))
+            else:
+                sum_cells.append(Paragraph(f"<b>{_fmt_num(elec_tot_kwh, 1, ' kWh')}<br/>{_fmt_ft(tot.get('elec_cost_ft'))}</b>", cell_st))
+        elif k == "elec_heat":
+            pct_txt = f"<br/>({_fmt_num(elec_heat_pct, 0, '%')})" if elec_heat_kwh > 0.05 else ""
+            sum_cells.append(Paragraph(f"<b>{_fmt_num(elec_heat_kwh, 1, ' kWh')}{pct_txt}</b>", cell_st))
+        elif k == "elec_cool":
+            pct_txt = f"<br/>({_fmt_num(elec_cool_pct, 0, '%')})" if elec_cool_kwh > 0.05 else ""
+            sum_cells.append(Paragraph(f"<b>{_fmt_num(elec_cool_kwh, 1, ' kWh')}{pct_txt}</b>", cell_st))
+        elif k == "hvac_mech":
+            sum_cells.append(Paragraph(
+                f"<b>{_fmt_num(tot.get('elec_mech_kwh', 0), 1, ' kWh')}<br/>({_fmt_ft(tot.get('mech_elec_cost_ft', 0))})</b>",
+                cell_st,
+            ))
+        elif k == "claimed":
+            c_cnt = int(claims_sum.get("claimed_months_count") or 0)
+            u_cnt = int(claims_sum.get("unclaimed_months_count") or 0)
+            sum_cells.append(Paragraph(f"<b>{c_cnt}/{c_cnt + u_cnt}</b>", cell_st))
+        elif k == "wood":
+            sum_cells.append(Paragraph(f"<b>{_fmt_num(tot.get('wood_q'), 1)} q<br/>{_fmt_ft(tot.get('wood_cost_ft'))}</b>", cell_st))
+        elif k == "water":
+            sum_cells.append(Paragraph(f"<b>{_fmt_num(tot.get('water_m3'), 1)} m³<br/>{_fmt_ft(tot.get('water_cost_ft'))}</b>", cell_st))
+        elif k == "sewage":
+            sum_cells.append(Paragraph(f"<b>{_fmt_num(tot.get('sewage_m3'), 1)} m³<br/>{_fmt_ft(tot.get('sewage_cost_ft'))}</b>", cell_st))
+        elif k == "hvac_total":
+            sum_cells.append(Paragraph(f"<b>{_fmt_ft(tot.get('hvac_total_cost_ft', 0))}</b>", hdr_st))
+        elif k == "total":
+            sum_cells.append(Paragraph(f"<b>{_fmt_ft(tot.get('grand_total_ft'))}</b>", hdr_st))
+        elif k == "source":
+            sum_cells.append(Paragraph("", cell_st))
+    tbl_data.append(sum_cells)
 
-    t_det = Table(
-        tbl_data,
-        colWidths=[19 * mm, 21 * mm, 24 * mm, 19 * mm, 20 * mm, 20 * mm, 21 * mm, 22 * mm, 14 * mm],
-        repeatRows=1,
-    )
+    pad_h = 2.0 if dense_tbl else 2.6
+    t_det = Table(tbl_data, colWidths=col_widths, repeatRows=1)
     t_det.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), C_BG_CARD),
         ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#e2e8f0")),
         ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, C_BG_LIGHT]),
         ("GRID", (0, 0), (-1, -1), 0.35, C_BORDER),
-        ("LEFTPADDING", (0, 0), (-1, -1), 2.8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 2.8),
-        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ("LEFTPADDING", (0, 0), (-1, -1), pad_h),
+        ("RIGHTPADDING", (0, 0), (-1, -1), pad_h),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.0),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
     ]))
     story.append(t_det)

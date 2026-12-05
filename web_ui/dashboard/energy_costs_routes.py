@@ -1,11 +1,24 @@
 import calendar
 import sqlite3
+import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from core_engine.ha_lts_sync import (
+    approve_anomaly,
+    detect_daily_anomalies,
+    ensure_sync_backup_table,
+    get_daily_record,
+    list_sync_backups,
+    restore_sync_backup,
+    sync_from_ha_lts,
+    sync_single_day_from_ha_lts,
+    unapprove_anomaly,
+    update_daily_record,
+)
 from core_engine.ha_processor import ensure_telemetry_tables
 from core_engine.param_calibrator import get_db
 from web_ui.dashboard.common import (
@@ -17,6 +30,8 @@ from web_ui.dashboard.common import (
 )
 
 router = APIRouter()
+
+_HEADER_RATING_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
 
 VALID_UTILITY_TYPES = ("gas", "elec", "elec_export", "water", "sewage")
 VALID_SOURCE_MODES = ("hybrid", "auto", "ha", "manual")
@@ -286,6 +301,7 @@ class MeterReadingCreatePayload(BaseModel):
     reading_value: float
     unit: str = ""
     is_meter_reset: bool = False
+    export_claimed: bool = False
     note: str = ""
 
 
@@ -294,6 +310,40 @@ class WoodLogCreatePayload(BaseModel):
     amount: float
     unit: str = "q"
     cost_ft: Optional[float] = None
+    note: str = ""
+
+
+class MonthlyExportClaimPayload(BaseModel):
+    month_key: str
+    claimed: bool = False
+    note: str = ""
+
+
+class HaLtsSyncPayload(BaseModel):
+    days_back: int = 365
+    mode: str = "fill_missing"
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    utilities: Optional[List[str]] = None
+
+
+class SyncRestorePayload(BaseModel):
+    backup_id: Optional[int] = None
+
+
+class DailyRecordUpdatePayload(BaseModel):
+    date_str: str
+    values: Dict[str, Any]
+
+
+class SingleDaySyncPayload(BaseModel):
+    date_str: str
+
+
+class AnomalyApprovePayload(BaseModel):
+    date_str: str
+    col: Optional[str] = None
+    value: Optional[float] = None
     note: str = ""
 
 
@@ -374,12 +424,28 @@ def ensure_energy_cost_tables(conn: sqlite3.Connection) -> None:
             source TEXT DEFAULT 'manual',
             is_meter_reset INTEGER DEFAULT 0,
             note TEXT DEFAULT '',
-            created_at TEXT DEFAULT ''
+            created_at TEXT DEFAULT '',
+            export_claimed INTEGER DEFAULT 0
         )
     """)
+    umr_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(utility_meter_readings)").fetchall()
+    }
+    if "export_claimed" not in umr_cols:
+        conn.execute("ALTER TABLE utility_meter_readings ADD COLUMN export_claimed INTEGER DEFAULT 0")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_meter_readings_type_ts ON utility_meter_readings(utility_type, ts_epoch)"
     )
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS monthly_export_claims (
+            month_key TEXT PRIMARY KEY,
+            claimed INTEGER NOT NULL DEFAULT 0,
+            note TEXT DEFAULT '',
+            updated_at TEXT DEFAULT ''
+        )
+    """)
+    ensure_sync_backup_table(conn)
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS wood_consumption_logs (
@@ -399,6 +465,49 @@ def ensure_energy_cost_tables(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_wood_logs_ts ON wood_consumption_logs(ts_epoch)"
     )
     conn.commit()
+
+
+def load_monthly_export_claims(conn: sqlite3.Connection) -> Dict[str, bool]:
+    """Betölti a havi elszámolású kimenő PV visszaigénylések állapotát (month_key -> bool)."""
+    ensure_energy_cost_tables(conn)
+    out: Dict[str, bool] = {}
+    for r in conn.execute("SELECT month_key, claimed FROM monthly_export_claims").fetchall():
+        mk = str(r["month_key"] or "").strip()[:7]
+        if mk:
+            out[mk] = bool(int(r["claimed"] or 0))
+    return out
+
+
+def set_monthly_export_claim(
+    conn: sqlite3.Connection,
+    month_key: str,
+    claimed: bool,
+    note: str = "",
+) -> Dict[str, Any]:
+    """Beállítja egy adott hónap (ÉÉÉÉ-HH) kimenő PV visszaigénylés állapotát."""
+    mk = (month_key or "").strip()[:7]
+    if len(mk) != 7 or mk[4] != "-":
+        raise HTTPException(status_code=400, detail="Érvénytelen hónap formátum (elvárt: ÉÉÉÉ-HH).")
+    try:
+        date(int(mk[:4]), int(mk[5:7]), 1)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Érvénytelen hónap (elvárt: ÉÉÉÉ-HH).")
+
+    ensure_energy_cost_tables(conn)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        """
+        INSERT INTO monthly_export_claims (month_key, claimed, note, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(month_key) DO UPDATE SET
+            claimed = excluded.claimed,
+            note = CASE WHEN excluded.note != '' THEN excluded.note ELSE monthly_export_claims.note END,
+            updated_at = excluded.updated_at
+        """,
+        (mk, 1 if claimed else 0, (note or "").strip(), now_str),
+    )
+    conn.commit()
+    return {"month_key": mk, "claimed": bool(claimed), "updated_at": now_str}
 
 
 def load_energy_cost_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
@@ -792,10 +901,12 @@ def compute_tiered_elec_breakdown(
     total_days: int = 365,
     months_elapsed: float = 12.0,
     export_measured_kwh: float = 0.0,
+    export_claimed_kwh: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Kiszámítja a villamos energia kedvezményes keretét (2 523 kWh/év) és sávos költségét,
     támogatva a napelemes kimenő (visszatáplált) villanyórát bruttó (gross) és szaldó (net) módban is.
+    Bruttó (havi) elszámolásnál csak a visszaigényelt (export_claimed_kwh) mennyiség ad jóváírást.
     """
     limit_kwh = max(0.0, float(cfg.get("elec_tier1_limit_kwh") or 2523.0))
     p1 = max(0.0, float(cfg.get("elec_price_tier1_ft_per_kwh") or 36.9))
@@ -821,12 +932,21 @@ def compute_tiered_elec_breakdown(
         # Szaldó elszámolás: a nettó vételezés terheli a 2 523 kWh/év keretet; a túltermelés betáplálási áron jóváíródik
         billable_kwh = max(0.0, tot_import_kwh - export_tot_kwh)
         surplus_export_kwh = max(0.0, export_tot_kwh - tot_import_kwh)
+        claimed_kwh_eff = surplus_export_kwh
+        unclaimed_kwh_eff = 0.0
         export_credit_ft = surplus_export_kwh * export_price
     else:
-        # Bruttó elszámolás: a teljes bejövő mennyiség terheli a keretet, a kimenő kWh-t a visszatáplálási ár kompenzálja
+        # Bruttó (havi) elszámolás: a teljes bejövő terheli a keretet; jóváírás CSAK a visszaigényelt kWh után jár
         billable_kwh = tot_import_kwh
         surplus_export_kwh = export_tot_kwh if export_enabled else 0.0
-        export_credit_ft = (export_tot_kwh * export_price) if export_enabled else 0.0
+        if export_enabled:
+            claimed_kwh_eff = min(export_tot_kwh, max(0.0, float(export_claimed_kwh or 0.0)))
+            unclaimed_kwh_eff = max(0.0, export_tot_kwh - claimed_kwh_eff)
+            export_credit_ft = claimed_kwh_eff * export_price
+        else:
+            claimed_kwh_eff = 0.0
+            unclaimed_kwh_eff = 0.0
+            export_credit_ft = 0.0
 
     if tier_active:
         tot_t1 = min(billable_kwh, limit_kwh)
@@ -867,6 +987,10 @@ def compute_tiered_elec_breakdown(
         "export_total_kwh": round(export_tot_kwh, 2),
         "surplus_export_kwh": round(surplus_export_kwh, 2),
         "export_price_ft_per_kwh": export_price,
+        "export_claimed_kwh": round(claimed_kwh_eff, 2),
+        "export_unclaimed_kwh": round(unclaimed_kwh_eff, 2),
+        "export_claimed_ft": int(round(claimed_kwh_eff * export_price)),
+        "export_unclaimed_ft": int(round(unclaimed_kwh_eff * export_price)),
         "export_credit_ft": int(round(export_credit_ft)),
         "tier1_kwh": round(tot_t1, 2),
         "tier2_kwh": round(tot_t2, 2),
@@ -1537,13 +1661,24 @@ def _build_buckets(
     anchor: date,
     billing_period: Dict[str, Any],
     earliest_data_year: int,
+    start_override: Optional[date] = None,
+    end_override: Optional[date] = None,
+    daily_days: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     buckets: List[Dict[str, Any]] = []
 
     if granularity == "daily":
-        start = anchor - timedelta(days=29)
-        cur = start
-        while cur <= anchor:
+        if start_override and end_override:
+            s_dt = min(start_override, end_override)
+            e_dt = max(start_override, end_override)
+            if (e_dt - s_dt).days > 365:
+                s_dt = e_dt - timedelta(days=365)
+        else:
+            span = max(1, min(366, int(daily_days or 30)))
+            e_dt = anchor
+            s_dt = anchor - timedelta(days=span - 1)
+        cur = s_dt
+        while cur <= e_dt:
             buckets.append({
                 "key": cur.isoformat(),
                 "label": cur.strftime("%m.%d"),
@@ -1554,7 +1689,22 @@ def _build_buckets(
         return buckets
 
     if granularity == "weekly":
-        # Utolsó 12 hét (hétfő–vasárnap)
+        if start_override and end_override:
+            s_dt = min(start_override, end_override)
+            e_dt = max(start_override, end_override)
+            w_cur = s_dt - timedelta(days=s_dt.weekday())
+            while w_cur <= e_dt and len(buckets) < 60:
+                w_end = min(e_dt, w_cur + timedelta(days=6))
+                iso_yr, iso_wk, _ = w_cur.isocalendar()
+                buckets.append({
+                    "key": f"{iso_yr}-W{iso_wk:02d}",
+                    "label": f"{w_cur.strftime('%m.%d')}–{w_end.strftime('%m.%d')}",
+                    "start_date": max(s_dt, w_cur),
+                    "end_date": w_end,
+                })
+                w_cur += timedelta(weeks=1)
+            return buckets
+
         this_monday = anchor - timedelta(days=anchor.weekday())
         start_monday = this_monday - timedelta(weeks=11)
         for i in range(12):
@@ -1570,7 +1720,25 @@ def _build_buckets(
         return buckets
 
     if granularity == "monthly":
-        # Az aktív 12 hónapos elszámolási időszak 12 hónapja
+        if start_override and end_override:
+            s_dt = min(start_override, end_override)
+            e_dt = max(start_override, end_override)
+            y, m = s_dt.year, s_dt.month
+            while date(y, m, 1) <= e_dt and len(buckets) < 36:
+                m_start = date(y, m, 1)
+                m_end = date(y, m, calendar.monthrange(y, m)[1])
+                buckets.append({
+                    "key": f"{y}-{m:02d}",
+                    "label": f"{y}.{m:02d}",
+                    "start_date": m_start,
+                    "end_date": m_end,
+                })
+                m += 1
+                if m > 12:
+                    m = 1
+                    y += 1
+            return buckets
+
         p_start = date.fromisoformat(billing_period["start_date"])
         y, m = p_start.year, p_start.month
         for _ in range(12):
@@ -1588,9 +1756,11 @@ def _build_buckets(
                 y += 1
         return buckets
 
-    # yearly: az első adat évétől az aktuális évig (min. 3 év megjelenítése, max. 6 év)
-    end_yr = anchor.year
-    start_yr = min(end_yr - 2, max(end_yr - 5, earliest_data_year))
+    # yearly: az első adat évétől az anchor évéig (min. 3 év, max. 6 év)
+    end_yr = end_override.year if end_override else anchor.year
+    start_yr = start_override.year if start_override else min(end_yr - 2, max(end_yr - 5, earliest_data_year))
+    if start_yr > end_yr:
+        start_yr, end_yr = end_yr, start_yr
     for yr in range(start_yr, end_yr + 1):
         buckets.append({
             "key": str(yr),
@@ -1601,36 +1771,126 @@ def _build_buckets(
     return buckets
 
 
+def _shift_year_safe(dt: date, delta_years: int) -> date:
+    ty = dt.year + int(delta_years)
+    max_d = calendar.monthrange(ty, dt.month)[1]
+    return date(ty, dt.month, min(dt.day, max_d))
+
+
+def _compute_period_claimed_export_kwh(
+    conn: sqlite3.Connection,
+    cfg: Dict[str, Any],
+    period_start_iso: str,
+    period_end_iso: str,
+    ha_export_col: str,
+    claims_map: Dict[str, bool],
+) -> float:
+    """Kiszámítja az elszámolási időszakon belül a visszaigényelt hónapokra eső kimenő PV (kWh) összeget."""
+    if not (cfg["elec_enabled"] and cfg["elec_export_enabled"]):
+        return 0.0
+    if str(cfg.get("elec_pv_billing_mode") or "gross").strip().lower() != "gross":
+        return 0.0
+    if not any(claims_map.values()):
+        return 0.0
+
+    p_start = date.fromisoformat(period_start_iso)
+    p_end = date.fromisoformat(period_end_iso)
+
+    ha_first = _find_ha_first_date(conn, ha_export_col, period_start_iso, period_end_iso)
+    smode = _norm_source_mode(cfg.get("elec_export_source_mode"), "hybrid")
+    if smode == "ha":
+        man_days: Dict[str, float] = {}
+    elif smode == "manual":
+        man_days = _distribute_manual_readings_to_days(conn, "elec_export", p_start, p_end, cutoff_date=None)
+    else:
+        man_days = _distribute_manual_readings_to_days(conn, "elec_export", p_start, p_end, cutoff_date=ha_first)
+
+    r_cols = {c[1] for c in conn.execute("PRAGMA table_info(daily_energy_rollup)").fetchall()}
+    ha_by_day: Dict[str, float] = {}
+    if ha_export_col in r_cols and smode != "manual":
+        for r in conn.execute(
+            f"SELECT date_str, COALESCE({ha_export_col}, 0.0) AS val FROM daily_energy_rollup WHERE date_str >= ? AND date_str <= ?",
+            (period_start_iso, period_end_iso),
+        ).fetchall():
+            ha_by_day[str(r["date_str"])[:10]] = float(r["val"] or 0.0)
+
+    claimed_kwh = 0.0
+    cur = p_start
+    while cur <= p_end:
+        ds = cur.isoformat()
+        if claims_map.get(ds[:7], False):
+            if smode == "manual":
+                claimed_kwh += man_days.get(ds, 0.0)
+            elif smode == "ha":
+                claimed_kwh += ha_by_day.get(ds, 0.0)
+            else:
+                if ha_first and ds >= ha_first:
+                    claimed_kwh += ha_by_day.get(ds, 0.0)
+                else:
+                    claimed_kwh += man_days.get(ds, 0.0)
+        cur += timedelta(days=1)
+
+    return round(claimed_kwh, 3)
+
+
 def build_energy_costs_report(
     granularity: str = "monthly",
     anchor_date_str: Optional[str] = None,
+    start_date_str: Optional[str] = None,
+    end_date_str: Optional[str] = None,
+    days: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Összeállítja az Energiaköltségek Kimutatás adatait (napi, heti, havi vagy éves bontásban),
     hibrid módon ötvözve a HA napi idősorokat, a korábbi kézi óraállásokat és a tűzifa-naplót.
+    Külön bontja a fűtési, hűtési és gépészeti áramot, a HVAC Áram (Ft) díjat, a Fűtés–Hűtés
+    összköltséget és a havi bruttó PV visszaigénylések állapotát.
     """
     gran = (granularity or "monthly").strip().lower()
     if gran not in VALID_GRANULARITIES:
         gran = "monthly"
 
+    today = date.today()
     if anchor_date_str:
         try:
             anchor = date.fromisoformat(anchor_date_str.strip()[:10])
         except ValueError:
-            anchor = date.today()
+            anchor = today
     else:
-        anchor = date.today()
+        anchor = today
+
+    start_override: Optional[date] = None
+    end_override: Optional[date] = None
+    if start_date_str:
+        try:
+            start_override = date.fromisoformat(start_date_str.strip()[:10])
+        except ValueError:
+            start_override = None
+    if end_date_str:
+        try:
+            end_override = date.fromisoformat(end_date_str.strip()[:10])
+        except ValueError:
+            end_override = None
+    if start_override and not end_override:
+        end_override = today
+    elif end_override and not start_override:
+        start_override = end_override - timedelta(days=6)
+    is_custom_range = bool(start_override and end_override)
 
     summary = get_energy_costs_summary()
     cfg = summary["settings"]
-    period = summary["period"]
+    period = compute_billing_period(
+        cfg["billing_period_start_month"],
+        cfg["billing_period_start_day"],
+        ref_date=anchor,
+    )
 
     conn = get_db()
     try:
         ensure_energy_cost_tables(conn)
         ensure_telemetry_tables(conn)
+        claims_map = load_monthly_export_claims(conn)
 
-        # Legkorábbi adat éve az éves bontáshoz
         earliest_year = anchor.year
         for q_sql in (
             "SELECT MIN(date_str) FROM daily_energy_rollup",
@@ -1644,20 +1904,44 @@ def build_energy_costs_report(
                 except ValueError:
                     pass
 
-        buckets = _build_buckets(gran, anchor, period, earliest_year)
+        buckets = _build_buckets(
+            gran,
+            anchor,
+            period,
+            earliest_year,
+            start_override=start_override,
+            end_override=end_override,
+            daily_days=days,
+        )
         win_start = buckets[0]["start_date"]
         win_end = buckets[-1]["end_date"]
         win_start_iso = win_start.isoformat()
         win_end_iso = win_end.isoformat()
 
-        # HA napi sorok betöltése az ablakra
+        r_cols = {c[1] for c in conn.execute("PRAGMA table_info(daily_energy_rollup)").fetchall()}
+        sel_cols = [
+            "date_str",
+            "gas_consumed_m3" if "gas_consumed_m3" in r_cols else "0.0 AS gas_consumed_m3",
+            "gas_heating_m3" if "gas_heating_m3" in r_cols else "0.0 AS gas_heating_m3",
+            "elec_meter_kwh" if "elec_meter_kwh" in r_cols else "0.0 AS elec_meter_kwh",
+            "grid_import_kwh" if "grid_import_kwh" in r_cols else "0.0 AS grid_import_kwh",
+            "elec_export_meter_kwh" if "elec_export_meter_kwh" in r_cols else "0.0 AS elec_export_meter_kwh",
+            "grid_export_kwh" if "grid_export_kwh" in r_cols else "0.0 AS grid_export_kwh",
+            "water_consumed_m3" if "water_consumed_m3" in r_cols else "0.0 AS water_consumed_m3",
+            "sewage_consumed_m3" if "sewage_consumed_m3" in r_cols else "0.0 AS sewage_consumed_m3",
+            "house_consumed_kwh" if "house_consumed_kwh" in r_cols else "0.0 AS house_consumed_kwh",
+            "heating_delivered_kwh" if "heating_delivered_kwh" in r_cols else "0.0 AS heating_delivered_kwh",
+            "gas_thermal_kwh" if "gas_thermal_kwh" in r_cols else "0.0 AS gas_thermal_kwh",
+            "hvac_elec_kwh" if "hvac_elec_kwh" in r_cols else "0.0 AS hvac_elec_kwh",
+            "ac_elec_kwh" if "ac_elec_kwh" in r_cols else "0.0 AS ac_elec_kwh",
+            "direct_elec_kwh" if "direct_elec_kwh" in r_cols else "0.0 AS direct_elec_kwh",
+            "cooling_elec_kwh" if "cooling_elec_kwh" in r_cols else "0.0 AS cooling_elec_kwh",
+            "mech_elec_kwh" if "mech_elec_kwh" in r_cols else "0.0 AS mech_elec_kwh",
+        ]
         ha_rows_by_day: Dict[str, Dict[str, float]] = {}
         for r in conn.execute(
-            """
-            SELECT date_str, gas_consumed_m3, elec_meter_kwh, grid_import_kwh,
-                   elec_export_meter_kwh, grid_export_kwh,
-                   water_consumed_m3, sewage_consumed_m3,
-                   heating_delivered_kwh, gas_thermal_kwh
+            f"""
+            SELECT {", ".join(sel_cols)}
             FROM daily_energy_rollup
             WHERE date_str >= ? AND date_str <= ?
             ORDER BY date_str ASC
@@ -1669,7 +1953,6 @@ def build_energy_costs_report(
                 k: float(rd.get(k) or 0.0) for k in rd.keys() if k != "date_str"
             }
 
-        # HA indulási dátumok meghatározása közművenként (hibrid vágáshoz)
         ha_elec_col = (
             "elec_meter_kwh"
             if any(v.get("elec_meter_kwh", 0.0) > 0.001 for v in ha_rows_by_day.values())
@@ -1695,7 +1978,6 @@ def build_energy_costs_report(
             "sewage": _first_ha_day("sewage_consumed_m3"),
         }
 
-        # Manuális leolvasások szétosztása napokra (hibridnél csak ha_first előtti napokra)
         manual_days: Dict[str, Dict[str, float]] = {}
         for utype in VALID_UTILITY_TYPES:
             smode = _norm_source_mode(cfg.get(f"{utype}_source_mode"), "hybrid")
@@ -1710,7 +1992,6 @@ def build_energy_costs_report(
                     conn, utype, win_start, win_end, cutoff_date=ha_first[utype]
                 )
 
-        # Tűzifa bejegyzések az ablakban
         wood_by_day: Dict[str, Tuple[float, float]] = {}
         for r in conn.execute(
             """
@@ -1728,8 +2009,8 @@ def build_energy_costs_report(
     finally:
         conn.close()
 
-    # Hatékony egységárak a sávos időszaki összesítőből
     gas_unit_ft = float(summary["gas"]["blended_ft_per_m3"])
+    gas_non_heat_per_day = max(0.0, float(cfg.get("gas_non_heating_m3_per_day") or 0.0))
     elec_unit_ft = float(summary["elec"]["blended_ft_per_kwh"])
     export_unit_ft = float(cfg["elec_export_price_ft_per_kwh"])
     pv_mode = str(cfg["elec_pv_billing_mode"])
@@ -1740,7 +2021,6 @@ def build_energy_costs_report(
     wood_eff = max(0.35, float(cfg["wood_boiler_eff_pct"]) / 100.0)
     useful_kwh_per_q = 100.0 * wood_lhv * wood_eff
 
-    # Havi alapdíjak napi arányosítása
     fixed_per_day = {
         "gas": (float(cfg["gas_fixed_fee_ft_per_month"]) * 12.0 / 365.0) if cfg["gas_enabled"] else 0.0,
         "elec": (float(cfg["elec_fixed_fee_ft_per_month"]) * 12.0 / 365.0) if cfg["elec_enabled"] else 0.0,
@@ -1749,24 +2029,53 @@ def build_energy_costs_report(
     }
 
     series: List[Dict[str, Any]] = []
-    tot_gas_m3 = tot_elec_in = tot_elec_out = tot_wood_q = tot_water_m3 = tot_sewage_m3 = 0.0
-    tot_gas_ft = tot_elec_ft = tot_elec_credit_ft = tot_wood_ft = tot_water_ft = tot_sewage_ft = 0
+    tot_gas_m3 = tot_gas_heat_m3 = 0.0
+    tot_elec_in = tot_elec_house = tot_elec_total = 0.0
+    tot_elec_heat = tot_elec_cool = tot_elec_mech = tot_elec_hvac = tot_elec_other = 0.0
+    tot_elec_out = tot_exp_claimed_kwh = tot_exp_unclaimed_kwh = 0.0
+    tot_wood_q = tot_water_m3 = tot_sewage_m3 = 0.0
+    tot_gas_ft = tot_gas_heat_ft = 0
+    tot_elec_ft = tot_elec_gross_ft = tot_hvac_elec_ft = tot_mech_elec_ft = tot_heat_elec_ft = tot_cool_elec_ft = tot_non_hvac_elec_ft = 0
+    tot_elec_credit_ft = tot_exp_claimed_ft = tot_exp_unclaimed_ft = 0
+    tot_wood_ft = tot_water_ft = tot_sewage_ft = tot_hvac_total_ft = 0
+    claimed_months_cnt = unclaimed_months_cnt = 0
 
     for b in buckets:
         b_start: date = b["start_date"]
         b_end: date = b["end_date"]
-        # Alapdíj csak a mai napig eltelt napokra számolódjon (jövőbeli hónapokra 0 Ft)
-        eff_end_for_fixed = min(b_end, anchor)
+        eff_end_for_fixed = min(b_end, today)
         active_days = max(0, (eff_end_for_fixed - b_start).days + 1) if eff_end_for_fixed >= b_start else 0
 
-        g_m3 = e_in = e_out = w_m3 = s_m3 = wd_q = wd_cost = 0.0
+        g_m3 = g_heat_m3 = 0.0
+        e_in = e_house = e_heat = e_cool = e_mech = 0.0
+        e_out = e_out_claimed = e_out_unclaimed = 0.0
+        w_m3 = s_m3 = wd_q = wd_cost = 0.0
         used_ha = False
         used_manual = False
 
         cur = b_start
         while cur <= b_end:
             ds = cur.isoformat()
+            mk = ds[:7]
             ha_d = ha_rows_by_day.get(ds)
+            if ha_d:
+                e_house += max(0.0, float(ha_d.get("house_consumed_kwh") or 0.0))
+                ac_d = max(0.0, float(ha_d.get("ac_elec_kwh") or 0.0))
+                dir_d = max(0.0, float(ha_d.get("direct_elec_kwh") or 0.0))
+                cool_d = max(0.0, float(ha_d.get("cooling_elec_kwh") or 0.0))
+                mech_d = max(0.0, float(ha_d.get("mech_elec_kwh") or 0.0))
+                hvac_d = max(0.0, float(ha_d.get("hvac_elec_kwh") or 0.0))
+
+                if "ac_elec_kwh" in r_cols:
+                    day_heat_e = ac_d + dir_d
+                else:
+                    day_heat_e = max(0.0, hvac_d - cool_d - mech_d)
+
+                day_mech_e = mech_d if mech_d > 0.0001 else max(0.0, hvac_d - day_heat_e - cool_d)
+
+                e_heat += day_heat_e
+                e_cool += cool_d
+                e_mech += day_mech_e
 
             def _day_val(utype: str, ha_col: str) -> float:
                 nonlocal used_ha, used_manual
@@ -1781,7 +2090,6 @@ def build_energy_costs_report(
                     if hv > 0:
                         used_ha = True
                     return hv
-                # hybrid
                 if ha_first[utype] and ds >= ha_first[utype]:
                     if hv > 0:
                         used_ha = True
@@ -1791,11 +2099,27 @@ def build_energy_costs_report(
                 return mv
 
             if cfg["gas_enabled"]:
-                g_m3 += _day_val("gas", "gas_consumed_m3")
+                day_g = _day_val("gas", "gas_consumed_m3")
+                g_m3 += day_g
+                if ha_d and ha_d.get("gas_heating_m3", 0.0) > 0.0001 and ha_d.get("gas_consumed_m3", 0.0) > 0.0001:
+                    g_heat_m3 += min(day_g, float(ha_d["gas_heating_m3"]))
+                else:
+                    g_heat_m3 += max(0.0, day_g - gas_non_heat_per_day) if day_g > 0.0001 else 0.0
+
             if cfg["elec_enabled"]:
                 e_in += _day_val("elec", ha_elec_col)
+
             if cfg["elec_enabled"] and cfg["elec_export_enabled"]:
-                e_out += _day_val("elec_export", ha_export_col)
+                day_out = _day_val("elec_export", ha_export_col)
+                e_out += day_out
+                if pv_mode == "gross":
+                    if claims_map.get(mk, False):
+                        e_out_claimed += day_out
+                    else:
+                        e_out_unclaimed += day_out
+                else:
+                    e_out_claimed += day_out
+
             if cfg["water_enabled"]:
                 w_m3 += _day_val("water", "water_consumed_m3")
             if cfg["sewage_enabled"]:
@@ -1823,27 +2147,81 @@ def build_energy_costs_report(
         has_any_usage = (g_m3 + e_in + e_out + w_m3 + s_m3 + wd_q) > 0.0001
 
         gas_ft = int(round((g_m3 * gas_unit_ft) + (fixed_per_day["gas"] * active_days if has_any_usage or active_days > 0 else 0.0))) if (cfg["gas_enabled"] and active_days > 0) else 0
+        gas_heat_ft = int(round(g_heat_m3 * gas_unit_ft)) if (cfg["gas_enabled"] and active_days > 0) else 0
 
         if cfg["elec_enabled"] and active_days > 0:
             if cfg["elec_export_enabled"] and pv_mode == "net":
                 e_bill = max(0.0, e_in - e_out)
-                e_cred = max(0.0, e_out - e_in) * export_unit_ft
+                e_cred_raw = max(0.0, e_out - e_in) * export_unit_ft
+                b_exp_claimed_kwh = max(0.0, e_out - e_in)
+                b_exp_unclaimed_kwh = 0.0
+                b_exp_claimed_ft = int(round(e_cred_raw))
+                b_exp_unclaimed_ft = 0
             else:
                 e_bill = e_in
-                e_cred = (e_out * export_unit_ft) if cfg["elec_export_enabled"] else 0.0
+                b_exp_claimed_kwh = e_out_claimed if cfg["elec_export_enabled"] else 0.0
+                b_exp_unclaimed_kwh = e_out_unclaimed if cfg["elec_export_enabled"] else 0.0
+                e_cred_raw = b_exp_claimed_kwh * export_unit_ft
+                b_exp_claimed_ft = int(round(b_exp_claimed_kwh * export_unit_ft))
+                b_exp_unclaimed_ft = int(round(b_exp_unclaimed_kwh * export_unit_ft))
+
             e_gross = (e_bill * elec_unit_ft) + (fixed_per_day["elec"] * active_days)
-            elec_ft = int(round(max(0.0, e_gross - e_cred)))
-            elec_cred_ft = int(round(e_cred))
+            elec_gross_ft = int(round(e_gross))
+            elec_cred_ft = int(round(e_cred_raw))
+            elec_ft = int(round(max(0.0, e_gross - e_cred_raw)))
         else:
-            e_bill = 0.0
+            elec_gross_ft = 0
             elec_ft = 0
             elec_cred_ft = 0
+            b_exp_claimed_kwh = 0.0
+            b_exp_unclaimed_kwh = 0.0
+            b_exp_claimed_ft = 0
+            b_exp_unclaimed_ft = 0
 
         water_ft = int(round((w_m3 * water_unit_ft) + (fixed_per_day["water"] * active_days))) if (cfg["water_enabled"] and active_days > 0) else 0
         sewage_ft = int(round((s_m3 * sewage_unit_ft) + (fixed_per_day["sewage"] * active_days))) if (cfg["sewage_enabled"] and active_days > 0) else 0
         wood_ft = int(round(wd_cost)) if cfg["wood_enabled"] else 0
 
+        e_heat_eff = e_heat if cfg["elec_enabled"] else 0.0
+        e_cool_eff = e_cool if cfg["elec_enabled"] else 0.0
+        e_mech_eff = e_mech if cfg["elec_enabled"] else 0.0
+        e_hvac_tot = e_heat_eff + e_cool_eff + e_mech_eff
+
+        e_total = max(e_house, e_in) if cfg["elec_enabled"] else 0.0
+        if e_hvac_tot > e_total and e_total <= 0.05:
+            e_total = e_hvac_tot
+        e_other = max(0.0, e_total - e_hvac_tot)
+        e_heat_share = round(min(100.0, (e_heat_eff / e_total) * 100.0), 1) if e_total > 0.1 else 0.0
+        e_cool_share = round(min(100.0, (e_cool_eff / e_total) * 100.0), 1) if e_total > 0.1 else 0.0
+
+        # HVAC villamos költségek: teljes HVAC (fűtés + hűtés + gépészet) és külön az egyes részterületek
+        if cfg["elec_enabled"] and elec_ft > 0 and e_total > 0.01:
+            hvac_elec_ft = int(round(elec_ft * min(1.0, e_hvac_tot / e_total))) if e_hvac_tot > 0.001 else 0
+            mech_elec_ft = int(round(elec_ft * min(1.0, e_mech_eff / e_total))) if e_mech_eff > 0.001 else 0
+            heat_elec_ft = int(round(elec_ft * min(1.0, e_heat_eff / e_total))) if e_heat_eff > 0.001 else 0
+            cool_elec_ft = int(round(elec_ft * min(1.0, e_cool_eff / e_total))) if e_cool_eff > 0.001 else 0
+        else:
+            hvac_elec_ft = 0
+            mech_elec_ft = 0
+            heat_elec_ft = 0
+            cool_elec_ft = 0
+        non_hvac_elec_ft = max(0, elec_ft - hvac_elec_ft)
+
+        # Fűtés–Hűtés ára: HVAC áram + tűzifa + fűtési gáz
+        hvac_total_ft = hvac_elec_ft + wood_ft + gas_heat_ft
+        # Összesen: teljes rezsi
         bucket_total_ft = gas_ft + elec_ft + wood_ft + water_ft + sewage_ft
+
+        b_month_key = b["key"] if gran == "monthly" else b_start.isoformat()[:7]
+        if gran == "monthly":
+            b_is_claimed = bool(claims_map.get(b_month_key, False)) if pv_mode == "gross" else True
+            if cfg["elec_enabled"] and cfg["elec_export_enabled"] and e_out > 0.05 and pv_mode == "gross":
+                if b_is_claimed:
+                    claimed_months_cnt += 1
+                else:
+                    unclaimed_months_cnt += 1
+        else:
+            b_is_claimed = bool(b_exp_claimed_kwh > 0.001 and b_exp_unclaimed_kwh <= 0.001)
 
         if used_ha and used_manual:
             src_tag = "Hibrid"
@@ -1856,15 +2234,38 @@ def build_energy_costs_report(
 
         series.append({
             "key": b["key"],
+            "month_key": b_month_key,
             "label": b["label"],
             "start_date": b_start.isoformat(),
             "end_date": b_end.isoformat(),
             "gas_m3": round(g_m3, 2),
+            "gas_heating_m3": round(g_heat_m3, 2),
             "gas_cost_ft": gas_ft,
+            "gas_heating_cost_ft": gas_heat_ft,
             "elec_import_kwh": round(e_in, 1),
+            "elec_house_kwh": round(e_house, 1),
+            "elec_total_kwh": round(e_total, 1),
+            "elec_heating_kwh": round(e_heat_eff, 1),
+            "elec_cooling_kwh": round(e_cool_eff, 1),
+            "elec_mech_kwh": round(e_mech_eff, 1),
+            "elec_hvac_total_kwh": round(e_hvac_tot, 1),
+            "elec_other_kwh": round(e_other, 1),
+            "elec_heating_share_pct": e_heat_share,
+            "elec_cooling_share_pct": e_cool_share,
             "elec_export_kwh": round(e_out, 1),
+            "elec_export_claimed_kwh": round(b_exp_claimed_kwh, 1),
+            "elec_export_unclaimed_kwh": round(b_exp_unclaimed_kwh, 1),
+            "elec_export_claimed_ft": b_exp_claimed_ft,
+            "elec_export_unclaimed_ft": b_exp_unclaimed_ft,
+            "export_claimed": b_is_claimed,
             "elec_net_kwh": round(e_in - e_out, 1),
+            "elec_gross_cost_ft": elec_gross_ft,
             "elec_cost_ft": elec_ft,
+            "hvac_elec_cost_ft": hvac_elec_ft,
+            "mech_elec_cost_ft": mech_elec_ft,
+            "heating_elec_cost_ft": heat_elec_ft,
+            "cooling_elec_cost_ft": cool_elec_ft,
+            "non_hvac_elec_cost_ft": non_hvac_elec_ft,
             "elec_export_credit_ft": elec_cred_ft,
             "wood_q": round(wd_q, 2),
             "wood_cost_ft": wood_ft,
@@ -1872,36 +2273,82 @@ def build_energy_costs_report(
             "water_cost_ft": water_ft,
             "sewage_m3": round(s_m3, 2),
             "sewage_cost_ft": sewage_ft,
+            "hvac_total_cost_ft": hvac_total_ft,
             "total_cost_ft": bucket_total_ft,
             "source_tag": src_tag,
         })
 
         tot_gas_m3 += g_m3
+        tot_gas_heat_m3 += g_heat_m3
         tot_elec_in += e_in
+        tot_elec_house += e_house
+        tot_elec_total += e_total
+        tot_elec_heat += e_heat_eff
+        tot_elec_cool += e_cool_eff
+        tot_elec_mech += e_mech_eff
+        tot_elec_hvac += e_hvac_tot
+        tot_elec_other += e_other
         tot_elec_out += e_out
+        tot_exp_claimed_kwh += b_exp_claimed_kwh
+        tot_exp_unclaimed_kwh += b_exp_unclaimed_kwh
         tot_wood_q += wd_q
         tot_water_m3 += w_m3
         tot_sewage_m3 += s_m3
         tot_gas_ft += gas_ft
+        tot_gas_heat_ft += gas_heat_ft
         tot_elec_ft += elec_ft
+        tot_elec_gross_ft += elec_gross_ft
+        tot_hvac_elec_ft += hvac_elec_ft
+        tot_mech_elec_ft += mech_elec_ft
+        tot_heat_elec_ft += heat_elec_ft
+        tot_cool_elec_ft += cool_elec_ft
+        tot_non_hvac_elec_ft += non_hvac_elec_ft
         tot_elec_credit_ft += elec_cred_ft
+        tot_exp_claimed_ft += b_exp_claimed_ft
+        tot_exp_unclaimed_ft += b_exp_unclaimed_ft
         tot_wood_ft += wood_ft
         tot_water_ft += water_ft
         tot_sewage_ft += sewage_ft
+        tot_hvac_total_ft += hvac_total_ft
 
     grand_total_ft = tot_gas_ft + tot_elec_ft + tot_wood_ft + tot_water_ft + tot_sewage_ft
     active_buckets = [x for x in series if x["total_cost_ft"] > 0 or x["source_tag"] != "—"]
     avg_bucket_ft = int(round(grand_total_ft / max(1, len(active_buckets)))) if active_buckets else 0
-
     peak_bucket = max(series, key=lambda x: x["total_cost_ft"]) if series else None
-    gran_labels = {
-        "daily": "Napi bontás (utolsó 30 nap)",
-        "weekly": "Heti bontás (utolsó 12 hét)",
-        "monthly": f"Havi bontás ({period['label']})",
-        "yearly": "Éves bontás",
-    }
 
-    # Szöveges kiértékelés összeállítása
+    if gran == "daily":
+        step_d = max(1, len(buckets))
+        prev_anchor = (win_start - timedelta(days=1)).isoformat()
+        next_candidate = win_end + timedelta(days=step_d)
+        next_anchor = min(today, next_candidate).isoformat()
+        can_go_next = win_end < today
+    elif gran == "weekly":
+        prev_anchor = (win_start - timedelta(days=1)).isoformat()
+        next_candidate = win_end + timedelta(weeks=12)
+        next_anchor = min(today, next_candidate).isoformat()
+        can_go_next = win_end < today
+    elif gran == "monthly":
+        prev_anchor = _shift_year_safe(anchor, -1).isoformat()
+        next_candidate = _shift_year_safe(anchor, 1)
+        next_anchor = min(today, next_candidate).isoformat()
+        cur_bp_start = compute_billing_period(cfg["billing_period_start_month"], cfg["billing_period_start_day"], today)["start_date"]
+        can_go_next = period["start_date"] < cur_bp_start
+    else:
+        prev_anchor = _shift_year_safe(anchor, -3).isoformat()
+        next_anchor = min(today, _shift_year_safe(anchor, 3)).isoformat()
+        can_go_next = win_end.year < today.year
+
+    if is_custom_range:
+        gran_label = f"Egyéni időszak ({win_start_iso} – {win_end_iso})"
+    else:
+        gran_labels = {
+            "daily": f"Napi bontás ({len(buckets)} nap)",
+            "weekly": "Heti bontás (12 hét)",
+            "monthly": f"Havi bontás ({period['label']})",
+            "yearly": "Éves bontás",
+        }
+        gran_label = gran_labels[gran]
+
     cost_shares = [
         ("Földgáz", tot_gas_ft, cfg["gas_enabled"]),
         ("Villamos energia", tot_elec_ft, cfg["elec_enabled"]),
@@ -1917,9 +2364,9 @@ def build_energy_costs_report(
 
     if grand_total_ft > 0:
         paragraphs.append(
-            f"A kiválasztott időszakban ({win_start_iso} – {win_end_iso}, {gran_labels[gran].lower()}) "
-            f"az összesített energiaköltség {grand_total_ft:,} Ft volt, ami aktív időegységenként átlagosan "
-            f"{avg_bucket_ft:,} Ft kiadást jelent.".replace(",", " ")
+            f"A kiválasztott időszakban ({win_start_iso} – {win_end_iso}, {gran_label.lower()}) "
+            f"a teljes rezsi {grand_total_ft:,} Ft volt (ebből Fűtés–Hűtés: {tot_hvac_total_ft:,} Ft), "
+            f"aktív időegységenként átlagosan {avg_bucket_ft:,} Ft kiadással.".replace(",", " ")
         )
         if top_util:
             share_pct = round((top_util[1] / grand_total_ft) * 100.0, 1)
@@ -1937,16 +2384,45 @@ def build_energy_costs_report(
     else:
         paragraphs.append(
             f"A kiválasztott időszakban ({win_start_iso} – {win_end_iso}) még nincs rögzített fogyasztás vagy költség. "
-            f"A korábbi havi óraállások kézi rögzítésével vagy HA mérőentitás kijelölésével a kimutatás azonnal feltöltődik."
+            f"A korábbi havi óraállások kézi rögzítésével vagy HA adatszinkronizálással a kimutatás azonnal feltöltődik."
         )
 
-    if cfg["elec_enabled"] and cfg["elec_export_enabled"] and tot_elec_out > 0.1:
+    tot_elec_heat_share = round(min(100.0, (tot_elec_heat / tot_elec_total) * 100.0), 1) if tot_elec_total > 0.1 else 0.0
+    tot_elec_cool_share = round(min(100.0, (tot_elec_cool / tot_elec_total) * 100.0), 1) if tot_elec_total > 0.1 else 0.0
+    if cfg["elec_enabled"] and (tot_elec_heat > 0.1 or tot_elec_cool > 0.1):
         paragraphs.append(
-            f"Napelemes visszatáplálás ({'szaldó' if pv_mode == 'net' else 'bruttó'} elszámolás): "
-            f"{tot_elec_in:.1f} kWh vételezés mellett {tot_elec_out:.1f} kWh visszatáplálás történt "
-            f"(nettó egyenleg: {tot_elec_in - tot_elec_out:+.1f} kWh, jóváírás: {tot_elec_credit_ft:,} Ft).".replace(",", " ")
+            f"A mért villamos energia felhasználásból ({tot_elec_total:.1f} kWh összesen) "
+            f"{tot_elec_heat:.1f} kWh fordult fűtésre ({tot_elec_heat_share:.1f}%), "
+            f"{tot_elec_cool:.1f} kWh hűtésre ({tot_elec_cool_share:.1f}%), "
+            f"HVAC gépészetre {tot_elec_mech:.1f} kWh ({tot_mech_elec_ft:,} Ft), míg az egyéb háztartási fogyasztás {tot_elec_other:.1f} kWh volt "
+            f"(teljes HVAC áramköltség: {tot_hvac_elec_ft:,} Ft).".replace(",", " ")
         )
-        highlights.append(f"PV visszatáplálás: {tot_elec_out:.1f} kWh (jóváírás: {tot_elec_credit_ft:,} Ft)".replace(",", " "))
+        highlights.append(f"Fűtési áram: {tot_elec_heat:.1f} kWh ({tot_elec_heat_share:.1f}%)")
+        if tot_elec_cool > 0.1:
+            highlights.append(f"Hűtési áram: {tot_elec_cool:.1f} kWh ({tot_elec_cool_share:.1f}%)")
+
+    if cfg["elec_enabled"] and cfg["elec_export_enabled"] and tot_elec_out > 0.1:
+        if pv_mode == "gross":
+            paragraphs.append(
+                f"Napelemes visszatáplálás (havi bruttó elszámolás): {tot_elec_in:.1f} kWh vételezés mellett "
+                f"{tot_elec_out:.1f} kWh visszatáplálás történt — ebből visszaigényelve: "
+                f"{tot_exp_claimed_kwh:.1f} kWh ({tot_exp_claimed_ft:,} Ft), "
+                f"nem visszaigényelve: {tot_exp_unclaimed_kwh:.1f} kWh ({tot_exp_unclaimed_ft:,} Ft).".replace(",", " ")
+            )
+            highlights.append(
+                f"PV visszaigényelve: {tot_exp_claimed_kwh:.1f} kWh ({tot_exp_claimed_ft:,} Ft)".replace(",", " ")
+            )
+            if tot_exp_unclaimed_kwh > 0.1:
+                highlights.append(
+                    f"PV nem igényelve: {tot_exp_unclaimed_kwh:.1f} kWh ({tot_exp_unclaimed_ft:,} Ft)".replace(",", " ")
+                )
+        else:
+            paragraphs.append(
+                f"Napelemes visszatáplálás (szaldó elszámolás): {tot_elec_in:.1f} kWh vételezés mellett "
+                f"{tot_elec_out:.1f} kWh visszatáplálás történt (nettó egyenleg: {tot_elec_in - tot_elec_out:+.1f} kWh, "
+                f"jóváírás: {tot_elec_credit_ft:,} Ft).".replace(",", " ")
+            )
+            highlights.append(f"PV visszatáplálás: {tot_elec_out:.1f} kWh (jóváírás: {tot_elec_credit_ft:,} Ft)".replace(",", " "))
 
     if cfg["gas_enabled"] and summary["gas"]["tier_active"]:
         g_sum = summary["gas"]
@@ -1965,30 +2441,73 @@ def build_energy_costs_report(
     return {
         "status": "ok",
         "granularity": gran,
-        "granularity_label": gran_labels[gran],
+        "granularity_label": gran_label,
         "window_start": win_start_iso,
         "window_end": win_end_iso,
         "window_label": f"{win_start_iso} → {win_end_iso}",
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "billing_period": period,
+        "navigation": {
+            "anchor_date": anchor.isoformat(),
+            "prev_anchor": prev_anchor,
+            "next_anchor": next_anchor,
+            "can_go_next": bool(can_go_next),
+            "is_custom_range": is_custom_range,
+        },
         "settings_snapshot": {
             "gas_enabled": bool(cfg["gas_enabled"]),
             "elec_enabled": bool(cfg["elec_enabled"]),
             "elec_export_enabled": bool(cfg["elec_export_enabled"]),
             "elec_pv_billing_mode": pv_mode,
+            "elec_export_price_ft_per_kwh": export_unit_ft,
             "wood_enabled": bool(cfg["wood_enabled"]),
             "water_enabled": bool(cfg["water_enabled"]),
             "sewage_enabled": bool(cfg["sewage_enabled"]),
             "sewage_mode": cfg["sewage_mode"],
             "tiered_pricing_enabled": bool(cfg["tiered_pricing_enabled"]),
         },
+        "export_claims_summary": {
+            "pv_billing_mode": pv_mode,
+            "export_enabled": bool(cfg["elec_enabled"] and cfg["elec_export_enabled"]),
+            "export_price_ft_per_kwh": export_unit_ft,
+            "claimed_kwh": round(tot_exp_claimed_kwh, 1),
+            "claimed_ft": int(tot_exp_claimed_ft),
+            "unclaimed_kwh": round(tot_exp_unclaimed_kwh, 1),
+            "unclaimed_ft": int(tot_exp_unclaimed_ft),
+            "total_export_kwh": round(tot_elec_out, 1),
+            "total_potential_ft": int(tot_exp_claimed_ft + tot_exp_unclaimed_ft),
+            "claimed_months_count": int(claimed_months_cnt),
+            "unclaimed_months_count": int(unclaimed_months_cnt),
+            "claims_map": claims_map,
+        },
         "totals": {
             "gas_m3": round(tot_gas_m3, 2),
+            "gas_heating_m3": round(tot_gas_heat_m3, 2),
             "gas_cost_ft": int(tot_gas_ft),
+            "gas_heating_cost_ft": int(tot_gas_heat_ft),
             "elec_import_kwh": round(tot_elec_in, 1),
+            "elec_house_kwh": round(tot_elec_house, 1),
+            "elec_total_kwh": round(tot_elec_total, 1),
+            "elec_heating_kwh": round(tot_elec_heat, 1),
+            "elec_cooling_kwh": round(tot_elec_cool, 1),
+            "elec_mech_kwh": round(tot_elec_mech, 1),
+            "elec_hvac_total_kwh": round(tot_elec_hvac, 1),
+            "elec_other_kwh": round(tot_elec_other, 1),
+            "elec_heating_share_pct": tot_elec_heat_share,
+            "elec_cooling_share_pct": tot_elec_cool_share,
             "elec_export_kwh": round(tot_elec_out, 1),
+            "elec_export_claimed_kwh": round(tot_exp_claimed_kwh, 1),
+            "elec_export_unclaimed_kwh": round(tot_exp_unclaimed_kwh, 1),
+            "elec_export_claimed_ft": int(tot_exp_claimed_ft),
+            "elec_export_unclaimed_ft": int(tot_exp_unclaimed_ft),
             "elec_net_kwh": round(tot_elec_in - tot_elec_out, 1),
+            "elec_gross_cost_ft": int(tot_elec_gross_ft),
             "elec_cost_ft": int(tot_elec_ft),
+            "hvac_elec_cost_ft": int(tot_hvac_elec_ft),
+            "mech_elec_cost_ft": int(tot_mech_elec_ft),
+            "heating_elec_cost_ft": int(tot_heat_elec_ft),
+            "cooling_elec_cost_ft": int(tot_cool_elec_ft),
+            "non_hvac_elec_cost_ft": int(tot_non_hvac_elec_ft),
             "elec_export_credit_ft": int(tot_elec_credit_ft),
             "wood_q": round(tot_wood_q, 2),
             "wood_cost_ft": int(tot_wood_ft),
@@ -1996,6 +2515,7 @@ def build_energy_costs_report(
             "water_cost_ft": int(tot_water_ft),
             "sewage_m3": round(tot_sewage_m3, 2),
             "sewage_cost_ft": int(tot_sewage_ft),
+            "hvac_total_cost_ft": int(tot_hvac_total_ft),
             "grand_total_ft": int(grand_total_ft),
             "avg_per_bucket_ft": int(avg_bucket_ft),
             "buckets_count": len(series),
@@ -2220,6 +2740,7 @@ def save_energy_cost_settings(payload: EnergyCostSettingsPayload) -> Dict[str, A
         new_cfg = load_energy_cost_settings(conn)
         sync_energy_costs_to_roi_settings(conn, new_cfg)
         conn.commit()
+        _HEADER_RATING_CACHE["ts"] = 0.0
         return {"status": "ok", "settings": new_cfg}
     finally:
         conn.close()
@@ -2323,6 +2844,7 @@ def save_meter_config(payload: MeterConfigPayload) -> Dict[str, Any]:
         new_cfg = load_energy_cost_settings(conn)
         sync_energy_costs_to_roi_settings(conn, new_cfg)
         conn.commit()
+        _HEADER_RATING_CACHE["ts"] = 0.0
         alerts = compute_dictation_alerts(conn, cfg=new_cfg)
         return {
             "status": "ok",
@@ -2382,12 +2904,13 @@ def add_meter_reading(payload: MeterReadingCreatePayload) -> Dict[str, Any]:
     conn = get_db()
     try:
         ensure_energy_cost_tables(conn)
+        exp_claimed_flag = 1 if (utype == "elec_export" and payload.export_claimed) else 0
         cur = conn.execute(
             """
             INSERT INTO utility_meter_readings (
                 utility_type, reading_date, ts_epoch, reading_value,
-                unit, source, is_meter_reset, note, created_at
-            ) VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?)
+                unit, source, is_meter_reset, note, created_at, export_claimed
+            ) VALUES (?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?)
             """,
             (
                 utype,
@@ -2398,9 +2921,13 @@ def add_meter_reading(payload: MeterReadingCreatePayload) -> Dict[str, Any]:
                 1 if payload.is_meter_reset else 0,
                 (payload.note or "").strip(),
                 now_str,
+                exp_claimed_flag,
             ),
         )
-        conn.commit()
+        if utype == "elec_export" and exp_claimed_flag:
+            set_monthly_export_claim(conn, date_iso[:7], True, note=(payload.note or "").strip())
+        else:
+            conn.commit()
         return {"status": "ok", "id": cur.lastrowid}
     finally:
         conn.close()
@@ -2494,8 +3021,372 @@ def delete_wood_log(log_id: int) -> Dict[str, Any]:
 def get_energy_costs_report(
     granularity: str = Query("monthly"),
     anchor_date: Optional[str] = Query(None),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    days: Optional[int] = Query(None),
 ) -> Dict[str, Any]:
-    return build_energy_costs_report(granularity=granularity, anchor_date_str=anchor_date)
+    return build_energy_costs_report(
+        granularity=granularity,
+        anchor_date_str=anchor_date,
+        start_date_str=start_date,
+        end_date_str=end_date,
+        days=days,
+    )
+
+
+@router.get("/energy-costs/export-claims")
+def get_export_claims() -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        return {"status": "ok", "claims": load_monthly_export_claims(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/energy-costs/export-claims")
+def save_export_claim(payload: MonthlyExportClaimPayload) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        res = set_monthly_export_claim(conn, payload.month_key, payload.claimed, payload.note)
+        return {"status": "ok", "claim": res, "claims": load_monthly_export_claims(conn)}
+    finally:
+        conn.close()
+
+
+@router.get("/energy-costs/sync/backups")
+def get_sync_backups(limit: int = Query(10)) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        return {"status": "ok", "backups": list_sync_backups(conn, limit=limit)}
+    finally:
+        conn.close()
+
+
+@router.post("/energy-costs/sync/ha-lts")
+def run_ha_lts_sync(payload: HaLtsSyncPayload) -> Dict[str, Any]:
+    try:
+        res = sync_from_ha_lts(
+            days_back=payload.days_back,
+            mode=payload.mode,
+            start_date_str=payload.start_date,
+            end_date_str=payload.end_date,
+            utilities=payload.utilities,
+        )
+        _HEADER_RATING_CACHE["ts"] = 0.0
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.post("/energy-costs/sync/restore")
+def run_sync_restore(payload: SyncRestorePayload) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        res = restore_sync_backup(conn, backup_id=payload.backup_id)
+        _HEADER_RATING_CACHE["ts"] = 0.0
+        res["backups"] = list_sync_backups(conn, limit=10)
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/energy-costs/anomalies")
+def get_daily_anomalies(
+    limit: int = Query(100),
+    multiplier: float = Query(4.0),
+) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        return detect_daily_anomalies(conn, limit=limit, multiplier=multiplier)
+    finally:
+        conn.close()
+
+
+@router.post("/energy-costs/anomalies/approve")
+def post_approve_anomaly(payload: AnomalyApprovePayload) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        res = approve_anomaly(
+            conn,
+            date_str=payload.date_str,
+            col=payload.col,
+            value=payload.value,
+            note=payload.note,
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/energy-costs/anomalies/unapprove")
+def post_unapprove_anomaly(payload: AnomalyApprovePayload) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        return unapprove_anomaly(conn, date_str=payload.date_str, col=payload.col)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/energy-costs/daily-record")
+def fetch_daily_record(date_str: str = Query(...)) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        return get_daily_record(conn, date_str)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/energy-costs/daily-record")
+def save_daily_record(payload: DailyRecordUpdatePayload) -> Dict[str, Any]:
+    conn = get_db()
+    try:
+        res = update_daily_record(conn, payload.date_str, payload.values, make_backup=True)
+        _HEADER_RATING_CACHE["ts"] = 0.0
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/energy-costs/daily-record/sync-ha")
+def sync_single_daily_record_ha(payload: SingleDaySyncPayload) -> Dict[str, Any]:
+    try:
+        sync_res = sync_single_day_from_ha_lts(payload.date_str)
+        _HEADER_RATING_CACHE["ts"] = 0.0
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+    conn = get_db()
+    try:
+        rec = get_daily_record(conn, payload.date_str)
+        rec["sync"] = sync_res
+        return rec
+    finally:
+        conn.close()
+
+
+
+
+def _compute_current_month_usage(
+    conn: sqlite3.Connection,
+    cfg: Dict[str, Any],
+    ref_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    Kiszámítja az aktuális naptári hónap (1. napjától máig) energiafelhasználását
+    kizárólag a bekapcsolt/monitorozott közművekre, hibrid (HA + kézi) logikával, duplaszámolás nélkül.
+    """
+    ensure_telemetry_tables(conn)
+    today = ref_date or date.today()
+    m_start_dt = date(today.year, today.month, 1)
+    m_start = m_start_dt.isoformat()
+    m_end = today.isoformat()
+
+    ha_m = _query_ha_period_totals(conn, m_start, m_end)
+
+    # Fűtési áram (ac + direct vagy hvac) az aktuális hónapra
+    r_cols = {c[1] for c in conn.execute("PRAGMA table_info(daily_energy_rollup)").fetchall()}
+    ac_expr = "COALESCE(SUM(ac_elec_kwh), 0.0)" if "ac_elec_kwh" in r_cols else "0.0"
+    dir_expr = "COALESCE(SUM(direct_elec_kwh), 0.0)" if "direct_elec_kwh" in r_cols else "0.0"
+    hvac_expr = "COALESCE(SUM(hvac_elec_kwh), 0.0)" if "hvac_elec_kwh" in r_cols else "0.0"
+    h_row = conn.execute(
+        f"SELECT {ac_expr} AS ac_k, {dir_expr} AS dir_k, {hvac_expr} AS hvac_k FROM daily_energy_rollup WHERE date_str >= ? AND date_str <= ?",
+        (m_start, m_end),
+    ).fetchone()
+    if h_row:
+        ac_dir_k = float(h_row["ac_k"] or 0.0) + float(h_row["dir_k"] or 0.0)
+        elec_heat_kwh = ac_dir_k if ac_dir_k > 0.001 else float(h_row["hvac_k"] or 0.0)
+    else:
+        elec_heat_kwh = 0.0
+
+    def _hybrid_month(utype: str, ha_val: float, ha_col: str) -> float:
+        sm = _norm_source_mode(cfg.get(f"{utype}_source_mode"), "hybrid")
+        if sm == "ha":
+            return max(0.0, float(ha_val or 0.0))
+        if sm == "manual":
+            md = _distribute_manual_readings_to_days(conn, utype, m_start_dt, today, cutoff_date=None)
+            return max(0.0, sum(md.values()))
+        # hybrid: ha a hónapban van HA mérés, akkor csak a HA indulása előtti kézi napokat adjuk hozzá
+        first_ha = _find_ha_first_date(conn, ha_col, m_start, m_end)
+        md = _distribute_manual_readings_to_days(conn, utype, m_start_dt, today, cutoff_date=first_ha)
+        return max(0.0, float(ha_val or 0.0) + sum(md.values()))
+
+    use_elec_meter = ha_m["elec_meter_kwh"] > 0.01
+    elec_ha_col = "elec_meter_kwh" if use_elec_meter else "grid_import_kwh"
+    elec_ha_val = ha_m["elec_meter_kwh"] if use_elec_meter else ha_m["grid_import_kwh"]
+
+    use_exp_meter = ha_m["elec_export_meter_kwh"] > 0.01
+    exp_ha_col = "elec_export_meter_kwh" if use_exp_meter else "grid_export_kwh"
+    exp_ha_val = ha_m["elec_export_meter_kwh"] if use_exp_meter else ha_m["grid_export_kwh"]
+
+    gas_m3 = _hybrid_month("gas", ha_m["gas_m3"], "gas_consumed_m3") if cfg["gas_enabled"] else 0.0
+    elec_import_kwh = _hybrid_month("elec", elec_ha_val, elec_ha_col) if cfg["elec_enabled"] else 0.0
+    elec_house_kwh = max(0.0, float(ha_m["house_consumed_kwh"] or 0.0)) if cfg["elec_enabled"] else 0.0
+    elec_total_kwh = max(elec_house_kwh, elec_import_kwh) if cfg["elec_enabled"] else 0.0
+    elec_export_kwh = (
+        _hybrid_month("elec_export", exp_ha_val, exp_ha_col)
+        if (cfg["elec_enabled"] and cfg["elec_export_enabled"])
+        else 0.0
+    )
+    water_m3 = _hybrid_month("water", ha_m["water_m3"], "water_consumed_m3") if cfg["water_enabled"] else 0.0
+    if cfg["sewage_enabled"]:
+        if cfg["sewage_mode"] == "water_mirror":
+            sewage_m3 = _hybrid_month("water", ha_m["water_m3"], "water_consumed_m3")
+        else:
+            sewage_m3 = _hybrid_month("sewage", ha_m["sewage_m3"], "sewage_consumed_m3")
+    else:
+        sewage_m3 = 0.0
+
+    wood_q = 0.0
+    if cfg["wood_enabled"]:
+        w_row = conn.execute(
+            "SELECT COALESCE(SUM(equivalent_kg), 0.0) AS kg FROM wood_consumption_logs WHERE log_date >= ? AND log_date <= ?",
+            (m_start, m_end),
+        ).fetchone()
+        wood_q = float((w_row["kg"] or 0.0) / 100.0) if w_row else 0.0
+        if wood_q <= 0.001 and cfg["wood_source_mode"] in ("ha", "auto", "hybrid"):
+            wood_lhv = max(1.5, float(cfg.get("wood_lhv_kwh_per_kg") or 4.0))
+            wood_eff = max(0.35, float(cfg.get("wood_boiler_eff_pct") or 75.0) / 100.0)
+            ukwh_q = 100.0 * wood_lhv * wood_eff
+            ha_wh = max(0.0, float(ha_m["heating_delivered_kwh"] or 0.0) - float(ha_m["gas_thermal_kwh"] or 0.0))
+            if ukwh_q > 1.0 and ha_wh > 0.1:
+                wood_q = ha_wh / ukwh_q
+
+    # Csak a bekapcsolt/monitorozott közművek kerülnek a fejléc listába
+    items: List[Dict[str, Any]] = []
+    if cfg["elec_enabled"]:
+        items.append({
+            "key": "elec",
+            "icon": "⚡",
+            "label": "Áram",
+            "value": round(elec_total_kwh, 1),
+            "unit": "kWh",
+            "import_kwh": round(elec_import_kwh, 1),
+            "heating_kwh": round(elec_heat_kwh, 1),
+            "export_kwh": round(elec_export_kwh, 1) if cfg["elec_export_enabled"] else None,
+        })
+    if cfg["gas_enabled"]:
+        items.append({
+            "key": "gas",
+            "icon": "🔥",
+            "label": "Gáz",
+            "value": round(gas_m3, 1),
+            "unit": "m³",
+        })
+    if cfg["wood_enabled"]:
+        items.append({
+            "key": "wood",
+            "icon": "🪵",
+            "label": "Fa",
+            "value": round(wood_q, 1),
+            "unit": "q",
+        })
+    if cfg["water_enabled"]:
+        items.append({
+            "key": "water",
+            "icon": "💧",
+            "label": "Víz",
+            "value": round(water_m3, 1),
+            "unit": "m³",
+        })
+    if cfg["sewage_enabled"]:
+        items.append({
+            "key": "sewage",
+            "icon": "🚰",
+            "label": "Szennyvíz",
+            "value": round(sewage_m3, 1),
+            "unit": "m³",
+        })
+
+    return {
+        "month_key": m_start[:7],
+        "start_date": m_start,
+        "end_date": m_end,
+        "gas_enabled": bool(cfg["gas_enabled"]),
+        "gas_m3": round(gas_m3, 2),
+        "elec_enabled": bool(cfg["elec_enabled"]),
+        "elec_kwh": round(elec_total_kwh, 1),
+        "elec_import_kwh": round(elec_import_kwh, 1),
+        "elec_house_kwh": round(elec_house_kwh, 1),
+        "elec_heating_kwh": round(elec_heat_kwh, 1),
+        "elec_export_enabled": bool(cfg["elec_enabled"] and cfg["elec_export_enabled"]),
+        "elec_export_kwh": round(elec_export_kwh, 1),
+        "wood_enabled": bool(cfg["wood_enabled"]),
+        "wood_q": round(wood_q, 2),
+        "water_enabled": bool(cfg["water_enabled"]),
+        "water_m3": round(water_m3, 2),
+        "sewage_enabled": bool(cfg["sewage_enabled"]),
+        "sewage_mode": cfg["sewage_mode"],
+        "sewage_m3": round(sewage_m3, 2),
+        "items": items,
+    }
+
+
+def _get_cached_energy_rating(ttl_sec: float = 60.0) -> Optional[Dict[str, Any]]:
+    """Könnyű, 60 másodperces gyorsítótárazott energetikai besorolás lekérés a fejléchez."""
+    now = time.monotonic()
+    if _HEADER_RATING_CACHE["data"] is not None and (now - float(_HEADER_RATING_CACHE["ts"])) < ttl_sec:
+        return _HEADER_RATING_CACHE["data"]
+
+    try:
+        from web_ui.dashboard.analysis_routes import get_building_energy_analysis
+
+        an = get_building_energy_analysis(recalc=False)
+        rat = (an or {}).get("rating") or {}
+        ov = rat.get("overall") or {}
+        env = rat.get("envelope_only") or {}
+        if ov.get("code"):
+            res = {
+                "code": str(ov.get("code")),
+                "color": str(ov.get("color") or "#10b981"),
+                "label": str(ov.get("label") or ""),
+                "specific_primary_kwh_m2y": rat.get("specific_primary_kwh_m2y"),
+                "envelope_code": str(env.get("code") or ""),
+            }
+            _HEADER_RATING_CACHE["ts"] = now
+            _HEADER_RATING_CACHE["data"] = res
+            return res
+    except Exception:
+        pass
+    return _HEADER_RATING_CACHE["data"]
+
+
+@router.get("/energy-costs/header-status")
+def get_header_status() -> Dict[str, Any]:
+    """
+    A felső fejlécsáv adatai egyetlen gyors hívásban:
+    - Épület energetikai besorolása (A+++..I)
+    - Aktuális havi teljes energiafelhasználás (csak a bekapcsolt/monitorozott közművekre)
+    - Aktuális havi diktálási figyelmeztetések
+    """
+    conn = get_db()
+    try:
+        cfg = load_energy_cost_settings(conn)
+        current_month = _compute_current_month_usage(conn, cfg)
+        dictation = compute_dictation_alerts(conn, cfg=cfg)
+    finally:
+        conn.close()
+
+    rating = _get_cached_energy_rating()
+    return {
+        "status": "ok",
+        "rating": rating,
+        "current_month": current_month,
+        "dictation": dictation,
+    }
 
 
 @router.get("/energy-costs/summary")
@@ -2614,6 +3505,16 @@ def get_energy_costs_summary() -> Dict[str, Any]:
                 "SELECT * FROM wood_consumption_logs ORDER BY log_date DESC, ts_epoch DESC, id DESC LIMIT 80"
             ).fetchall()
         ]
+        claims_map = load_monthly_export_claims(conn)
+        period_claimed_export_kwh = _compute_period_claimed_export_kwh(
+            conn=conn,
+            cfg=cfg,
+            period_start_iso=period["start_date"],
+            period_end_iso=period["end_date"],
+            ha_export_col=ha_exp_col,
+            claims_map=claims_map,
+        )
+        sync_backups = list_sync_backups(conn, limit=10)
     finally:
         conn.close()
 
@@ -2646,6 +3547,7 @@ def get_energy_costs_summary() -> Dict[str, Any]:
         total_days=period["total_days"],
         months_elapsed=period["months_elapsed"],
         export_measured_kwh=elec_exp_hyb["measured_total"] if cfg["elec_export_enabled"] else 0.0,
+        export_claimed_kwh=period_claimed_export_kwh,
     )
     elec_summary["enabled"] = bool(cfg["elec_enabled"])
     elec_summary["source_mode"] = cfg["elec_source_mode"]
@@ -2837,9 +3739,16 @@ def get_energy_costs_summary() -> Dict[str, Any]:
     )
     monthly_avg_ft = int(round(grand_total_ft / max(0.25, period["months_elapsed"]))) if grand_total_ft > 0 else 0
 
+    _conn_cm = get_db()
+    try:
+        current_month_usage = _compute_current_month_usage(_conn_cm, cfg)
+    finally:
+        _conn_cm.close()
+
     return {
         "status": "ok",
         "period": period,
+        "current_month": current_month_usage,
         "settings": cfg,
         "totals": {
             "grand_total_ft": int(grand_total_ft),
@@ -2859,6 +3768,8 @@ def get_energy_costs_summary() -> Dict[str, Any]:
         "ha_live": ha_live,
         "dictation": dictation,
         "available_ha_entities": available_entities,
+        "export_claims": claims_map,
+        "sync_backups": sync_backups,
         "readings": all_readings,
         "wood_logs": all_wood_logs,
     }

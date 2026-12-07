@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import hashlib
+import hmac
 import inspect
 import json
 import logging
@@ -219,7 +222,70 @@ def _read_app_version() -> str:
                     return v
     except Exception:
         pass
-    return "v0.3.2"
+    return "v0.4.0"
+
+
+def _derive_mqtt_cipher_key() -> bytes:
+    seed_parts = [
+        "energetics_monitor_mqtt_pwd_v1",
+        os.path.abspath(BASE_DIR),
+        os.path.abspath(DB_PATH),
+    ]
+    for env_key in ("ENERGY_MQTT_SECRET", "ENERGY_SESSION_SECRET", "SECRET_KEY"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            seed_parts.append(val)
+    return hashlib.sha256("|".join(seed_parts).encode("utf-8")).digest()
+
+
+def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        block = hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(out[:length])
+
+
+def encrypt_mqtt_password(plaintext: str) -> str:
+    """Titkosítja az MQTT jelszót adatbázisbeli tároláshoz (enc:v1:<b64>)."""
+    if not plaintext:
+        return ""
+    if plaintext.startswith("enc:v1:"):
+        return plaintext
+    key = _derive_mqtt_cipher_key()
+    nonce = os.urandom(12)
+    raw = plaintext.encode("utf-8")
+    ks = _keystream(key, nonce, len(raw))
+    cipher = bytes(a ^ b for a, b in zip(raw, ks))
+    tag = hmac.new(key, b"v1" + nonce + cipher, hashlib.sha256).digest()[:16]
+    token = base64.urlsafe_b64encode(nonce + cipher + tag).decode("ascii")
+    return f"enc:v1:{token}"
+
+
+def decrypt_mqtt_password(stored_val: str):
+    """Visszafejti a titkosított MQTT jelszót. Visszatér: (jelszó, hiba_történt_e)."""
+    if not stored_val:
+        return "", False
+    if not stored_val.startswith("enc:v1:"):
+        return stored_val, False
+    try:
+        blob = base64.urlsafe_b64decode(stored_val[7:].encode("ascii"))
+        if len(blob) < 12 + 16:
+            return "", True
+        nonce = blob[:12]
+        tag = blob[-16:]
+        cipher = blob[12:-16]
+        key = _derive_mqtt_cipher_key()
+        expected_tag = hmac.new(key, b"v1" + nonce + cipher, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected_tag):
+            return "", True
+        ks = _keystream(key, nonce, len(cipher))
+        plain = bytes(a ^ b for a, b in zip(cipher, ks)).decode("utf-8")
+        return plain, False
+    except Exception:
+        return "", True
 
 
 def _get_db() -> sqlite3.Connection:
@@ -357,13 +423,18 @@ def load_mqtt_config(include_secret: bool = False) -> Dict[str, Any]:
         broker_port = 1883
     broker_port = max(1, min(65535, broker_port))
 
-    stored_pwd = str(raw.get("password") or "")
+    raw_pwd_db = str(raw.get("password") or "")
+    decrypted_pwd, decrypt_err = decrypt_mqtt_password(raw_pwd_db)
+    if decrypt_err:
+        logger.error("MQTT jelszó visszafejtési hiba az adatbázisban — add meg újra a jelszót a HA Publikálás fülön.")
+
     cfg = {
         "enabled": bool(raw.get("enabled", 0)),
         "broker_host": str(raw.get("broker_host") or "").strip(),
         "broker_port": broker_port,
         "username": str(raw.get("username") or "").strip(),
-        "has_password": bool(stored_pwd),
+        "has_password": bool(decrypted_pwd) or bool(raw_pwd_db),
+        "password_decrypt_error": decrypt_err,
         "use_tls": bool(raw.get("use_tls", 0)),
         "discovery_prefix": discovery_prefix,
         "entity_prefix": entity_prefix,
@@ -374,7 +445,7 @@ def load_mqtt_config(include_secret: bool = False) -> Dict[str, Any]:
         "updated_at": str(raw.get("updated_at") or ""),
     }
     if include_secret:
-        cfg["password"] = stored_pwd
+        cfg["password"] = decrypted_pwd
     return cfg
 
 
@@ -452,7 +523,7 @@ def save_mqtt_config(payload: Dict[str, Any]) -> Dict[str, Any]:
                 broker_host,
                 broker_port,
                 username,
-                password,
+                encrypt_mqtt_password(password),
                 1 if use_tls else 0,
                 discovery_prefix,
                 entity_prefix,
@@ -466,6 +537,14 @@ def save_mqtt_config(payload: Dict[str, Any]) -> Dict[str, Any]:
     finally:
         conn.close()
 
+    logger.info(
+        "MQTT publikálási beállítások mentve (enabled=%s, broker=%s:%s, tls=%s, prefix=%s)",
+        enabled,
+        broker_host or "-",
+        broker_port,
+        use_tls,
+        entity_prefix,
+    )
     _publisher_singleton.on_config_updated(prev)
     return load_mqtt_config(include_secret=False)
 
@@ -1006,6 +1085,13 @@ def _collect_costs_group(summary_cache: Optional[Dict[str, Any]] = None, header_
             ).fetchone()
             month_wood_log_ft = _safe_float(r_mo[0] if r_mo else 0.0, 0.0)
 
+        m_elec_rollup = 0.0
+        m_gas_rollup = 0.0
+        m_gas_heat_rollup = 0.0
+        m_water_rollup = 0.0
+        m_sew_rollup = 0.0
+        m_wood_th_rollup = 0.0
+
         if "daily_energy_rollup" in tables:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(daily_energy_rollup)").fetchall()}
             date_col = "date_str" if "date_str" in cols else ("day_date" if "day_date" in cols else ("date" if "date" in cols else None))
@@ -1049,12 +1135,6 @@ def _collect_costs_group(summary_cache: Optional[Dict[str, Any]] = None, header_
                     f"SELECT * FROM daily_energy_rollup WHERE {date_col} LIKE ?",
                     (f"{month_prefix}%",),
                 ).fetchall()
-                m_elec_rollup = 0.0
-                m_gas_rollup = 0.0
-                m_gas_heat_rollup = 0.0
-                m_water_rollup = 0.0
-                m_sew_rollup = 0.0
-                m_wood_th_rollup = 0.0
 
                 for mr in m_rows:
                     md = dict(mr)
@@ -1278,7 +1358,28 @@ class MqttPublisherService:
         self._conn_sig: Optional[Tuple[Any, ...]] = None
         self._published_discovery_keys: set = set()
         self._last_error: str = ""
+        self._last_error_at: str = ""
+        self._last_success_at: str = ""
+        self._last_success_count: int = 0
+        self._recent_events: List[Dict[str, str]] = []
         self._last_values: Dict[str, Any] = {}
+
+    def _record_event(self, level: str, message: str) -> None:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        lvl = level.upper()
+        self._recent_events.append({"ts": ts, "level": lvl, "message": message})
+        if len(self._recent_events) > 20:
+            self._recent_events = self._recent_events[-20:]
+        if lvl == "ERROR":
+            self._last_error = message
+            self._last_error_at = ts
+            logger.error("MQTT publikálás: %s", message)
+        elif lvl == "WARN":
+            self._last_error = message
+            self._last_error_at = ts
+            logger.warning("MQTT publikálás: %s", message)
+        else:
+            logger.info("MQTT publikálás: %s", message)
 
     def _build_client(self, client_id: str) -> Any:
         if hasattr(mqtt, "CallbackAPIVersion"):
@@ -1333,10 +1434,10 @@ class MqttPublisherService:
 
     def _ensure_connected(self, cfg: Dict[str, Any]) -> bool:
         if not PAHO_AVAILABLE:
-            self._last_error = "A paho-mqtt csomag nincs telepítve (pip install paho-mqtt)."
+            self._record_event("ERROR", "A paho-mqtt csomag nincs telepítve (pip install paho-mqtt).")
             return False
         if not cfg.get("broker_host"):
-            self._last_error = "Nincs megadva MQTT bróker cím."
+            self._record_event("WARN", "Nincs megadva MQTT bróker cím.")
             return False
 
         sig = (
@@ -1372,6 +1473,7 @@ class MqttPublisherService:
                 if ok:
                     self._connected = True
                     self._last_error = ""
+                    logger.info("MQTT bróker kapcsolódva (%s:%s)", cfg["broker_host"], cfg["broker_port"])
                     try:
                         client.publish(status_topic, payload="online", qos=1, retain=True)
                     except Exception:
@@ -1382,7 +1484,10 @@ class MqttPublisherService:
                 connect_evt.set()
 
             def _on_disconnect(*args: Any, **kwargs: Any) -> None:
+                was_conn = self._connected
                 self._connected = False
+                if was_conn:
+                    logger.warning("MQTT bróker kapcsolat bontva (%s:%s)", cfg["broker_host"], cfg["broker_port"])
 
             client.on_connect = _on_connect
             client.on_disconnect = _on_disconnect
@@ -1391,8 +1496,8 @@ class MqttPublisherService:
             connect_evt.wait(timeout=5.0)
 
             if not self._connected:
-                err_msg = connect_err.get("msg") or "Időtúllépés az MQTT brókerhez csatlakozáskor (5 mp)."
-                self._last_error = err_msg
+                err_msg = connect_err.get("msg") or f"Időtúllépés az MQTT brókerhez csatlakozáskor ({cfg['broker_host']}:{cfg['broker_port']}, 5 mp)."
+                self._record_event("ERROR", err_msg)
                 try:
                     client.loop_stop()
                     client.disconnect()
@@ -1405,9 +1510,8 @@ class MqttPublisherService:
             self._published_discovery_keys = set()
             return True
         except Exception as exc:
-            self._last_error = str(exc)
             self._connected = False
-            logger.warning("MQTT csatlakozási hiba: %s", exc)
+            self._record_event("ERROR", f"Kapcsolódási hiba ({cfg['broker_host']}:{cfg['broker_port']}): {exc}")
             return False
 
     def _disconnect_locked(self) -> None:
@@ -1515,6 +1619,7 @@ class MqttPublisherService:
                 self._client.publish(self._discovery_topic(cfg, tdef), payload="", qos=1, retain=True)
                 cleared += 1
             self._published_discovery_keys = set()
+            self._record_event("INFO", f"{cleared} MQTT Discovery entitás eltávolítva a brókerről.")
             return {"ok": True, "cleared": cleared, "message": f"{cleared} MQTT Discovery entitás eltávolítva a brókerről."}
 
     def publish_topics(
@@ -1616,6 +1721,11 @@ class MqttPublisherService:
 
             if published_keys:
                 _save_last_sent_map(last_sent)
+                self._last_success_at = now_iso
+                self._last_success_count = len(published_keys)
+                if force_all or only_topic_key:
+                    preview = ", ".join(published_keys[:5]) + ("..." if len(published_keys) > 5 else "")
+                    self._record_event("INFO", f"{len(published_keys)} topic kiküldve ({preview}).")
 
             return {
                 "ok": True,
@@ -1657,6 +1767,11 @@ class MqttPublisherService:
             "enabled": cfg["enabled"],
             "connected": self._connected,
             "last_error": self._last_error,
+            "last_error_at": self._last_error_at,
+            "last_success_at": self._last_success_at,
+            "last_success_count": self._last_success_count,
+            "password_decrypt_error": cfg.get("password_decrypt_error", False),
+            "recent_events": list(reversed(self._recent_events[-10:])),
             "availability_topic": self._status_topic(cfg),
             "groups": GROUP_META,
             "topics": topics_out,

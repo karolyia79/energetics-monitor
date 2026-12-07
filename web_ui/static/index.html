@@ -230,6 +230,7 @@
         }
         .log-err { color: #f87171; font-weight: 600; }
         .log-warn { color: #fbbf24; }
+        .log-info { color: #38bdf8; }
         .log-cmd { color: #38bdf8; font-weight: 600; }
 
         table.db-table {
@@ -927,11 +928,13 @@
             </div>
 
             <div class="form-row" style="margin-bottom: 12px;">
-                <div class="field" style="max-width: 220px;">
+                <div class="field" style="max-width: 310px;">
                     <label>Szűrés szint / forrás szerint</label>
                     <select id="log-filter" onchange="renderFilteredLogs()">
-                        <option value="ALL">Összes bejegyzés (ERROR + WARNING)</option>
+                        <option value="ALL">Összes bejegyzés (ERROR + WARNING + INFO)</option>
+                        <option value="ERR_WARN">Csak hibák és figyelmeztetések (ERROR + WARNING)</option>
                         <option value="ERROR_ONLY">Csak ERROR / CRITICAL hibák</option>
+                        <option value="INFO_ONLY">Csak INFO események</option>
                         <option value="PYTHON">Csak [PYTHON] WebUI</option>
                         <option value="ENGINE">Csak [ENGINE] C++ Motor</option>
                     </select>
@@ -1241,20 +1244,27 @@
         const viewer = document.getElementById('log-viewer');
         const filter = document.getElementById('log-filter').value;
         if (!rawLogCache.trim()) {
-            viewer.innerHTML = '<span style="color:var(--success);">✅ Nincs rögzített hiba vagy figyelmeztetés a naplóban.</span>';
+            viewer.innerHTML = '<span style="color:var(--success);">✅ Nincs rögzített bejegyzés a naplóban.</span>';
             return;
         }
         const lines = rawLogCache.split('\n');
         const filtered = lines.filter(line => {
+            if (filter === 'ERR_WARN') return line.includes('[ERROR]') || line.includes('[CRITICAL]') || line.includes('[WARNING]') || !line.startsWith('[');
             if (filter === 'ERROR_ONLY') return line.includes('[ERROR]') || line.includes('[CRITICAL]') || !line.startsWith('[');
+            if (filter === 'INFO_ONLY') return line.includes('[INFO]');
             if (filter === 'PYTHON') return line.includes('[PYTHON]') || !line.startsWith('[');
             if (filter === 'ENGINE') return line.includes('[ENGINE]');
             return true;
         });
+        if (!filtered.some(l => l.trim())) {
+            viewer.innerHTML = '<span style="color:var(--muted);">ℹ️ Nincs a kiválasztott szűrésnek megfelelő bejegyzés.</span>';
+            return;
+        }
         viewer.innerHTML = filtered.map(line => {
             const safe = escapeHtml(line);
             if (line.includes('[ERROR]') || line.includes('[CRITICAL]')) return `<span class="log-err">${safe}</span>`;
             if (line.includes('[WARNING]')) return `<span class="log-warn">${safe}</span>`;
+            if (line.includes('[INFO]')) return `<span class="log-info">${safe}</span>`;
             return safe;
         }).join('\n');
         viewer.scrollTop = viewer.scrollHeight;

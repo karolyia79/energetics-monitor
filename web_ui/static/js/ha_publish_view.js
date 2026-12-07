@@ -169,6 +169,16 @@ window.HaPublishViewModule = (() => {
                 gap: 6px;
                 flex-wrap: nowrap;
             }
+            .hap-events-box {
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 0.77rem;
+                max-height: 150px;
+                overflow-y: auto;
+                padding: 8px 10px;
+                border-radius: 8px;
+                background: var(--ha-bg-subpanel, rgba(15, 23, 42, 0.3));
+                border: 1px solid var(--border, var(--ha-border, rgba(148, 163, 184, 0.2)));
+            }
             .hap-inline-ctrl select,
             .hap-inline-ctrl input {
                 padding: 5px 7px;
@@ -288,7 +298,7 @@ window.HaPublishViewModule = (() => {
                         <input type="text" id="hap-username" placeholder="mqtt_user" autocomplete="off">
                     </div>
                     <div class="hap-field">
-                        <label for="hap-password">Jelszó (rejtve tárolva)</label>
+                        <label for="hap-password">Jelszó (titkosítva tárolva)</label>
                         <input type="password" id="hap-password" placeholder="Csak cseréhez írj be újat" autocomplete="new-password">
                     </div>
                     <div class="hap-field">
@@ -321,6 +331,13 @@ window.HaPublishViewModule = (() => {
                     <button type="button" class="btn btn-secondary" id="hap-clear-disc-btn" style="margin-left:auto; border-color:rgba(239,68,68,0.45); color:#ef4444;">🧹 Discovery entitások törlése</button>
                 </div>
                 <div id="hap-test-result" style="margin-top:10px; font-size:0.83rem; display:none;"></div>
+
+                <div style="margin-top:12px;">
+                    <div style="font-size:0.78rem; font-weight:600; color:var(--muted, var(--ha-text-muted)); margin-bottom:5px;">
+                        Eseménynapló (részletek a <code>data/system.log</code> fájlban is)
+                    </div>
+                    <div id="hap-events-log" class="hap-events-box">Még nincs rögzített esemény.</div>
+                </div>
             </div>
 
             <div class="card" style="margin-bottom:14px;">
@@ -571,6 +588,7 @@ window.HaPublishViewModule = (() => {
         const box = document.getElementById("hap-status-badges");
         const pahoWarn = document.getElementById("hap-paho-warning");
         const errBox = document.getElementById("hap-error-box");
+        const evBox = document.getElementById("hap-events-log");
         const dot = document.getElementById("hap-nav-active-dot");
         if (!box || !currentStatus) return;
 
@@ -578,14 +596,34 @@ window.HaPublishViewModule = (() => {
         const enabled = Boolean(currentStatus.enabled);
         const connected = Boolean(currentStatus.connected);
         const lastErr = String(currentStatus.last_error || "").trim();
+        const lastErrAt = String(currentStatus.last_error_at || "").trim();
+        const lastOkAt = String(currentStatus.last_success_at || "").trim();
+        const decryptErr = Boolean(currentStatus.password_decrypt_error);
 
         if (pahoWarn) pahoWarn.style.display = pahoOk ? "none" : "block";
         if (errBox) {
-            if (lastErr && pahoOk) {
+            const combinedErr = decryptErr
+                ? "Az adatbázisban tárolt MQTT jelszó nem fejthető vissza — add meg újra és mentsd el."
+                : lastErr;
+            if (combinedErr && pahoOk) {
                 errBox.style.display = "block";
-                errBox.textContent = `⚠️ Utolsó MQTT hiba: ${lastErr}`;
+                errBox.textContent = `⚠️ ${lastErrAt ? `[${lastErrAt}] ` : ""}${combinedErr}`;
             } else {
                 errBox.style.display = "none";
+            }
+        }
+        if (evBox) {
+            const events = Array.isArray(currentStatus.recent_events) ? currentStatus.recent_events : [];
+            if (events.length) {
+                evBox.innerHTML = events.map((ev) => {
+                    const lvl = String(ev.level || "INFO");
+                    const color = lvl === "ERROR" ? "#f87171" : (lvl === "WARN" ? "#fbbf24" : "#34d399");
+                    return `<div style="margin-bottom:2px;"><span style="color:var(--muted);">${esc(ev.ts)}</span> <strong style="color:${color};">[${esc(lvl)}]</strong> ${esc(ev.message)}</div>`;
+                }).join("");
+            } else if (lastOkAt) {
+                evBox.textContent = `Utolsó sikeres küldés: ${lastOkAt}`;
+            } else {
+                evBox.textContent = "Még nincs rögzített esemény.";
             }
         }
         if (dot) dot.style.display = enabled ? "inline-block" : "none";
@@ -599,6 +637,9 @@ window.HaPublishViewModule = (() => {
             badges.push(`<span class="hap-pill hap-pill-ok">● Bróker csatlakozva</span>`);
         } else {
             badges.push(`<span class="hap-pill hap-pill-warn">● Aktív (kapcsolódásra vár)</span>`);
+        }
+        if (lastOkAt) {
+            badges.push(`<span class="hap-pill hap-pill-muted" title="Utolsó sikeres küldés">✓ ${esc(lastOkAt)}</span>`);
         }
         if (currentStatus.availability_topic) {
             badges.push(`<span class="hap-pill hap-pill-muted" title="LWT elérhetőségi topic">LWT: ${esc(currentStatus.availability_topic)}</span>`);
@@ -741,7 +782,7 @@ window.HaPublishViewModule = (() => {
         if (pwdEl) {
             pwdEl.value = "";
             pwdEl.placeholder = cfg.has_password
-                ? "Jelszó elmentve (rejtett) — csak cseréhez írj be újat"
+                ? "Jelszó titkosítva mentve — csak cseréhez írj be újat"
                 : "Bróker jelszó (ha szükséges)";
         }
     }

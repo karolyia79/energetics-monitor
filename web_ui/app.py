@@ -1073,6 +1073,8 @@ def write_test_log(item: TestLogModel):
         sys_logger.critical(item.message)
     elif lvl == "WARNING":
         sys_logger.warning(item.message)
+    elif lvl == "INFO":
+        sys_logger.info(item.message)
     else:
         sys_logger.error(item.message)
     return {"status": "ok"}

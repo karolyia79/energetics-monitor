@@ -10,7 +10,7 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
 
 1. [Főbb funkciók](#-főbb-funkciók)
 2. [Projektstruktúra](#-projektstruktúra)
-3. [Telepítés Linuxon (`systemd` szolgáltatásként)](#-telepítés-linuxon-systemd-szolgáltatásként)
+3. [Telepítés Linuxon systemd szolgáltatásként](#-telepítés-linuxon-systemd-szolgáltatásként)
 4. [Első indulás és biztonsági beállítások](#-első-indulás-és-biztonsági-beállítások)
 5. [Részletes használati útmutató (lépésről lépésre)](#-részletes-használati-útmutató-lépésről-lépésre)
 6. [Környezeti változók (haladó)](#-környezeti-változók-haladó)

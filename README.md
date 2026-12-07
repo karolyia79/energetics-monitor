@@ -2,7 +2,7 @@
 
 **Lokális, felhőmentes, Home Assistant alapú épületenergetikai, fűtés-, rezsi- és hőveszteség-elemző rendszer.**
 
-Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattárból, natív **C++** elemzőmotorból (`engine/`), **Core Engine** fizikai és telemetria-feldolgozó modulokból (`core_engine/`), valamint reszponzív, többtémás (skin-támogatott) böngészős **Web UI** felületből (`web_ui/`) épül fel.
+Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattárból, natív **C++** elemzőmotorból (`engine/`), **Core Engine** fizikai, telemetria-feldolgozó és MQTT publikáló modulokból (`core_engine/`), valamint reszponzív, többtémás (skin-támogatott) böngészős **Web UI** felületből (`web_ui/`) épül fel.
 
 ---
 
@@ -44,6 +44,17 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
   * Prioritási sorrend: **1. HA wattmérő → 2. Élő fokozat-segédentitás → 3. Manuális W → 4. Névleges teljesítmény (100%)**.
 * **Puffer- és hidraulikai retesz-kezelés + számlálóvédelem:** pufferszivattyú indítási és visszatérő küszöbök, fancoil aktív/passzív hőleadás, osztó-gyűjtő körök térfogatárama, valamint kumulatív (`kWh`) számlálók automatikus kiszűrése a pillanatnyi teljesítmény-integrálásból.
 
+### 📡 Kétirányú Home Assistant integráció (HA Publikálás — MQTT Auto-Discovery)
+* **Natív Home Assistant eszköz:** az Energetics Monitor önálló eszközként jelenik meg a Home Assistant MQTT integrációjában, 15 számított entitással, `retain` támogatással és automatikus `online` / `offline` (LWT) elérhetőség-követéssel.
+* **Önálló *HA Publikálás* sidemenü-nézet:** közvetlenül a *HA Entitások* alatt elérhető felület MQTT bróker beállításokkal (hoszt/IP, port, felhasználónév, kliens felé rejtett jelszótárolás, TLS, egyedi Discovery és entitás előtag), élő kapcsolatteszttel, kattintásra másolható `entity_id` azonosítókkal, azonnali teljes vagy szenzoronkénti küldéssel és egykattintásos Discovery-törléssel.
+* **Csoportos és egyedi topic-szintű ütemező:** 4 külön szabályozható szenzorcsoport, mindegyiknél választható **intervallum** (`30 mp` – `24 óra`) vagy **fix napi időpont** (`HH:MM`, alapértelmezetten hajnali besorolás-frissítés és esti riasztás-ellenőrzés). Bármelyik egyes topicnál egyedileg felülírható vagy kikapcsolható az ütemezés — kikapcsoláskor a rendszer automatikusan törli a felesleges Discovery bejegyzést a Home Assistantból.
+* **Újraindítás-biztos ütemezés és elszigetelt háttérfutás:** az utolsó sikeres küldések ideje SQLite-ban (`mqtt_publish_config`) tárolódik, így újraindítás nem duplázza az aznapi fix időpontos riasztásokat; első engedélyezéskor opcionálisan azonnali kezdőérték küldhető az `unknown` állapot elkerülésére. A publikáló ciklus elkülönítve fut, így egy elérhetetlen bróker sem akasztja meg a mintavételezést.
+* **Publikált szenzorcsoportok:**
+  * **Fűtés & Puffer:** puffer tárolt hőenergia (`kWh`), puffer becsült áthidalási idő (`h`), pillanatnyi épület-hőveszteség (`kW`), vízköri leadott teljesítmény (`kW`), pillanatnyi fűtési költség (`Ft/h`).
+  * **Rezsi & Keretek:** mai, aktuális havi, havi fűtés/hűtés/HVAC gépészet és éves előrejelzett költség (`Ft`), valamint gáz és villany rezsikeret kihasználtság (`%`).
+  * **Épületenergetika:** energetikai besorolás (`A+++`–`I`) és empirikus épület-hőveszteség (`W/K`).
+  * **Állapotok & Riasztások (`binary_sensor`):** esedékes havi diktálás (`dictation_due`) és kiugró napi adat (`anomaly_detected`).
+
 ### 🧾 Energiaköltségek & Rezsi Monitor + Kimutatás & Megtérülés (ROI)
 * **12 hónapos elszámolási időszak (rezsiév):** alapértelmezetten a magyar rezsiév (**augusztus 1. – július 31.**), szabadon állítható fordulónappal és időarányos éves előrejelzéssel.
 * **Hibrid mérőóra-követés (Kézi + Home Assistant) és havi diktálás:**
@@ -69,12 +80,12 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
 * **Elhomályosított hátterű magyar bejelentkező felület:** aláírt `HttpOnly` munkamenet-süti (`ea_session`), sózott `PBKDF2-HMAC-SHA256` jelszótárolás (jelszó soha nem kerül nyílt szövegként az adatbázisba).
 * **Kötelező első jelszócsere:** friss telepítéskor az alapértelmezett `admin` / `admin1234` párral kell belépni, amely után a rendszer automatikusan a **Rendszerbeállítások → Általános** fülre irányít.
 * **Védett biztonsági kapcsolók:** a **Jelszavas beléptetés** kikapcsolása és a **Beépített terminál** engedélyezése alapjelszóval szerveroldalon is tiltott (`403 Forbidden`); megváltoztatott jelszó esetén is kötelező a jelenlegi jelszó megadása és a biztonsági kockázatra figyelmeztető ablak elfogadása.
-* **CSRF, SSRF és Host-védelem:** `Origin` fejléc ellenőrzés minden módosító kérésnél, HA URL sémavalidálás, kliens felé rejtett HA token, opcionális `ENERGY_ALLOWED_HOSTS` allowlist és HTTP Basic Auth kompatibilitás szkriptekhez.
+* **CSRF, SSRF és Host-védelem:** `Origin` fejléc ellenőrzés minden módosító kérésnél, HA URL sémavalidálás, kliens felé rejtett HA token és MQTT jelszó, opcionális `ENERGY_ALLOWED_HOSTS` allowlist és HTTP Basic Auth kompatibilitás szkriptekhez.
 
 ### 🎨 Felület, Állapotsáv & Egykattintásos GitHub Release önfrissítő
 * **Felső energetikai állapotsáv:** valós idejű óra, kattintható épületenergetikai besorolás (`A+++`–`I`) és az aktuális naptári hónap bekapcsolt közműveinek összesített fogyasztása, valamint gyors kijelentkezés és diktálási értesítő az oldalsáv alján.
 * **5 választható skin:** *Home Assistant style*, *Dark*, *Light*, *Szögletes* és *High-Tech*, valamint ki-/bekapcsolható 10 mp-es élő adatfrissítés.
-* **Automatikus frissítés-ellenőrzés és önfrissítő:** 15 percenként ellenőrzi a `karolyia79/energetics-monitor` GitHub kiadásait, oldalsávos verziókártyával és kiadási jegyzetekkel. Frissítés előtt automatikus SQLite biztonsági mentést készít (`data/backups/pre_update_*.db`), megőrzi az adatbázist, a HA tokent, a mentéseket és a `venv` környezetet, frissíti a függőségeket és a sémát, majd újraindítja a szolgáltatást.
+* **Automatikus frissítés-ellenőrzés és önfrissítő:** 15 percenként ellenőrzi a `karolyia79/energetics-monitor` GitHub kiadásait, oldalsávos verziókártyával és kiadási jegyzetekkel. Frissítés előtt automatikus SQLite biztonsági mentést készít (`data/backups/pre_update_*.db`), megőrzi az adatbázist, a HA tokent, a mentéseket és a `venv` környezetet, frissíti a függőségeket (`requirements.txt`) és a sémát, majd újraindítja a szolgáltatást.
 
 ---
 
@@ -83,10 +94,11 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
 ```text
 energetics-monitor/
 ├── VERSION                        # Aktuális telepített verzió
-├── requirements.txt               # Python függőségek
-├── core_engine/                   # Háttérmintavételezés, HA feldolgozás, LTS szinkron, fizika
-│   ├── background_sampler.py      # Folyamatos háttér-mintavételező
+├── requirements.txt               # Python függőségek (FastAPI, paho-mqtt, websockets, reportlab...)
+├── core_engine/                   # Háttérmintavételezés, HA feldolgozás, MQTT publikálás, fizika
+│   ├── background_sampler.py      # Folyamatos háttér-mintavételező és MQTT publikálási ciklus
 │   ├── ha_processor.py            # Élő HA telemetria, mérőóra-delta, gázfűtési hő, napi rollup
+│   ├── ha_publisher.py            # MQTT Auto-Discovery kliens, ütemező és HA szenzor-publikáló
 │   ├── ha_lts_sync.py             # HA WebSocket LTS szinkron, anomália-kereső és snapshot javító
 │   ├── heating_physics.py         # Puffer, fancoil, klíma COP/EER, gépészet, elektromos fokozatok
 │   └── param_calibrator.py        # Épületfizikai U-értékek, rétegrendek és kalibráció
@@ -101,9 +113,10 @@ energetics-monitor/
     ├── security.py                # Login, PBKDF2 hash, munkamenet-süti, CSRF, terminál-védelem
     ├── db_migrator.py             # Sémaszinkronizálás a schema.json alapján
     ├── entity_grouping_routes.py  # HA entitás-csoportosítás és eszköz-párosítás
+    ├── ha_publish_routes.py       # MQTT publikálási konfiguráció, teszt és azonnali küldés API
     ├── system_update_routes.py    # GitHub Release önfrissítő és DB snapshot anomália végpontok
     ├── dashboard/                 # Elemzés, Megtérülés (ROI), Energiaköltségek, Diagramok, PDF
-    └── static/                    # HTML, CSS, JS (ha_layout.js, system_general.js, energy_costs_view.js...)
+    └── static/                    # HTML, CSS, JS (ha_layout.js, ha_publish_view.js, energy_costs_view.js...)
 ```
 
 ---
@@ -201,13 +214,18 @@ A webes felület ezután a `http://<szerver-ip>:8080` címen érhető el.
    * **Vezérlők és nyitásérzékelők:** `fancoil_thermostat`, `fancoil_relay`, `ac_thermostat`, `electric_heater_thermostat`, `electric_heater_switch`, `electric_heater_level`, `window_contact`, `door_contact`.
 3. Kattints a **💾 Csoportosítás és eszköz-párosítás mentése** gombra.
 
-### 3. Energiaköltségek, Kimutatás & HA LTS szinkron (**Energiaköltségek**)
+### 3. Számított szenzorok visszaküldése Home Assistantba (**HA Publikálás**)
+1. Nyisd meg a bal oldali menüben a **HA Publikálás** fület, add meg az MQTT bróker címét, portját (alap: `1883`) és opcionális felhasználónevét/jelszavát, majd ellenőrizd a kapcsolatot a **🔌 Kapcsolat tesztelése** gombbal.
+2. Állítsd be a 4 szenzorcsoport (*Fűtés & Puffer*, *Rezsi & Keretek*, *Épületenergetika*, *Állapotok & Riasztások*) alapértelmezett ütemezését (*Intervallum* vagy *Fix napi időpont*), szükség esetén pedig az alsó táblázatban írd felül vagy kapcsold ki az egyes szenzorokat egyedileg.
+3. Kapcsold be az **MQTT Publikálás engedélyezése** pipát, nyomj a **💾 Beállítások mentése**, majd a **🚀 Összes aktív küldése most** gombra — a Home Assistant *Beállítások → Eszközök és szolgáltatások → MQTT* oldalán megjelenik a natív **Energetics Monitor** eszköz.
+
+### 4. Energiaköltségek, Kimutatás & HA LTS szinkron (**Energiaköltségek**)
 1. **Díjak & Keretek Beállítása:** állítsd be az elszámolási év kezdőnapját (alap: **augusztus 1.**), a sávos kedvezményeket, a közműtarifákat, a napelem elszámolási módját (*Bruttó* vagy *Szaldó*), a szennyvíz mérési módját (*Vízóra alapján* vagy *Külön mérő*), valamint év közbeni indulásnál a **Mérés előtt elhasznált** mennyiségeket.
 2. **Közműórák & Diktálás:** rendeld hozzá közművenként a HA mérőentitást és a havi diktálási napot (`1–28.`), és szükség esetén indítsd el a **Home Assistant Történeti Adatszinkronizálást (LTS)** az elmúlt 30–730 nap feltöltéséhez (automatikus visszaállítási ponttal).
 3. **Rezsi Monitor & Óraállások:** itt rögzíthetők a kézi (akár visszamenőleges) havi óraállások óracsere- és PV visszaigénylés-jelöléssel, valamint a tűzifa tételek.
 4. **Kimutatás & Kiugró adatok:** napi/heti/havi/éves és egyéni időszakos bontás, havi PV visszaigénylés kapcsoló, 7 napos lapozható napi elemzés, **📄 PDF export**, valamint a **🔍 Kiugró adatok & Napi szerkesztő** ablak a jogos kiugrások jóváhagyásához vagy hibás napok javításához.
 
-### 4. Elemzés & Megtérülés (**Elemzés**, **Megtérülés**, **Diagramok**)
+### 5. Elemzés & Megtérülés (**Elemzés**, **Megtérülés**, **Diagramok**)
 * **Elemzés:** megtekinthető az épület `A+++`–`I` besorolása, a 4-ágú fűtési bontás, a szerkezeti $U$-érték audit, a helyiségek hőveszteségi rangsora és a konkrét fejlesztési javaslatok; innen tölthető le a **📄 PDF Riport** is.
 * **Megtérülés:** az automatikus (telemetria-alapú) vagy manuális 4-ágú fűtési mix mellett megadhatod az egyes fejlesztések anyag-, munkadíj- és támogatás-összegeit a megtérülési idő számításához.
 

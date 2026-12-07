@@ -10,10 +10,10 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
 
 1. [Főbb funkciók](#-főbb-funkciók)
 2. [Projektstruktúra](#-projektstruktúra)
-3. [Telepítés Linuxon systemd szolgáltatásként](#-telepítés-linuxon-systemd-szolgáltatásként)
+3. [Telepítés](#-telepítés)
 4. [Első indulás és biztonsági beállítások](#-első-indulás-és-biztonsági-beállítások)
 5. [Részletes használati útmutató (lépésről lépésre)](#-részletes-használati-útmutató-lépésről-lépésre)
-6. [Környezeti változók (haladó)](#-környezeti-változók-haladó)
+6. [Környezeti változók](#-környezeti-változók)
 7. [Frissítés, biztonsági mentés és hibaelhárítás](#-frissítés-biztonsági-mentés-és-hibaelhárítás)
 
 ---
@@ -121,7 +121,7 @@ energetics-monitor/
 
 ---
 
-## 🛠️ Telepítés Linuxon systemd szolgáltatásként
+## 🛠️ Telepítés
 
 ### 1. Rendszerfüggőségek és forráskód letöltése
 
@@ -231,7 +231,7 @@ A webes felület ezután a `http://<szerver-ip>:8080` címen érhető el.
 
 ---
 
-## ⚙️ Környezeti változók (haladó)
+## ⚙️ Környezeti változók
 
 A `systemd` unit `[Service]` blokkjában opcionálisan az alábbi környezeti változók adhatók meg (`Environment="KULCS=ÉRTÉK"`):
 

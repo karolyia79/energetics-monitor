@@ -121,7 +121,7 @@ energetics-monitor/
 
 ---
 
-## 🛠️ Telepítés Linuxon (`systemd` szolgáltatásként)
+## 🛠️ Telepítés Linuxon systemd szolgáltatásként
 
 ### 1. Rendszerfüggőségek és forráskód letöltése
 

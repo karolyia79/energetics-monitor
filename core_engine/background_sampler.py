@@ -4,6 +4,7 @@ import time
 from typing import Optional
 
 from core_engine.ha_processor import process_live_telemetry
+from core_engine.ha_publisher import mqtt_publish_tick, stop_mqtt_publisher
 
 logger = logging.getLogger("energy_analyzer.sampler")
 
@@ -19,10 +20,17 @@ def _sampler_loop() -> None:
         return
 
     while not _stop_event.is_set():
+        live_snapshot = None
         try:
-            process_live_telemetry(persist=True)
+            live_snapshot = process_live_telemetry(persist=True)
         except Exception as exc:
             logger.warning("Háttér-mintavételezési hiba: %s", exc)
+
+        # MQTT visszapublikálás külön védett blokkban (soha nem akasztja meg a mintavételt)
+        try:
+            mqtt_publish_tick(live_snapshot)
+        except Exception as exc:
+            logger.warning("MQTT publikálási ciklus hiba: %s", exc)
 
         if _stop_event.wait(_INTERVAL_SECONDS):
             break
@@ -43,3 +51,7 @@ def start_background_sampler() -> None:
 
 def stop_background_sampler() -> None:
     _stop_event.set()
+    try:
+        stop_mqtt_publisher()
+    except Exception:
+        pass

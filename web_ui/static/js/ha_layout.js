@@ -18,6 +18,7 @@ window.HaLayout = (() => {
         bolt: `<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>`,
         dashboard: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>`,
         entities: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1.5"/><circle cx="4" cy="12" r="1.5"/><circle cx="4" cy="18" r="1.5"/></svg>`,
+        publish: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>`,
         settings: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>`,
         system: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
         update: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>`,
@@ -427,6 +428,7 @@ window.HaLayout = (() => {
     function pickIconForLabel(text) {
         const low = String(text || "").toLowerCase();
         if (low.includes("dashboard") || low.includes("áttekint")) return ICONS.dashboard;
+        if (low.includes("publikál") || low.includes("publika")) return ICONS.publish;
         if (low.includes("entit")) return ICONS.entities;
         if (low.includes("rendszer")) return ICONS.system;
         if (low.includes("beállít") || low.includes("beallit")) return ICONS.settings;
@@ -441,6 +443,7 @@ window.HaLayout = (() => {
         const dataView = String(btn.dataset.view || btn.dataset.tab || "");
         const combined = `${onclickAttr} ${dataView} ${btn.id || ""} ${btn.textContent || ""}`.toLowerCase();
 
+        if (combined.includes("ha-publish") || combined.includes("publikál") || combined.includes("publika")) return "ha-publish";
         if (combined.includes("energy-costs") || combined.includes("energiaköltség") || combined.includes("energiakoltseg")) return "energy-costs";
         if (combined.includes("charts") || combined.includes("diagram")) return "charts";
         if (combined.includes("roi") || combined.includes("megtérülés") || combined.includes("megterules")) return "roi";
@@ -885,7 +888,6 @@ window.HaLayout = (() => {
         const ratingEl = strip.querySelector("#ha-hdr-rating-pill");
         const usageEl = strip.querySelector("#ha-hdr-usage-pill");
 
-        // 1. Energetikai besorolás (támogatja a /header-status és a /analysis válaszformátumot is)
         const ratingObj = merged.rating || (window.__eaLatestAnalysis && window.__eaLatestAnalysis.rating) || null;
         if (ratingEl) {
             const code = ratingObj
@@ -920,7 +922,6 @@ window.HaLayout = (() => {
             }
         }
 
-        // 2. Aktuális havi teljes energiafelhasználás (kizárólag a bekapcsolt/monitorozott közművek)
         const cm = merged.current_month || (window.__eaEnergyCostsSummary && window.__eaEnergyCostsSummary.current_month) || null;
         if (usageEl) {
             if (cm && Array.isArray(cm.items) && cm.items.length > 0) {
@@ -1039,6 +1040,15 @@ window.HaLayout = (() => {
         });
     }
 
+    function ensureHaPublishScriptLoaded() {
+        if (window.HaPublishViewModule) return;
+        if (document.querySelector('script[src*="ha_publish_view.js"]')) return;
+        const s = document.createElement("script");
+        s.src = "/static/js/ha_publish_view.js";
+        s.async = true;
+        document.body.appendChild(s);
+    }
+
     function buildLayout() {
         if (initialized || document.getElementById("ha-app-shell")) return;
         initialized = true;
@@ -1048,7 +1058,6 @@ window.HaLayout = (() => {
 
         const { headerEl, buttons } = findLegacyHeaderAndButtons();
 
-        // 1. Új felső HA fejléc létrehozása (Energetics monitor + besorolás + havi fogyasztás + élő dátum/óra)
         const topHeader = document.createElement("header");
         topHeader.id = "ha-top-header";
         topHeader.innerHTML = `
@@ -1069,7 +1078,6 @@ window.HaLayout = (() => {
             <div id="ha-header-right" style="display:flex; align-items:center; gap:10px; flex-wrap:nowrap;"></div>
         `;
 
-        // 2. Oldalsáv és fő munkaterület létrehozása (alul: diktálás, verzió, menü elrejtése, Kilépés)
         const appShell = document.createElement("div");
         appShell.id = "ha-app-shell";
 
@@ -1119,7 +1127,6 @@ window.HaLayout = (() => {
             updateBannerEl.addEventListener("click", handleBannerClick);
         }
 
-        // 3. Eredeti felső menüpontok áthelyezése a bal oldali sávba
         navButtons = buttons;
         buttons.forEach((btn) => {
             const labelText = (btn.textContent || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || btn.textContent.trim();
@@ -1136,7 +1143,6 @@ window.HaLayout = (() => {
             headerEl.style.display = "none";
         }
 
-        // 4. Fő tartalmi blokkok áthelyezése a teljes szélességű munkaterületre
         const bodyChildren = Array.from(document.body.children);
         bodyChildren.forEach((el) => {
             const tag = el.tagName.toLowerCase();
@@ -1153,11 +1159,9 @@ window.HaLayout = (() => {
         document.body.insertBefore(appShell, document.body.firstChild);
         document.body.insertBefore(topHeader, appShell);
 
-        // 5. Élő HA státuszjelző és Frissítés gomb áthelyezése a felső fejléc jobb oldalára
         const headerRight = topHeader.querySelector("#ha-header-right");
         moveStatusAndRefreshToHeader(headerRight, workspace);
 
-        // Események: oldalsáv váltás, elrejtés, kilépés, kattintható fejléc jelvények
         topHeader.querySelector("#ha-sidebar-toggle").addEventListener("click", toggleSidebar);
         sidebar.querySelector("#ha-sidebar-collapse-footer").addEventListener("click", () => setCollapsed(true));
 
@@ -1223,12 +1227,11 @@ window.HaLayout = (() => {
             subtree: true,
         });
 
-        // Élő óra + 15 perces release figyelő + 5 perces fejléc/diktálás figyelő
         startHeaderClock();
         startUpdateAutoCheck();
         startHeaderAutoCheck();
+        ensureHaPublishScriptLoaded();
 
-        // Azonnali szinkron mentéseknél és bejelentkezéskor
         window.addEventListener("ea-dictation-refresh", () => {
             refreshHeaderStatus();
         });

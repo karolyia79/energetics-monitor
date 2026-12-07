@@ -26,6 +26,7 @@ from core_engine.param_calibrator import (
     ensure_building_structure_schema,
     ensure_opening_schema,
 )
+from core_engine.ha_publisher import ensure_mqtt_publish_table
 
 app = FastAPI(title="Energy Analyzer API")
 
@@ -37,6 +38,9 @@ app.include_router(security_router)
 
 from web_ui.ha_routes import router as ha_router
 app.include_router(ha_router)
+
+from web_ui.ha_publish_routes import router as ha_publish_router
+app.include_router(ha_publish_router)
 
 from web_ui.settings_edit_routes import router as settings_edit_router
 app.include_router(settings_edit_router)
@@ -98,6 +102,7 @@ try:
     _sec_conn.row_factory = sqlite3.Row
     try:
         ensure_security_table(_sec_conn)
+        ensure_mqtt_publish_table(_sec_conn)
     finally:
         _sec_conn.close()
 except Exception as e:
@@ -453,7 +458,6 @@ def add_slab_layer(sl: SlabLayerCreateModel):
 def delete_slab_layer(layer_id: int):
     conn = get_db()
     ensure_building_structure_schema(conn)
-    # Migrált adatbázisokon nem feltétlen él az ON DELETE SET NULL FK a rooms táblán, ezért kézzel is nullázzuk
     conn.execute("UPDATE rooms SET below_layer_id = NULL WHERE below_layer_id = ?", (layer_id,))
     conn.execute("UPDATE rooms SET above_layer_id = NULL WHERE above_layer_id = ?", (layer_id,))
     conn.execute("DELETE FROM slab_layers WHERE id = ?", (layer_id,))
@@ -961,6 +965,7 @@ def force_db_sync():
             roi_routes.ensure_roi_tables(conn)
             energy_costs_routes.ensure_energy_cost_tables(conn)
             ensure_security_table(conn)
+            ensure_mqtt_publish_table(conn)
             from core_engine.ha_processor import ensure_telemetry_tables
             ensure_telemetry_tables(conn)
         finally:
@@ -1010,6 +1015,7 @@ def reset_db():
         conn_r = get_db()
         try:
             ensure_security_table(conn_r)
+            ensure_mqtt_publish_table(conn_r)
         finally:
             conn_r.close()
         sys_logger.warning("Az adatbázis teljes visszaállítása (reset) megtörtént a felhasználó által.")
@@ -1020,8 +1026,6 @@ def reset_db():
 
 @app.post("/api/system/terminal")
 def run_terminal_command(cmd: TerminalCommandModel):
-    # Tetszőleges shell parancs futtatása = teljes hozzáférés a géphez.
-    # Csak megváltoztatott jelszó melletti UI engedélyezéssel vagy ENERGY_ENABLE_TERMINAL=1 változóval érhető el.
     if not terminal_enabled():
         raise HTTPException(
             status_code=403,

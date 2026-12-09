@@ -2,18 +2,28 @@ window.AuthOverlayModule = (() => {
     const OVERLAY_ID = "ea-auth-overlay";
     const STYLE_ID = "ea-auth-overlay-styles";
     const BANNER_ID = "ea-default-pw-banner";
+    const RECOVERY_MODAL_ID = "ea-recovery-key-modal";
 
     let initialized = false;
     let overlayEl = null;
     let bannerEl = null;
     let wasLocked = false;
     let redirectDoneOnLoad = false;
+    let currentViewMode = "login"; // "login" | "setup" | "recover"
+    let recoveryModalResolve = null;
+
     let authStatus = {
         auth_enabled: true,
         authenticated: false,
-        is_default_password: true,
+        setup_required: false,
+        is_default_password: false,
+        has_recovery_key: false,
         username: "",
         terminal_enabled: false,
+        terminal_mode: "off",
+        terminal_remaining_sec: 0,
+        terminal_timeout_sec: 600,
+        terminal_can_unlock: false,
         terminal_db_enabled: false,
         terminal_env_override: false,
         updated_at: "",
@@ -38,7 +48,7 @@ window.AuthOverlayModule = (() => {
             body.ea-auth-locked {
                 overflow: hidden !important;
             }
-            body.ea-auth-locked > *:not(#${OVERLAY_ID}):not(#toast):not(script):not(style) {
+            body.ea-auth-locked > *:not(#${OVERLAY_ID}):not(#${RECOVERY_MODAL_ID}):not(#toast):not(script):not(style) {
                 filter: blur(11px) saturate(0.75) !important;
                 pointer-events: none !important;
                 user-select: none !important;
@@ -52,7 +62,7 @@ window.AuthOverlayModule = (() => {
                 align-items: center;
                 justify-content: center;
                 padding: 18px;
-                background: rgba(9, 13, 22, 0.62);
+                background: rgba(9, 13, 22, 0.68);
                 backdrop-filter: blur(8px);
                 -webkit-backdrop-filter: blur(8px);
             }
@@ -61,7 +71,7 @@ window.AuthOverlayModule = (() => {
             }
             .ea-auth-card {
                 width: 100%;
-                max-width: 410px;
+                max-width: 430px;
                 background: var(--card, #1c232d);
                 border: 1px solid var(--border, #2d3748);
                 border-radius: 14px;
@@ -107,6 +117,11 @@ window.AuthOverlayModule = (() => {
                 color: #fbbf24;
                 font-size: 0.8rem;
                 line-height: 1.45;
+            }
+            .ea-auth-hint-info {
+                background: rgba(14, 165, 233, 0.13);
+                border-color: rgba(14, 165, 233, 0.42);
+                color: #7dd3fc;
             }
             .ea-auth-field {
                 display: flex;
@@ -160,6 +175,52 @@ window.AuthOverlayModule = (() => {
                 font-size: 0.94rem;
                 font-weight: 700;
             }
+            .ea-auth-link-row {
+                margin-top: 12px;
+                text-align: center;
+            }
+            .ea-auth-link-btn {
+                background: none;
+                border: none;
+                color: var(--accent, #38bdf8);
+                font-size: 0.8rem;
+                cursor: pointer;
+                padding: 4px 6px;
+                text-decoration: underline;
+            }
+            .ea-auth-link-btn:hover {
+                opacity: 0.85;
+            }
+            #${RECOVERY_MODAL_ID} {
+                position: fixed;
+                inset: 0;
+                z-index: 10300;
+                display: none;
+                align-items: center;
+                justify-content: center;
+                padding: 18px;
+                background: rgba(9, 13, 22, 0.82);
+                backdrop-filter: blur(7px);
+                -webkit-backdrop-filter: blur(7px);
+            }
+            #${RECOVERY_MODAL_ID}.ea-open {
+                display: flex;
+            }
+            .ea-rec-key-box {
+                font-family: 'Cascadia Code', 'Consolas', monospace;
+                font-size: 1.12rem;
+                font-weight: 700;
+                letter-spacing: 1px;
+                text-align: center;
+                padding: 14px 12px;
+                margin: 12px 0;
+                border-radius: 8px;
+                background: #0a0e14;
+                border: 1px solid rgba(14, 165, 233, 0.5);
+                color: #38bdf8;
+                user-select: all;
+                word-break: break-all;
+            }
             #${BANNER_ID} {
                 display: none;
                 align-items: center;
@@ -182,6 +243,95 @@ window.AuthOverlayModule = (() => {
         document.head.appendChild(style);
     }
 
+    function ensureRecoveryModalDom() {
+        ensureStyles();
+        let modal = document.getElementById(RECOVERY_MODAL_ID);
+        if (modal) return modal;
+
+        modal = document.createElement("div");
+        modal.id = RECOVERY_MODAL_ID;
+        modal.setAttribute("role", "dialog");
+        modal.setAttribute("aria-modal", "true");
+        modal.innerHTML = `
+            <div class="ea-auth-card" style="max-width:460px;">
+                <h3 id="ea-rec-modal-title" style="margin:0 0 6px 0; font-size:1.1rem; color:var(--text, #e2e8f0);">🔑 Egyszer használatos helyreállító kulcs</h3>
+                <p id="ea-rec-modal-sub" style="margin:0 0 10px 0; font-size:0.82rem; color:var(--muted, #94a3b8); line-height:1.45;">
+                    Mentsd el biztonságos helyre (pl. jelszókezelőbe vagy papírra)! Ezzel a kulccsal e-mail nélkül, offline visszaállíthatod az elfelejtett jelszavad. <strong>Ez a kulcs csak most látható!</strong>
+                </p>
+                <div id="ea-rec-key-value" class="ea-rec-key-box"></div>
+                <div style="display:flex; gap:8px; margin-bottom:14px;">
+                    <button type="button" id="ea-rec-copy-btn" class="btn btn-secondary" style="flex:1;">📋 Másolás vágólapra</button>
+                </div>
+                <label style="display:flex; align-items:flex-start; gap:8px; font-size:0.82rem; color:var(--text, #e2e8f0); cursor:pointer; user-select:none; margin-bottom:14px;">
+                    <input type="checkbox" id="ea-rec-saved-chk" style="margin-top:3px; width:auto;">
+                    <span>Elmentettem a helyreállító kulcsot biztonságos helyre.</span>
+                </label>
+                <button type="button" id="ea-rec-close-btn" class="btn ea-auth-submit" style="margin-top:0;" disabled>
+                    ✅ Tovább az alkalmazásba
+                </button>
+            </div>
+        `;
+        document.body.appendChild(modal);
+
+        const copyBtn = modal.querySelector("#ea-rec-copy-btn");
+        const chk = modal.querySelector("#ea-rec-saved-chk");
+        const closeBtn = modal.querySelector("#ea-rec-close-btn");
+
+        if (copyBtn) {
+            copyBtn.addEventListener("click", async () => {
+                const keyText = (document.getElementById("ea-rec-key-value")?.textContent || "").trim();
+                if (!keyText) return;
+                try {
+                    await navigator.clipboard.writeText(keyText);
+                    copyBtn.textContent = "✅ Másolva!";
+                    setTimeout(() => { copyBtn.textContent = "📋 Másolás vágólapra"; }, 1800);
+                } catch (_) {
+                    if (typeof showToast === "function") showToast("Jelöld ki és másold ki kézzel a kulcsot!");
+                }
+            });
+        }
+        if (chk && closeBtn) {
+            chk.addEventListener("change", () => {
+                closeBtn.disabled = !chk.checked;
+            });
+        }
+        if (closeBtn) {
+            closeBtn.addEventListener("click", () => {
+                modal.classList.remove("ea-open");
+                if (typeof recoveryModalResolve === "function") {
+                    const fn = recoveryModalResolve;
+                    recoveryModalResolve = null;
+                    fn();
+                }
+            });
+        }
+        return modal;
+    }
+
+    function showRecoveryKeyModal(recoveryKey, title = "", subtitle = "") {
+        return new Promise((resolve) => {
+            if (!recoveryKey) {
+                resolve();
+                return;
+            }
+            const modal = ensureRecoveryModalDom();
+            const titleEl = modal.querySelector("#ea-rec-modal-title");
+            const subEl = modal.querySelector("#ea-rec-modal-sub");
+            const valEl = modal.querySelector("#ea-rec-key-value");
+            const chk = modal.querySelector("#ea-rec-saved-chk");
+            const closeBtn = modal.querySelector("#ea-rec-close-btn");
+
+            if (titleEl) titleEl.textContent = title || "🔑 Egyszer használatos helyreállító kulcs";
+            if (subEl && subtitle) subEl.innerHTML = subtitle;
+            if (valEl) valEl.textContent = recoveryKey;
+            if (chk) chk.checked = false;
+            if (closeBtn) closeBtn.disabled = true;
+
+            recoveryModalResolve = resolve;
+            modal.classList.add("ea-open");
+        });
+    }
+
     function ensureOverlayDom() {
         ensureStyles();
 
@@ -196,17 +346,28 @@ window.AuthOverlayModule = (() => {
                     <div class="ea-auth-brand">
                         <span class="ea-auth-brand-icon">⚡</span>
                         <div>
-                            <h2 id="ea-auth-dialog-title" class="ea-auth-title">Energy Analyzer</h2>
-                            <p class="ea-auth-subtitle">Bejelentkezés a vezérlőpulthoz</p>
+                            <h2 id="ea-auth-dialog-title" class="ea-auth-title">Energetics Monitor</h2>
+                            <p id="ea-auth-subtitle" class="ea-auth-subtitle">Bejelentkezés a vezérlőpulthoz</p>
                         </div>
                     </div>
 
                     <div id="ea-auth-default-hint" class="ea-auth-hint" style="display:none;">
-                        🔐 <strong>Első indulás — alapértelmezett jelszó aktív:</strong><br>
+                        🔐 <strong>Régi alapértelmezett jelszó aktív:</strong><br>
                         Felhasználónév: <code>admin</code> &nbsp;|&nbsp; Jelszó: <code>admin1234</code><br>
-                        Belépés után automatikusan a <strong>Rendszerbeállítások → Általános</strong> fülre irányítunk a kötelező jelszócseréhez.
+                        Belépés után a <strong>Rendszerbeállítások → Általános</strong> fülön cseréld le egyedi jelszóra!
                     </div>
 
+                    <div id="ea-auth-setup-hint" class="ea-auth-hint ea-auth-hint-info" style="display:none;">
+                        🛡️ <strong>Első indítás — Admin fiók létrehozása</strong><br>
+                        Nincs gyenge alapértelmezett jelszó. Adj meg egy egyedi felhasználónevet és legalább 8 karakteres jelszót! Mentés után kapsz egy egyszer használatos offline helyreállító kulcsot is.
+                    </div>
+
+                    <div id="ea-auth-recover-hint" class="ea-auth-hint ea-auth-hint-info" style="display:none;">
+                        🔑 <strong>Offline jelszó-visszaállítás</strong><br>
+                        Add meg a mentett helyreállító kulcsodat (<code>EM-XXXX-...</code>) és az új jelszót. Ha nincs meg a kulcs, a szerveren SSH-n futtasd: <code>./venv/bin/python -m web_ui.reset_password</code>
+                    </div>
+
+                    <!-- 1. BEJELENTKEZÉS -->
                     <form id="ea-auth-login-form" autocomplete="on">
                         <div class="ea-auth-field">
                             <label for="ea-auth-username">Felhasználónév</label>
@@ -225,15 +386,80 @@ window.AuthOverlayModule = (() => {
                         <button type="submit" id="ea-auth-submit-btn" class="btn ea-auth-submit">
                             🔓 Belépés
                         </button>
+                        <div class="ea-auth-link-row">
+                            <button type="button" id="ea-auth-goto-recover-btn" class="ea-auth-link-btn">🔑 Elfelejtett jelszó (helyreállító kulccsal)</button>
+                        </div>
+                    </form>
+
+                    <!-- 2. ELSŐ INDÍTÁS (SETUP) -->
+                    <form id="ea-auth-setup-form" style="display:none;" autocomplete="off">
+                        <div class="ea-auth-field">
+                            <label for="ea-setup-username">Admin felhasználónév</label>
+                            <input type="text" id="ea-setup-username" value="admin" minlength="3" maxlength="40" required>
+                        </div>
+                        <div class="ea-auth-field">
+                            <label for="ea-setup-pw1">Új jelszó (min. 8 karakter)</label>
+                            <input type="password" id="ea-setup-pw1" autocomplete="new-password" minlength="8" placeholder="Erős egyedi jelszó..." required>
+                        </div>
+                        <div class="ea-auth-field">
+                            <label for="ea-setup-pw2">Új jelszó megerősítése</label>
+                            <input type="password" id="ea-setup-pw2" autocomplete="new-password" minlength="8" placeholder="Jelszó újra..." required>
+                        </div>
+
+                        <div id="ea-setup-error" class="ea-auth-error"></div>
+
+                        <button type="submit" id="ea-setup-submit-btn" class="btn ea-auth-submit">
+                            🛡️ Admin fiók létrehozása és belépés
+                        </button>
+                    </form>
+
+                    <!-- 3. JELSZÓ-VISSZAÁLLÍTÁS HELYREÁLLÍTÓ KULCCSAL -->
+                    <form id="ea-auth-recover-form" style="display:none;" autocomplete="off">
+                        <div class="ea-auth-field">
+                            <label for="ea-rec-username">Felhasználónév</label>
+                            <input type="text" id="ea-rec-username" placeholder="admin" required>
+                        </div>
+                        <div class="ea-auth-field">
+                            <label for="ea-rec-key">Helyreállító kulcs</label>
+                            <input type="text" id="ea-rec-key" placeholder="EM-XXXX-XXXX-XXXX-XXXX" style="font-family:monospace; text-transform:uppercase;" required>
+                        </div>
+                        <div class="ea-auth-field">
+                            <label for="ea-rec-pw1">Új jelszó (min. 8 karakter)</label>
+                            <input type="password" id="ea-rec-pw1" autocomplete="new-password" minlength="8" placeholder="Új egyedi jelszó..." required>
+                        </div>
+                        <div class="ea-auth-field">
+                            <label for="ea-rec-pw2">Új jelszó megerősítése</label>
+                            <input type="password" id="ea-rec-pw2" autocomplete="new-password" minlength="8" placeholder="Új jelszó újra..." required>
+                        </div>
+
+                        <div id="ea-rec-error" class="ea-auth-error"></div>
+
+                        <button type="submit" id="ea-rec-submit-btn" class="btn ea-auth-submit">
+                            🔑 Jelszó visszaállítása
+                        </button>
+                        <div class="ea-auth-link-row">
+                            <button type="button" id="ea-auth-back-login-btn" class="ea-auth-link-btn">← Vissza a bejelentkezéshez</button>
+                        </div>
                     </form>
                 </div>
             `;
             document.body.appendChild(overlayEl);
 
-            const form = document.getElementById("ea-auth-login-form");
-            if (form) {
-                form.addEventListener("submit", handleLoginSubmit);
-            }
+            const loginForm = document.getElementById("ea-auth-login-form");
+            if (loginForm) loginForm.addEventListener("submit", handleLoginSubmit);
+
+            const setupForm = document.getElementById("ea-auth-setup-form");
+            if (setupForm) setupForm.addEventListener("submit", handleSetupSubmit);
+
+            const recForm = document.getElementById("ea-auth-recover-form");
+            if (recForm) recForm.addEventListener("submit", handleRecoverSubmit);
+
+            const gotoRec = document.getElementById("ea-auth-goto-recover-btn");
+            if (gotoRec) gotoRec.addEventListener("click", () => setOverlayViewMode("recover"));
+
+            const backLogin = document.getElementById("ea-auth-back-login-btn");
+            if (backLogin) backLogin.addEventListener("click", () => setOverlayViewMode("login"));
+
             const eyeBtn = document.getElementById("ea-auth-eye-btn");
             if (eyeBtn) {
                 eyeBtn.addEventListener("click", () => {
@@ -268,6 +494,36 @@ window.AuthOverlayModule = (() => {
         }
     }
 
+    function setOverlayViewMode(mode) {
+        currentViewMode = mode;
+        const subEl = document.getElementById("ea-auth-subtitle");
+        const loginForm = document.getElementById("ea-auth-login-form");
+        const setupForm = document.getElementById("ea-auth-setup-form");
+        const recForm = document.getElementById("ea-auth-recover-form");
+        const defHint = document.getElementById("ea-auth-default-hint");
+        const setupHint = document.getElementById("ea-auth-setup-hint");
+        const recHint = document.getElementById("ea-auth-recover-hint");
+
+        if (loginForm) loginForm.style.display = mode === "login" ? "block" : "none";
+        if (setupForm) setupForm.style.display = mode === "setup" ? "block" : "none";
+        if (recForm) recForm.style.display = mode === "recover" ? "block" : "none";
+
+        if (defHint) defHint.style.display = (mode === "login" && authStatus.is_default_password && !authStatus.setup_required) ? "block" : "none";
+        if (setupHint) setupHint.style.display = mode === "setup" ? "block" : "none";
+        if (recHint) recHint.style.display = mode === "recover" ? "block" : "none";
+
+        if (subEl) {
+            if (mode === "setup") subEl.textContent = "Első indítás — admin fiók inicializálása";
+            else if (mode === "recover") subEl.textContent = "Jelszó visszaállítása helyreállító kulccsal";
+            else subEl.textContent = "Bejelentkezés a vezérlőpulthoz";
+        }
+
+        ["ea-auth-error", "ea-setup-error", "ea-rec-error"].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) { el.style.display = "none"; el.textContent = ""; }
+        });
+    }
+
     function broadcastStatus() {
         window.__eaAuthStatus = Object.assign({}, authStatus);
         try {
@@ -278,7 +534,7 @@ window.AuthOverlayModule = (() => {
     function updateDefaultPasswordBanner() {
         ensureOverlayDom();
         if (!bannerEl) return;
-        const show = Boolean(authStatus.authenticated && authStatus.is_default_password);
+        const show = Boolean(authStatus.authenticated && authStatus.is_default_password && !authStatus.setup_required);
         bannerEl.classList.toggle("ea-visible", show);
     }
 
@@ -295,35 +551,30 @@ window.AuthOverlayModule = (() => {
             overlayEl.classList.add("ea-open");
         }
 
-        const hintEl = document.getElementById("ea-auth-default-hint");
-        if (hintEl) {
-            hintEl.style.display = authStatus.is_default_password ? "block" : "none";
-        }
+        const mode = authStatus.setup_required ? "setup" : "login";
+        setOverlayViewMode(mode);
 
-        const userInp = document.getElementById("ea-auth-username");
-        const pwInp = document.getElementById("ea-auth-password");
-        if (userInp && !userInp.value) {
-            userInp.value = authStatus.is_default_password ? "admin" : "";
-        }
-
-        const errEl = document.getElementById("ea-auth-error");
-        if (errEl) {
-            if (errorMsg) {
+        if (mode === "login") {
+            const userInp = document.getElementById("ea-auth-username");
+            const pwInp = document.getElementById("ea-auth-password");
+            if (userInp && !userInp.value && authStatus.is_default_password) {
+                userInp.value = "admin";
+            }
+            const errEl = document.getElementById("ea-auth-error");
+            if (errEl && errorMsg) {
                 errEl.textContent = errorMsg;
                 errEl.style.display = "block";
-            } else {
-                errEl.textContent = "";
-                errEl.style.display = "none";
             }
+            setTimeout(() => {
+                if (userInp && !userInp.value) userInp.focus();
+                else if (pwInp) pwInp.focus();
+            }, 60);
+        } else {
+            setTimeout(() => {
+                const p1 = document.getElementById("ea-setup-pw1");
+                if (p1) p1.focus();
+            }, 60);
         }
-
-        setTimeout(() => {
-            if (userInp && !userInp.value) {
-                userInp.focus();
-            } else if (pwInp) {
-                pwInp.focus();
-            }
-        }, 60);
     }
 
     function hideLogin() {
@@ -331,13 +582,14 @@ window.AuthOverlayModule = (() => {
         if (overlayEl) {
             overlayEl.classList.remove("ea-open");
         }
-        const pwInp = document.getElementById("ea-auth-password");
-        if (pwInp) pwInp.value = "";
-        const errEl = document.getElementById("ea-auth-error");
-        if (errEl) {
-            errEl.textContent = "";
-            errEl.style.display = "none";
-        }
+        ["ea-auth-password", "ea-setup-pw1", "ea-setup-pw2", "ea-rec-key", "ea-rec-pw1", "ea-rec-pw2"].forEach((id) => {
+            const inp = document.getElementById(id);
+            if (inp) inp.value = "";
+        });
+        ["ea-auth-error", "ea-setup-error", "ea-rec-error"].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) { el.textContent = ""; el.style.display = "none"; }
+        });
     }
 
     function activateSidebarSystemButton() {
@@ -360,36 +612,165 @@ window.AuthOverlayModule = (() => {
     }
 
     function redirectToSecuritySettings() {
-        const doRedirect = () => {
-            if (typeof window.switchTopNav === "function") {
-                window.switchTopNav("system");
-            } else {
-                const sysView = document.getElementById("view-system");
-                if (sysView) sysView.style.display = "block";
-            }
-            activateSidebarSystemButton();
+        if (typeof window.switchTopNav === "function") {
+            window.switchTopNav("system");
+        } else {
+            const sysView = document.getElementById("view-system");
+            if (sysView) sysView.style.display = "block";
+        }
+        activateSidebarSystemButton();
 
-            if (window.SystemGeneralModule && typeof window.SystemGeneralModule.showGeneralTab === "function") {
-                window.SystemGeneralModule.showGeneralTab();
-            } else {
-                setTimeout(() => {
-                    if (window.SystemGeneralModule && typeof window.SystemGeneralModule.showGeneralTab === "function") {
-                        window.SystemGeneralModule.showGeneralTab();
-                    }
-                }, 220);
-            }
-
+        if (window.SystemGeneralModule && typeof window.SystemGeneralModule.showGeneralTab === "function") {
+            window.SystemGeneralModule.showGeneralTab();
+        } else {
             setTimeout(() => {
-                const secCard = document.getElementById("sys-gen-security-card");
-                if (secCard) {
-                    secCard.scrollIntoView({ behavior: "smooth", block: "start" });
+                if (window.SystemGeneralModule && typeof window.SystemGeneralModule.showGeneralTab === "function") {
+                    window.SystemGeneralModule.showGeneralTab();
                 }
-                const curPwInp = document.getElementById("sys-sec-cur-pw");
-                if (curPwInp) curPwInp.focus();
-            }, 260);
+            }, 220);
+        }
+
+        setTimeout(() => {
+            const secCard = document.getElementById("sys-gen-security-card");
+            if (secCard) secCard.scrollIntoView({ behavior: "smooth", block: "start" });
+            const curPwInp = document.getElementById("sys-sec-cur-pw");
+            if (curPwInp) curPwInp.focus();
+        }, 260);
+    }
+
+    function completeUnlockReload() {
+        const shouldReloadData = wasLocked;
+        wasLocked = false;
+        if (typeof window.initAll === "function" && shouldReloadData) {
+            try { window.initAll(); } catch (_) {}
+        }
+        if (shouldReloadData) {
+            if (typeof window.switchTopNav === "function") {
+                window.switchTopNav("dashboard");
+            } else if (window.DashboardShell && typeof window.DashboardShell.init === "function") {
+                window.DashboardShell.init();
+            }
+        }
+    }
+
+    async function handleSetupSubmit(ev) {
+        ev.preventDefault();
+        const userInp = document.getElementById("ea-setup-username");
+        const pw1Inp = document.getElementById("ea-setup-pw1");
+        const pw2Inp = document.getElementById("ea-setup-pw2");
+        const errEl = document.getElementById("ea-setup-error");
+        const btn = document.getElementById("ea-setup-submit-btn");
+
+        const showErr = (m) => {
+            if (errEl) { errEl.textContent = m; errEl.style.display = "block"; }
         };
 
-        doRedirect();
+        const username = (userInp ? userInp.value : "").trim();
+        const pw1 = pw1Inp ? pw1Inp.value : "";
+        const pw2 = pw2Inp ? pw2Inp.value : "";
+
+        if (username.length < 3 || username.length > 40) return showErr("A felhasználónév hossza 3 és 40 karakter között legyen.");
+        if (pw1.length < 8) return showErr("A jelszó legalább 8 karakter hosszú legyen.");
+        if (pw1 === "admin1234") return showErr("A jelszó nem lehet 'admin1234'.");
+        if (pw1 !== pw2) return showErr("A két jelszó nem egyezik.");
+
+        if (errEl) errEl.style.display = "none";
+        if (btn) { btn.disabled = true; btn.textContent = "⏳ Fiók létrehozása..."; }
+
+        try {
+            const res = await nativeFetch("/api/auth/setup", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ username, password: pw1 }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                showErr(data.detail || "Nem sikerült létrehozni az admin fiókot.");
+                return;
+            }
+
+            await refreshStatus(false);
+            hideLogin();
+            updateDefaultPasswordBanner();
+
+            if (data.recovery_key) {
+                await showRecoveryKeyModal(
+                    data.recovery_key,
+                    "🔑 Mentsd el a helyreállító kulcsodat!",
+                    "Az admin fiók elkészült. Ezzel az egyszer használatos kulccsal e-mail nélkül visszaállíthatod a jelszavad, ha valaha elfelejtenéd. <strong>Többször nem fog megjelenni!</strong>"
+                );
+            }
+            if (typeof showToast === "function") {
+                showToast(`✅ Admin fiók létrehozva (${esc(username)}).`);
+            }
+            completeUnlockReload();
+        } catch (_) {
+            showErr("Nem sikerült kapcsolódni a szerverhez.");
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = "🛡️ Admin fiók létrehozása és belépés"; }
+        }
+    }
+
+    async function handleRecoverSubmit(ev) {
+        ev.preventDefault();
+        const userInp = document.getElementById("ea-rec-username");
+        const keyInp = document.getElementById("ea-rec-key");
+        const pw1Inp = document.getElementById("ea-rec-pw1");
+        const pw2Inp = document.getElementById("ea-rec-pw2");
+        const errEl = document.getElementById("ea-rec-error");
+        const btn = document.getElementById("ea-rec-submit-btn");
+
+        const showErr = (m) => {
+            if (errEl) { errEl.textContent = m; errEl.style.display = "block"; }
+        };
+
+        const username = (userInp ? userInp.value : "").trim();
+        const recKey = (keyInp ? keyInp.value : "").trim();
+        const pw1 = pw1Inp ? pw1Inp.value : "";
+        const pw2 = pw2Inp ? pw2Inp.value : "";
+
+        if (!username || !recKey) return showErr("Add meg a felhasználónevet és a helyreállító kulcsot!");
+        if (pw1.length < 8) return showErr("Az új jelszó legalább 8 karakter hosszú legyen.");
+        if (pw1 === "admin1234") return showErr("Az új jelszó nem lehet 'admin1234'.");
+        if (pw1 !== pw2) return showErr("Az új jelszó és a megerősítés nem egyezik.");
+
+        if (errEl) errEl.style.display = "none";
+        if (btn) { btn.disabled = true; btn.textContent = "⏳ Ellenőrzés..."; }
+
+        try {
+            const res = await nativeFetch("/api/auth/recover", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ username, recovery_key: recKey, new_password: pw1 }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                showErr(data.detail || "Hibás adatok vagy helyreállító kulcs.");
+                return;
+            }
+
+            await refreshStatus(false);
+            hideLogin();
+            updateDefaultPasswordBanner();
+
+            if (data.recovery_key) {
+                await showRecoveryKeyModal(
+                    data.recovery_key,
+                    "🔑 Új helyreállító kulcs generálva",
+                    "A jelszavad sikeresen visszaállítva, a régi helyreállító kulcs <strong>érvénytelenné vált</strong>. Mentsd el ezt az új kulcsot biztonságos helyre!"
+                );
+            }
+            if (typeof showToast === "function") {
+                showToast("✅ Jelszó visszaállítva!");
+            }
+            completeUnlockReload();
+        } catch (_) {
+            showErr("Nem sikerült kapcsolódni a szerverhez.");
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = "🔑 Jelszó visszaállítása"; }
+        }
     }
 
     async function handleLoginSubmit(ev) {
@@ -444,16 +825,12 @@ window.AuthOverlayModule = (() => {
             updateDefaultPasswordBanner();
 
             const mustChange = Boolean(data.must_change_password || data.is_default_password || authStatus.is_default_password);
-            const shouldReloadData = wasLocked;
-            wasLocked = false;
-
-            if (typeof window.initAll === "function" && shouldReloadData) {
-                try {
-                    window.initAll();
-                } catch (_) {}
-            }
-
             if (mustChange) {
+                const shouldReloadData = wasLocked;
+                wasLocked = false;
+                if (typeof window.initAll === "function" && shouldReloadData) {
+                    try { window.initAll(); } catch (_) {}
+                }
                 if (typeof showToast === "function") {
                     showToast("⚠️ Alapértelmezett jelszó aktív — kérjük változtasd meg!");
                 }
@@ -462,15 +839,9 @@ window.AuthOverlayModule = (() => {
                 if (typeof showToast === "function") {
                     showToast(`✅ Sikeres bejelentkezés (${esc(authStatus.username || username)}).`);
                 }
-                if (shouldReloadData) {
-                    if (typeof window.switchTopNav === "function") {
-                        window.switchTopNav("dashboard");
-                    } else if (window.DashboardShell && typeof window.DashboardShell.init === "function") {
-                        window.DashboardShell.init();
-                    }
-                }
+                completeUnlockReload();
             }
-        } catch (err) {
+        } catch (_) {
             if (errEl) {
                 errEl.textContent = "Nem sikerült kapcsolódni a szerverhez.";
                 errEl.style.display = "block";
@@ -495,7 +866,7 @@ window.AuthOverlayModule = (() => {
             broadcastStatus();
 
             if (enforceUi) {
-                if (authStatus.auth_enabled && !authStatus.authenticated) {
+                if (authStatus.setup_required || (authStatus.auth_enabled && !authStatus.authenticated)) {
                     showLogin();
                 } else {
                     hideLogin();
@@ -523,7 +894,7 @@ window.AuthOverlayModule = (() => {
         authStatus = Object.assign({}, authStatus, partial);
         broadcastStatus();
         updateDefaultPasswordBanner();
-        if (authStatus.auth_enabled && !authStatus.authenticated) {
+        if (authStatus.setup_required || (authStatus.auth_enabled && !authStatus.authenticated)) {
             showLogin();
         }
     }
@@ -537,10 +908,13 @@ window.AuthOverlayModule = (() => {
         } catch (_) {}
 
         authStatus.authenticated = false;
+        authStatus.terminal_enabled = false;
+        authStatus.terminal_mode = "off";
+        authStatus.terminal_remaining_sec = 0;
         broadcastStatus();
         updateDefaultPasswordBanner();
 
-        if (authStatus.auth_enabled || authStatus.is_default_password) {
+        if (authStatus.auth_enabled || authStatus.is_default_password || authStatus.setup_required) {
             showLogin();
         }
         if (typeof showToast === "function") {
@@ -566,11 +940,16 @@ window.AuthOverlayModule = (() => {
                     try {
                         body = await response.clone().json();
                     } catch (_) {}
+                    if (body && typeof body.setup_required === "boolean") {
+                        authStatus.setup_required = body.setup_required;
+                    }
                     if (body && typeof body.is_default_password === "boolean") {
                         authStatus.is_default_password = body.is_default_password;
                     }
                     authStatus.auth_enabled = true;
                     authStatus.authenticated = false;
+                    authStatus.terminal_enabled = false;
+                    authStatus.terminal_remaining_sec = 0;
                     broadcastStatus();
                     updateDefaultPasswordBanner();
                     showLogin();
@@ -592,7 +971,6 @@ window.AuthOverlayModule = (() => {
         refreshStatus(true);
     }
 
-    // Fetch elfogó már a lehető legkorábban aktív legyen
     installFetchInterceptor();
 
     if (document.readyState === "loading") {
@@ -610,5 +988,6 @@ window.AuthOverlayModule = (() => {
         hideLogin,
         logout,
         redirectToSecuritySettings,
+        showRecoveryKeyModal,
     };
 })();

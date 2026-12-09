@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -17,13 +18,14 @@ import urllib.request
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Body, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from core_engine.ha_lts_sync import repair_rollup_from_snapshots, scan_rollup_vs_snapshots_anomalies
 
 from web_ui.db_migrator import sync_database
 from web_ui.logger import sys_logger
+from web_ui.security import require_authenticated_admin
 
 router = APIRouter(prefix="/api/system/update", tags=["SystemUpdate"])
 
@@ -39,6 +41,116 @@ DB_PATH = os.path.join(BASE_DIR, "data", "energy_analytics.db")
 BACKUP_DIR = os.path.join(BASE_DIR, "data", "backups")
 SCHEMA_PATH = os.path.join(BASE_DIR, "data", "schema.json")
 REQUIREMENTS_PATH = os.path.join(BASE_DIR, "requirements.txt")
+
+ALLOWED_DOWNLOAD_HOSTS = {
+    "api.github.com",
+    "github.com",
+    "codeload.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+}
+SHA256_HEX_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
+
+
+def _require_checksum_env() -> bool:
+    return os.environ.get("ENERGY_UPDATE_REQUIRE_CHECKSUM", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _validate_github_download_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    if parsed.scheme != "https":
+        raise ValueError(f"Csak HTTPS letöltési URL engedélyezett: {url}")
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_DOWNLOAD_HOSTS:
+        raise ValueError(f"Nem megbízható letöltési host: {host}")
+    if host in {"api.github.com", "github.com", "codeload.github.com"}:
+        if GITHUB_REPO.lower() not in (parsed.path or "").lower():
+            raise ValueError(f"A letöltési útvonal nem a várt repóra ({GITHUB_REPO}) mutat.")
+    return parsed.geturl()
+
+
+def _select_release_package_and_checksum(rel: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Kiválasztja a letöltendő csomag URL-jét és az opcionális SHA256 ellenőrző összeget.
+    Prioritás:
+      1) Csatolt .tar.gz release asset + hozzá tartozó SHA256SUMS / *.sha256 asset
+      2) GitHub tarball_url + SHA256SUMS / *.sha256 asset vagy 'SHA256: <64 hex>' a kiadási jegyzetben
+    """
+    assets = rel.get("assets") if isinstance(rel.get("assets"), list) else []
+    tarball_url = str(rel.get("tarball_url") or "").strip()
+    release_body = str(rel.get("body") or "")
+
+    tar_asset = None
+    checksum_asset = None
+    for a in assets:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name") or "").strip()
+        low = name.lower()
+        dl = str(a.get("browser_download_url") or "").strip()
+        if not dl:
+            continue
+        if (low.endswith(".tar.gz") or low.endswith(".tgz")) and tar_asset is None:
+            tar_asset = {"name": name, "url": dl}
+        elif (
+            low.endswith(".sha256")
+            or low.endswith(".sha256.txt")
+            or "sha256sum" in low
+            or "checksum" in low
+        ) and checksum_asset is None:
+            checksum_asset = {"name": name, "url": dl}
+
+    download_url = tar_asset["url"] if tar_asset else tarball_url
+    asset_name = tar_asset["name"] if tar_asset else ""
+
+    inline_sha = None
+    m_body = re.search(r"sha256\s*[:=]\s*([0-9a-fA-F]{64})", release_body, re.IGNORECASE)
+    if m_body:
+        inline_sha = m_body.group(1).lower()
+
+    has_checksum = bool(checksum_asset or inline_sha)
+    checksum_source = (
+        f"asset:{checksum_asset['name']}"
+        if checksum_asset
+        else ("release_notes" if inline_sha else "none")
+    )
+    return {
+        "download_url": download_url,
+        "asset_name": asset_name,
+        "checksum_asset": checksum_asset,
+        "inline_sha256": inline_sha,
+        "has_checksum": has_checksum,
+        "checksum_source": checksum_source,
+    }
+
+
+def _fetch_expected_sha256(pkg_info: Dict[str, Any]) -> Optional[str]:
+    cs_asset = pkg_info.get("checksum_asset")
+    if cs_asset and cs_asset.get("url"):
+        safe_url = _validate_github_download_url(cs_asset["url"])
+        req = urllib.request.Request(
+            safe_url,
+            headers={"User-Agent": "energetics-monitor-updater/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            text = resp.read(65536).decode("utf-8", errors="replace")
+        asset_name = (pkg_info.get("asset_name") or "").lower()
+        first_hash = None
+        for line in text.splitlines():
+            line_s = line.strip()
+            if not line_s or line_s.startswith("#"):
+                continue
+            m = SHA256_HEX_RE.search(line_s)
+            if not m:
+                continue
+            h_hex = m.group(1).lower()
+            if first_hash is None:
+                first_hash = h_hex
+            if asset_name and asset_name in line_s.lower():
+                return h_hex
+        if first_hash:
+            return first_hash
+    return pkg_info.get("inline_sha256")
 
 # Gyökér szinten védett mappák / fájlok (frissítéskor soha nem töröljük vagy írjuk felül)
 PROTECTED_TOP_NAMES = {
@@ -303,6 +415,9 @@ def _check_release_internal(force: bool = False) -> Dict[str, Any]:
         "release_url": f"{GITHUB_REPO_URL}/releases",
         "published_at": None,
         "tarball_url": None,
+        "has_checksum": False,
+        "checksum_source": "none",
+        "require_checksum": _require_checksum_env(),
         "update_available": False,
         "checked_at": _now_str(),
         "cached": False,
@@ -317,7 +432,8 @@ def _check_release_internal(force: bool = False) -> Dict[str, Any]:
         rel_body = str(rel.get("body") or "").strip()
         rel_url = str(rel.get("html_url") or f"{GITHUB_REPO_URL}/releases").strip()
         published_at = rel.get("published_at")
-        tarball_url = str(rel.get("tarball_url") or "").strip()
+        pkg_info = _select_release_package_and_checksum(rel)
+        tarball_url = pkg_info["download_url"]
 
         upd_avail = is_newer_version(cur_ver, tag)
         cur_info = _resolve_current_release_info(
@@ -337,6 +453,9 @@ def _check_release_internal(force: bool = False) -> Dict[str, Any]:
             "release_url": rel_url,
             "published_at": published_at,
             "tarball_url": tarball_url or None,
+            "has_checksum": pkg_info["has_checksum"],
+            "checksum_source": pkg_info["checksum_source"],
+            "require_checksum": _require_checksum_env(),
             "update_available": upd_avail,
             "status": "ok",
             "message": (
@@ -394,11 +513,17 @@ def _create_pre_update_backup() -> str:
 def _safe_extract_tarball(tar_path: str, dest_dir: str) -> str:
     abs_dest = os.path.abspath(dest_dir)
     with tarfile.open(tar_path, "r:gz") as tf:
+        safe_members = []
         for member in tf.getmembers():
+            if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+                raise ValueError(f"Tiltott fájltípus (link/eszköz) az archívumban: {member.name}")
+            if os.path.isabs(member.name):
+                raise ValueError(f"Abszolút útvonal az archívumban: {member.name}")
             target_path = os.path.abspath(os.path.join(abs_dest, member.name))
             if not (target_path == abs_dest or target_path.startswith(abs_dest + os.sep)):
                 raise ValueError(f"Nem biztonságos útvonal az archívumban: {member.name}")
-        tf.extractall(path=abs_dest)
+            safe_members.append(member)
+        tf.extractall(path=abs_dest, members=safe_members)
 
     entries = [
         os.path.join(abs_dest, name)
@@ -466,16 +591,32 @@ def _trigger_graceful_restart() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
-def _run_update_worker() -> None:
+def _run_update_worker(expected_tag: Optional[str] = None) -> None:
     global _cached_check, _cached_check_ts
     tmp_dir = None
     try:
         _append_update_log("🔍 Legfrissebb GitHub Release lekérése...")
         rel = _fetch_latest_github_release()
         tag = str(rel.get("tag_name") or "").strip()
-        tarball_url = str(rel.get("tarball_url") or "").strip()
+        pkg_info = _select_release_package_and_checksum(rel)
+        tarball_url = pkg_info["download_url"]
         if not tag or not tarball_url:
-            raise RuntimeError("A GitHub Release nem tartalmaz letölthető csomagot (tarball_url).")
+            raise RuntimeError("A GitHub Release nem tartalmaz letölthető csomagot.")
+
+        if expected_tag and expected_tag.strip() and expected_tag.strip() != tag:
+            raise RuntimeError(
+                f"Verzió-eltérés (tag pinning): a jóváhagyott verzió '{expected_tag.strip()}', "
+                f"de a GitHubon jelenleg '{tag}' a legfrissebb. Frissítsd az oldalt és ellenőrizd újra!"
+            )
+
+        safe_download_url = _validate_github_download_url(tarball_url)
+
+        expected_sha = _fetch_expected_sha256(pkg_info)
+        if _require_checksum_env() and not expected_sha:
+            raise RuntimeError(
+                "A szerveren kötelező a SHA256 ellenőrzés (ENERGY_UPDATE_REQUIRE_CHECKSUM=1), "
+                "de ehhez a kiadáshoz nincs megadva checksum fájl vagy SHA256 hash."
+            )
 
         with _update_lock:
             _update_state["target_version"] = tag
@@ -495,15 +636,29 @@ def _run_update_worker() -> None:
 
         _append_update_log("⬇️ Release csomag letöltése GitHubról...")
         req = urllib.request.Request(
-            tarball_url,
+            safe_download_url,
             headers={
                 "Accept": "application/vnd.github+json",
                 "User-Agent": "energetics-monitor-updater/1.0",
             },
         )
         with urllib.request.urlopen(req, timeout=60) as resp, open(tar_path, "wb") as out_f:
+            final_url = resp.geturl()
+            _validate_github_download_url(final_url)
             shutil.copyfileobj(resp, out_f)
+
         size_kb = round(os.path.getsize(tar_path) / 1024.0, 1)
+        actual_sha = _file_sha256(tar_path).lower()
+        if expected_sha:
+            if not hmac.compare_digest(actual_sha, expected_sha.lower()):
+                raise RuntimeError(
+                    f"SHA256 integritási hiba! Várt: {expected_sha[:16]}..., "
+                    f"kapott: {actual_sha[:16]}... — a frissítés megszakítva."
+                )
+            _append_update_log(f"🛡️ SHA256 ellenőrzés sikeres ({pkg_info['checksum_source']}): {actual_sha[:16]}...")
+        else:
+            _append_update_log(f"⚠️ A kiadás nem tartalmaz SHA256 checksumot (letöltött SHA256: {actual_sha[:16]}...).")
+
         _append_update_log(f"✅ Letöltés kész ({size_kb} KB). Kicsomagolás...")
 
         src_root = _safe_extract_tarball(tar_path, extract_dir)
@@ -568,19 +723,28 @@ def get_update_status() -> Dict[str, Any]:
     return st
 
 
+class UpdateApplyPayload(BaseModel):
+    expected_tag: Optional[str] = None
+
+
 @router.post("/apply")
-def apply_latest_update() -> Dict[str, Any]:
+def apply_latest_update(
+    request: Request,
+    payload: Optional[UpdateApplyPayload] = Body(default=None),
+) -> Dict[str, Any]:
+    require_authenticated_admin(request, "a rendszerfrissítés indítása")
+    expected_tag = (payload.expected_tag or "").strip() if payload else None
     with _update_lock:
         if _update_state["state"] in ("running", "restarting"):
             raise HTTPException(status_code=409, detail="Már folyamatban van egy frissítés.")
         _update_state["state"] = "running"
-        _update_state["target_version"] = None
+        _update_state["target_version"] = expected_tag or None
         _update_state["started_at"] = _now_str()
         _update_state["finished_at"] = None
         _update_state["logs"] = []
         _update_state["error"] = None
 
-    threading.Thread(target=_run_update_worker, daemon=True).start()
+    threading.Thread(target=_run_update_worker, args=(expected_tag,), daemon=True).start()
     return {"status": "started", "update_state": _get_update_state_snapshot()}
 
 

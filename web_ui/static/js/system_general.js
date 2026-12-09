@@ -76,14 +76,22 @@ window.SystemGeneralModule = (() => {
     let securityState = {
         auth_enabled: true,
         authenticated: false,
-        is_default_password: true,
+        setup_required: false,
+        is_default_password: false,
+        has_recovery_key: false,
         username: "admin",
         terminal_enabled: false,
+        terminal_mode: "off",
+        terminal_remaining_sec: 0,
+        terminal_timeout_sec: 600,
+        terminal_can_unlock: false,
         terminal_db_enabled: false,
         terminal_env_override: false,
         updated_at: "",
     };
     let pendingSecurityModal = null;
+    let terminalCountdownTimer = null;
+    let terminalLocalRemaining = 0;
 
     function esc(str) {
         return String(str ?? "")
@@ -337,8 +345,26 @@ window.SystemGeneralModule = (() => {
                             </label>
                         </div>
                         <div style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:flex; flex-direction:column; gap:5px;">
-                            <div><span id="sys-sec-term-badge" class="badge" style="padding:4px 9px;">🔒 Letiltva</span></div>
+                            <div><span id="sys-sec-term-badge" class="badge" style="padding:4px 9px;">🔒 Lezárva</span></div>
                             <div id="sys-sec-term-lock-note" style="font-size:0.75rem; color:var(--muted);"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3. Offline helyreállító kulcs (Recovery Key) -->
+                <div style="margin-top:12px; background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:14px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                        <div>
+                            <div style="font-weight:700; font-size:0.92rem;">🗝️ Offline helyreállító kulcs (Elfelejtett jelszóhoz)</div>
+                            <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;">
+                                E-mail nélkül, egyszer használatos kulccsal visszaállítható a jelszó (SSH vészhelyzetben: <code>./venv/bin/python -m web_ui.reset_password</code>).
+                            </div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                            <span id="sys-sec-rec-badge" class="badge" style="padding:4px 9px;">⏳ Ellenőrzés...</span>
+                            <button type="button" id="sys-sec-rec-btn" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.openRecoveryKeyModal()">
+                                🔑 Új helyreállító kulcs generálása
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -516,11 +542,23 @@ window.SystemGeneralModule = (() => {
             authNote.textContent = isDefault
                 ? "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem kapcsolható ki."
                 : (authEn
-                    ? "Kikapcsolásához az aktuális jelszó és biztonsági jóváhagyás szükséges."
-                    : "Bármikor visszakapcsolható az aktuális jelszó megadásával.");
+                    ? "Kikapcsolásához az aktuális jelszó és biztonsági jóváhagyás szükséges (a DB reset, frissítés és terminál ekkor is zárolva marad)."
+                    : "Kikapcsolva: a DB reset, a rendszerfrissítés és a terminál zárolva marad, amíg vissza nem kapcsolod.");
         }
 
-        // Terminál kapcsoló
+        // Terminál kapcsoló (opcionális, csak aktív auth mellett, jelszó-megerősítéssel, 10 perc tétlenségi lejárattal)
+        const termMode = String(securityState.terminal_mode || (termEn ? (termEnv ? "env" : "timed") : "off"));
+        const canUnlockTerm = Boolean(authEn && !isDefault && !securityState.setup_required);
+        const termTimeoutMin = Math.max(1, Math.round(Number(securityState.terminal_timeout_sec || 600) / 60));
+
+        if (termMode === "timed" && Number(securityState.terminal_remaining_sec || 0) > 0) {
+            terminalLocalRemaining = Number(securityState.terminal_remaining_sec);
+            startTerminalCountdown();
+        } else {
+            terminalLocalRemaining = 0;
+            stopTerminalCountdown();
+        }
+
         const termChk = document.getElementById("sys-sec-term-checkbox");
         const termWrap = document.getElementById("sys-sec-term-switch-wrap");
         const termTrack = document.getElementById("sys-sec-term-track");
@@ -528,14 +566,17 @@ window.SystemGeneralModule = (() => {
         const termBadge = document.getElementById("sys-sec-term-badge");
         const termNote = document.getElementById("sys-sec-term-lock-note");
 
+        const switchDisabled = (!canUnlockTerm) || (termMode === "env");
         if (termChk) {
             termChk.checked = termEn;
-            termChk.disabled = isDefault;
+            termChk.disabled = switchDisabled;
         }
         if (termWrap) {
-            termWrap.style.opacity = isDefault ? "0.45" : "1";
-            termWrap.style.cursor = isDefault ? "not-allowed" : "pointer";
-            termWrap.title = isDefault ? "Előbb változtasd meg az alapértelmezett jelszót!" : "";
+            termWrap.style.opacity = switchDisabled ? "0.45" : "1";
+            termWrap.style.cursor = switchDisabled ? "not-allowed" : "pointer";
+            termWrap.title = !canUnlockTerm
+                ? "A terminál csak aktív jelszavas beléptetés és megváltoztatott jelszó mellett engedélyezhető!"
+                : (termMode === "env" ? "Az ENERGY_ENABLE_TERMINAL=1 környezeti változó aktív." : "");
         }
         if (termTrack) {
             termTrack.style.background = termEn ? "#f59e0b" : "rgba(148,163,184,0.28)";
@@ -544,26 +585,166 @@ window.SystemGeneralModule = (() => {
             termThumb.style.transform = termEn ? "translateX(22px)" : "translateX(0px)";
         }
         if (termBadge) {
-            if (termEn) {
+            if (termMode === "env" && termEn) {
                 termBadge.className = "badge badge-win";
-                termBadge.textContent = termEnv && !termDbEn
-                    ? "⚠️ Engedélyezve (ENERGY_ENABLE_TERMINAL=1)"
-                    : "⚠️ Terminál engedélyezve";
+                termBadge.textContent = "⚠️ Engedélyezve (ENERGY_ENABLE_TERMINAL=1, shell nélkül)";
+            } else if (termEn) {
+                termBadge.className = "badge badge-win";
+                termBadge.textContent = `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`;
             } else {
                 termBadge.className = "badge";
-                termBadge.textContent = "🔒 Letiltva (ajánlott)";
+                termBadge.textContent = "🔒 Lezárva (ajánlott)";
             }
         }
         if (termNote) {
             if (isDefault) {
                 termNote.textContent = "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem engedélyezhető.";
-            } else if (termEnv && !termDbEn) {
-                termNote.textContent = "A szerveren az ENERGY_ENABLE_TERMINAL=1 környezeti változó felülbírálja a tiltást.";
+            } else if (!authEn) {
+                termNote.textContent = "🔒 Zárolva: a terminál kizárólag aktív jelszavas beléptetés mellett használható.";
+            } else if (termMode === "env" && termEn) {
+                termNote.textContent = "A szerveren az ENERGY_ENABLE_TERMINAL=1 aktív (közvetlen argv futtatás, shell=False).";
             } else if (termEn) {
-                termNote.textContent = "⚠️ Webes shell parancsfuttatás aktív — használat után ajánlott letiltani.";
+                termNote.textContent = `⚠️ Feloldva (shell=False). ${termTimeoutMin} perc tétlenség vagy kijelentkezés után automatikusan kikapcsol.`;
             } else {
-                termNote.textContent = "Engedélyezéséhez az aktuális jelszó és biztonsági jóváhagyás szükséges.";
+                termNote.textContent = `Bekapcsolásához újbóli jelszó-megerősítés szükséges; ${termTimeoutMin} perc tétlenség után automatikusan kikapcsol.`;
             }
+        }
+
+        // Offline helyreállító kulcs státusz
+        const recBadge = document.getElementById("sys-sec-rec-badge");
+        const recBtn = document.getElementById("sys-sec-rec-btn");
+        const hasRec = Boolean(securityState.has_recovery_key);
+        if (recBadge) {
+            if (hasRec) {
+                recBadge.className = "badge badge-central";
+                recBadge.textContent = "🟢 Beállítva";
+            } else {
+                recBadge.className = "badge badge-win";
+                recBadge.textContent = "⚠️ Még nincs generálva";
+            }
+        }
+        if (recBtn) {
+            recBtn.disabled = isDefault || Boolean(securityState.setup_required);
+            recBtn.style.opacity = recBtn.disabled ? "0.5" : "1";
+        }
+
+        updateTerminalTabBar();
+    }
+
+    function formatMmSs(totalSec) {
+        const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+        const mm = String(Math.floor(s / 60)).padStart(2, "0");
+        const ss = String(s % 60).padStart(2, "0");
+        return `${mm}:${ss}`;
+    }
+
+    function stopTerminalCountdown() {
+        if (terminalCountdownTimer) {
+            clearInterval(terminalCountdownTimer);
+            terminalCountdownTimer = null;
+        }
+    }
+
+    function startTerminalCountdown() {
+        stopTerminalCountdown();
+        terminalCountdownTimer = setInterval(() => {
+            if (terminalLocalRemaining > 0) {
+                terminalLocalRemaining -= 1;
+                const termBadge = document.getElementById("sys-sec-term-badge");
+                if (termBadge && securityState.terminal_enabled && securityState.terminal_mode === "timed") {
+                    termBadge.textContent = `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`;
+                }
+                updateTerminalTabBar();
+                if (terminalLocalRemaining <= 0) {
+                    stopTerminalCountdown();
+                    securityState.terminal_enabled = false;
+                    securityState.terminal_mode = "off";
+                    securityState.terminal_remaining_sec = 0;
+                    refreshSecurityStatus();
+                    if (typeof showToast === "function") {
+                        showToast("🔒 A beépített terminál 10 perc tétlenség után automatikusan lezárult.");
+                    }
+                }
+            }
+        }, 1000);
+    }
+
+    function touchTerminalCountdown(remainingSec) {
+        const rem = Number(remainingSec || 0);
+        if (rem > 0) {
+            securityState.terminal_enabled = true;
+            securityState.terminal_mode = "timed";
+            securityState.terminal_remaining_sec = rem;
+            terminalLocalRemaining = rem;
+            startTerminalCountdown();
+            updateTerminalTabBar();
+            const termBadge = document.getElementById("sys-sec-term-badge");
+            if (termBadge) {
+                termBadge.className = "badge badge-win";
+                termBadge.textContent = `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`;
+            }
+        }
+    }
+
+    function updateTerminalTabBar() {
+        const bar = document.getElementById("terminal-lock-bar");
+        const inp = document.getElementById("terminal-input");
+        const runBtn = document.getElementById("terminal-run-btn");
+        if (!bar) return;
+
+        const authEn = Boolean(securityState.auth_enabled);
+        const isDefault = Boolean(securityState.is_default_password);
+        const termEn = Boolean(securityState.terminal_enabled);
+        const termMode = String(securityState.terminal_mode || "off");
+        const timeoutMin = Math.max(1, Math.round(Number(securityState.terminal_timeout_sec || 600) / 60));
+
+        if (inp) inp.disabled = !termEn;
+        if (runBtn) {
+            runBtn.disabled = !termEn;
+            runBtn.style.opacity = termEn ? "1" : "0.5";
+        }
+
+        if (termEn && termMode === "env") {
+            bar.style.borderColor = "rgba(245,158,11,0.5)";
+            bar.style.background = "rgba(245,158,11,0.12)";
+            bar.innerHTML = `
+                <div style="font-size:0.84rem; color:#fbbf24;">
+                    ⚠️ <strong>Terminál aktív</strong> (<code>ENERGY_ENABLE_TERMINAL=1</code> • közvetlen argv futtatás, <code>shell=False</code>)
+                </div>
+            `;
+        } else if (termEn) {
+            bar.style.borderColor = "rgba(245,158,11,0.5)";
+            bar.style.background = "rgba(245,158,11,0.12)";
+            bar.innerHTML = `
+                <div style="font-size:0.84rem; color:#fbbf24;">
+                    ⚠️ <strong>Terminál feloldva</strong> (<code>shell=False</code>) &nbsp;•&nbsp; Automatikus lezárás: <strong>${formatMmSs(terminalLocalRemaining)}</strong> múlva
+                </div>
+                <button type="button" class="btn btn-danger" style="padding:5px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.lockTerminalNow()">
+                    🔒 Azonnali lezárás
+                </button>
+            `;
+        } else if (!authEn || isDefault) {
+            bar.style.borderColor = "rgba(239,68,68,0.45)";
+            bar.style.background = "rgba(239,68,68,0.10)";
+            bar.innerHTML = `
+                <div style="font-size:0.84rem; color:#fca5a5;">
+                    🔒 <strong>Terminál nem elérhető:</strong> ${isDefault ? "előbb változtasd meg az alapértelmezett jelszót!" : "kikapcsolt jelszavas beléptetés mellett le van tiltva."}
+                </div>
+                <button type="button" class="btn btn-secondary" style="padding:5px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.showGeneralTab()">
+                    ⚙️ Biztonsági beállítások
+                </button>
+            `;
+        } else {
+            bar.style.borderColor = "var(--border)";
+            bar.style.background = "var(--ha-bg-subpanel, #151b23)";
+            bar.innerHTML = `
+                <div style="font-size:0.84rem; color:var(--muted);">
+                    🔒 <strong>Terminál lezárva.</strong> Használathoz erősítsd meg újra a jelszavad (${timeoutMin} perc tétlenség után automatikusan kikapcsol).
+                </div>
+                <button type="button" class="btn btn-warning" style="padding:5px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.requestTerminalUnlock()">
+                    🔓 Terminál feloldása (${timeoutMin} perc)
+                </button>
+            `;
         }
     }
 
@@ -674,6 +855,13 @@ window.SystemGeneralModule = (() => {
                 showToast("✅ Jelszó sikeresen megváltoztatva!");
             }
             await refreshSecurityStatus();
+            if (data.recovery_key && window.AuthOverlayModule && typeof window.AuthOverlayModule.showRecoveryKeyModal === "function") {
+                await window.AuthOverlayModule.showRecoveryKeyModal(
+                    data.recovery_key,
+                    "🔑 Offline helyreállító kulcs létrehozva",
+                    "A jelszócsere mellé automatikusan generáltunk egy egyszer használatos helyreállító kulcsot is. Mentsd el biztonságos helyre — <strong>többször nem fog megjelenni!</strong>"
+                );
+            }
         } catch (err) {
             setPwMessage(`Hálózati hiba: ${err.message}`, true);
         } finally {
@@ -721,21 +909,28 @@ window.SystemGeneralModule = (() => {
             confirmBtn.textContent = "🔒 Védelem bekapcsolása";
             confirmBtn.className = "btn";
         } else if (feature === "terminal" && targetEnabled) {
-            titleEl.textContent = "🚨 Magas biztonsági kockázat — Terminál engedélyezése";
+            const timeoutMin = Math.max(1, Math.round(Number(securityState.terminal_timeout_sec || 600) / 60));
+            titleEl.textContent = "🔓 Terminál ideiglenes feloldása (" + timeoutMin + " perc)";
             warnEl.innerHTML =
-                "<strong>FIGYELEM! A beépített terminál teljes parancssori (shell) hozzáférést ad a kiszolgáló géphez.</strong><br>" +
-                "A Terminál fülről tetszőleges operációs rendszer parancs futtatható, amellyel fájlok törölhetők, módosíthatók vagy idegen programok indíthatók.<br>" +
-                "Csak akkor engedélyezd, ha valóban szükséged van rá, és erős jelszó védi a felületet!";
-            riskLbl.textContent = "Megértettem, hogy a terminál teljes hozzáférést ad a géphez, és vállalom a biztonsági kockázatot.";
-            confirmBtn.textContent = "⚠️ Terminál engedélyezése";
-            confirmBtn.className = "btn btn-danger-solid";
+                "<strong>FIGYELEM! A beépített terminál rendszerparancsok futtatását teszi lehetővé (<code>shell=False</code>).</strong><br>" +
+                "A feloldás kizárólag ehhez a munkamenethez kötött, és <strong>" + timeoutMin + " perc tétlenség</strong>, kijelentkezés vagy a jelszóvédelem kikapcsolása után automatikusan lezárul.<br>" +
+                "A feloldáshoz erősítsd meg újra a jelszavad!";
+            riskLbl.textContent = "Megértettem a kockázatot, és " + timeoutMin + " percre feloldom a terminált.";
+            confirmBtn.textContent = "🔓 Terminál feloldása (" + timeoutMin + " perc)";
+            confirmBtn.className = "btn btn-warning";
+        } else if (feature === "recovery") {
+            titleEl.textContent = "🗝️ Új offline helyreállító kulcs generálása";
+            warnEl.innerHTML =
+                "Egy új, egyszer használatos helyreállító kulcs készül az elfelejtett jelszó offline visszaállításához.<br>" +
+                "<strong>Az esetleges korábbi kulcs azonnal érvénytelenné válik.</strong> Add meg az aktuális jelszavad a folytatáshoz.";
+            riskLbl.textContent = "Megerősítem az új helyreállító kulcs generálását.";
+            confirmBtn.textContent = "🔑 Kulcs generálása";
+            confirmBtn.className = "btn";
         } else {
-            titleEl.textContent = "🛡️ Beépített terminál letiltása";
-            warnEl.innerHTML =
-                "A webes terminálparancsok futtatása le lesz tiltva (ajánlott alapállapot).<br>" +
-                "A módosításhoz add meg az aktuális jelszavad.";
-            riskLbl.textContent = "Megerősítem a terminál letiltását.";
-            confirmBtn.textContent = "🛡️ Terminál letiltása";
+            titleEl.textContent = "🛡️ Beépített terminál lezárása";
+            warnEl.innerHTML = "A webes terminál azonnal lezárásra kerül.";
+            riskLbl.textContent = "Megerősítem a terminál lezárását.";
+            confirmBtn.textContent = "🔒 Terminál lezárása";
             confirmBtn.className = "btn";
         }
 
@@ -812,17 +1007,18 @@ window.SystemGeneralModule = (() => {
             btn.textContent = "⏳ Feldolgozás...";
         }
 
-        const endpoint = feature === "auth" ? "/api/auth/toggle-auth" : "/api/auth/toggle-terminal";
+        const endpoint = feature === "auth"
+            ? "/api/auth/toggle-auth"
+            : (feature === "recovery" ? "/api/auth/recovery-key/regenerate" : "/api/auth/toggle-terminal");
+        const reqBody = feature === "recovery"
+            ? { current_password: pw }
+            : { enabled: targetEnabled, current_password: pw, risk_acknowledged: riskAck || !isHighRisk };
         try {
             const res = await fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 credentials: "same-origin",
-                body: JSON.stringify({
-                    enabled: targetEnabled,
-                    current_password: pw,
-                    risk_acknowledged: riskAck || !isHighRisk,
-                }),
+                body: JSON.stringify(reqBody),
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
@@ -836,6 +1032,13 @@ window.SystemGeneralModule = (() => {
 
             closeSecurityModal();
             await refreshSecurityStatus();
+            if (feature === "recovery" && data.recovery_key && window.AuthOverlayModule && typeof window.AuthOverlayModule.showRecoveryKeyModal === "function") {
+                await window.AuthOverlayModule.showRecoveryKeyModal(
+                    data.recovery_key,
+                    "🔑 Új offline helyreállító kulcs",
+                    "Mentsd el biztonságos helyre! Ezzel e-mail nélkül visszaállíthatod a jelszavad. <strong>Ez a kulcs csak most látható!</strong>"
+                );
+            }
             if (typeof showToast === "function") {
                 showToast(`✅ ${data.message || "Beállítás frissítve."}`);
             }
@@ -861,15 +1064,53 @@ window.SystemGeneralModule = (() => {
         openSecurityModal("auth", Boolean(desiredChecked));
     }
 
-    function onTerminalToggleRequested(desiredChecked) {
-        updateSecurityUiState();
-        if (securityState.is_default_password) {
+    async function lockTerminalNow() {
+        try {
+            const res = await fetch("/api/auth/toggle-terminal", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({ enabled: false, current_password: "", risk_acknowledged: false }),
+            });
+            const data = await res.json().catch(() => ({}));
+            await refreshSecurityStatus();
             if (typeof showToast === "function") {
-                showToast("⚠️ Előbb változtasd meg az alapértelmezett jelszót (admin1234)!");
+                showToast(`🔒 ${data.message || "Beépített terminál lezárva."}`);
             }
+        } catch (err) {
+            if (typeof showToast === "function") {
+                showToast(`❌ Hálózati hiba: ${err.message}`);
+            }
+        }
+    }
+
+    function requestTerminalUnlock() {
+        if (securityState.is_default_password) {
+            if (typeof showToast === "function") showToast("⚠️ Előbb változtasd meg az alapértelmezett jelszót!");
             return;
         }
-        openSecurityModal("terminal", Boolean(desiredChecked));
+        if (!securityState.auth_enabled) {
+            if (typeof showToast === "function") showToast("🔒 A terminál csak aktív jelszavas beléptetés mellett használható!");
+            return;
+        }
+        openSecurityModal("terminal", true);
+    }
+
+    function onTerminalToggleRequested(desiredChecked) {
+        updateSecurityUiState();
+        if (!desiredChecked) {
+            lockTerminalNow();
+            return;
+        }
+        requestTerminalUnlock();
+    }
+
+    function openRecoveryKeyModal() {
+        if (securityState.is_default_password || securityState.setup_required) {
+            if (typeof showToast === "function") showToast("⚠️ Előbb állíts be egyedi jelszót!");
+            return;
+        }
+        openSecurityModal("recovery", true);
     }
 
     function logoutSession() {
@@ -1020,7 +1261,10 @@ window.SystemGeneralModule = (() => {
         }
 
         if (msgEl) {
-            msgEl.textContent = data.message || "—";
+            const csSuffix = data.update_available
+                ? (data.has_checksum ? " • 🛡️ SHA256 ellenőrzés elérhető" : " • ℹ️ Nincs csatolt SHA256 checksum")
+                : "";
+            msgEl.textContent = (data.message || "—") + csSuffix;
             if (data.update_available) {
                 msgEl.style.borderColor = "rgba(16,185,129,0.45)";
                 msgEl.style.background = "rgba(16,185,129,0.12)";
@@ -1207,7 +1451,14 @@ window.SystemGeneralModule = (() => {
         }
 
         try {
-            const res = await fetch("/api/system/update/apply", { method: "POST" });
+            const res = await fetch("/api/system/update/apply", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({
+                    expected_tag: (lastUpdateInfo && lastUpdateInfo.latest_version) || null,
+                }),
+            });
             const data = await res.json();
             if (!res.ok) {
                 if (typeof showToast === "function") {
@@ -1700,6 +1951,11 @@ window.SystemGeneralModule = (() => {
         submitPasswordChange,
         onAuthToggleRequested,
         onTerminalToggleRequested,
+        requestTerminalUnlock,
+        lockTerminalNow,
+        openRecoveryKeyModal,
+        touchTerminalCountdown,
+        updateTerminalTabBar,
         confirmSecurityModal,
         closeSecurityModal,
         logoutSession,

@@ -909,12 +909,15 @@
     <div id="systab-term" style="display:none;">
         <div class="card">
             <h2>💻 Rendszer Terminál (Projekt gyökérkönyvtár)</h2>
-            <div id="terminal-output" class="console-box">Energy Analyzer Shell kész. Írj be egy parancsot alul...&#10;</div>
+            <div id="terminal-lock-bar" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:var(--ha-bg-subpanel, #151b23); margin-bottom:12px;">
+                <div style="font-size:0.84rem; color:var(--muted);">⏳ Terminál állapot ellenőrzése...</div>
+            </div>
+            <div id="terminal-output" class="console-box">Energy Analyzer Terminál (shell=False). Feloldás után írj be egy parancsot alul...&#10;</div>
             <div class="form-row" style="margin-top: 12px;">
                 <div class="field">
-                    <input type="text" id="terminal-input" placeholder="Parancs beírása (Enter a futtatáshoz)..." onkeydown="if(event.key==='Enter') execTerminal()">
+                    <input type="text" id="terminal-input" placeholder="Parancs beírása (Enter a futtatáshoz)..." onkeydown="if(event.key==='Enter') execTerminal()" disabled>
                 </div>
-                <button class="btn" onclick="execTerminal()">Futtatás</button>
+                <button id="terminal-run-btn" class="btn" onclick="execTerminal()" disabled>Futtatás</button>
                 <button class="btn btn-secondary" onclick="document.getElementById('terminal-output').innerHTML=''">Képernyő törlése</button>
             </div>
         </div>
@@ -1160,6 +1163,9 @@
         });
         if (tab === 'db') loadDbInfo();
         if (tab === 'logs') loadSystemLogs();
+        if (tab === 'term' && window.SystemGeneralModule && typeof window.SystemGeneralModule.refreshSecurityStatus === 'function') {
+            window.SystemGeneralModule.refreshSecurityStatus();
+        }
     }
 
     function showToast(msg) {
@@ -1219,11 +1225,17 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ command: cmd })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
             out.innerHTML += `<span class="log-err">${escapeHtml(data.detail || 'Hiba')}</span>\n`;
             out.scrollTop = out.scrollHeight;
+            if (res.status === 403 && window.SystemGeneralModule && typeof window.SystemGeneralModule.refreshSecurityStatus === 'function') {
+                window.SystemGeneralModule.refreshSecurityStatus();
+            }
             return;
+        }
+        if (data.terminal_remaining_sec && window.SystemGeneralModule && typeof window.SystemGeneralModule.touchTerminalCountdown === 'function') {
+            window.SystemGeneralModule.touchTerminalCountdown(data.terminal_remaining_sec);
         }
         if (data.stdout) out.innerHTML += escapeHtml(data.stdout);
         if (data.stderr) out.innerHTML += `<span class="log-err">${escapeHtml(data.stderr)}</span>`;

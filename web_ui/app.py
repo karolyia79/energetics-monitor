@@ -1,6 +1,8 @@
 import sqlite3
 import os
 import json
+import re
+import shlex
 import subprocess
 from collections import deque
 from datetime import datetime
@@ -16,8 +18,13 @@ from web_ui.security import (
     SecurityMiddleware,
     allowed_hosts,
     ensure_security_table,
+    get_terminal_access_state,
+    is_request_authenticated,
+    load_security_settings,
+    require_authenticated_admin,
     security_router,
     terminal_enabled,
+    touch_terminal_activity,
 )
 from core_engine.param_calibrator import (
     compute_effective_opening_specs,
@@ -939,19 +946,34 @@ def delete_room_generator(rg_id: int):
 
 # --- SYSTEM SETTINGS API-K ---
 @app.get("/api/system/db-info")
-def get_db_info():
+def get_db_info(request: Request):
     conn = get_db()
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()]
     stats = []
     for t in tables:
-        cnt = conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", str(t)):
+            continue
+        cnt = conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
         stats.append({"table": t, "rows": cnt})
     conn.close()
 
     size_kb = round(os.path.getsize(DB_PATH) / 1024, 1) if os.path.exists(DB_PATH) else 0
     os.makedirs(BACKUP_DIR, exist_ok=True)
-    backups = sorted(os.listdir(BACKUP_DIR), reverse=True)
-    return {"db_path": DB_PATH, "size_kb": size_kb, "tables": stats, "backups": backups}
+    all_backups = sorted(
+        (b for b in os.listdir(BACKUP_DIR) if os.path.isfile(os.path.join(BACKUP_DIR, b))),
+        reverse=True,
+    )
+    cfg = load_security_settings()
+    authed = is_request_authenticated(request, cfg)
+    visible_backups = all_backups if authed else []
+    rel_db_name = f"data/{os.path.basename(DB_PATH)}"
+    return {
+        "db_path": rel_db_name,
+        "size_kb": size_kb,
+        "tables": stats,
+        "backups": visible_backups,
+        "backups_count": len(all_backups),
+    }
 
 @app.post("/api/system/db-sync")
 def force_db_sync():
@@ -1004,7 +1026,8 @@ def vacuum_db():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/system/db-reset")
-def reset_db():
+def reset_db(request: Request):
+    require_authenticated_admin(request, "az adatbázis alaphelyzetbe állítása")
     try:
         create_db_backup()
         for suffix in ["", "-wal", "-shm"]:
@@ -1025,29 +1048,56 @@ def reset_db():
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/system/terminal")
-def run_terminal_command(cmd: TerminalCommandModel):
-    if not terminal_enabled():
+def run_terminal_command(cmd: TerminalCommandModel, request: Request):
+    cfg = require_authenticated_admin(request, "a beépített terminál")
+    term_st = get_terminal_access_state(request=request, cfg=cfg)
+    if not term_st["enabled"]:
+        mins = max(1, int(term_st.get("timeout_sec", 600)) // 60)
         raise HTTPException(
             status_code=403,
-            detail="A beépített terminál le van tiltva. Engedélyezés: Rendszerbeállítások → Általános fül (megváltoztatott jelszóval) vagy ENERGY_ENABLE_TERMINAL=1 környezeti változó.",
+            detail=(
+                f"A beépített terminál le van zárva vagy lejárt a {mins} perces tétlenségi időzítő. "
+                "Oldd fel újra a jelszavaddal a Terminál vagy az Általános fülön!"
+            ),
         )
+    rem_sec = touch_terminal_activity(request, cfg)
     command = cmd.command.strip()
     if not command:
-        return {"returncode": 0, "stdout": "", "stderr": ""}
+        return {"returncode": 0, "stdout": "", "stderr": "", "terminal_remaining_sec": rem_sec}
     try:
+        args = shlex.split(command)
+    except ValueError as exc:
+        return {"returncode": -1, "stdout": "", "stderr": f"Érvénytelen parancs-szintaxis: {exc}", "terminal_remaining_sec": rem_sec}
+    if not args:
+        return {"returncode": 0, "stdout": "", "stderr": "", "terminal_remaining_sec": rem_sec}
+    try:
+        sys_logger.warning(f"Terminál parancs futtatása (shell=False): {args}")
         proc = subprocess.run(
-            command, shell=True, cwd=BASE_DIR, capture_output=True, text=True,
+            args, shell=False, cwd=BASE_DIR, capture_output=True, text=True,
             timeout=30, encoding="utf-8", errors="replace"
         )
         if proc.returncode != 0:
             sys_logger.warning(f"Terminál parancs hibakóddal ({proc.returncode}) tért vissza: '{command}' -> {proc.stderr.strip()}")
-        return {"returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
+        rem_sec = touch_terminal_activity(request, cfg)
+        return {
+            "returncode": proc.returncode,
+            "stdout": proc.stdout,
+            "stderr": proc.stderr,
+            "terminal_remaining_sec": rem_sec,
+        }
+    except FileNotFoundError:
+        return {
+            "returncode": 127,
+            "stdout": "",
+            "stderr": f"Parancs nem található: {args[0]} (shell operátorok: |, &&, ; nem engedélyezettek).",
+            "terminal_remaining_sec": rem_sec,
+        }
     except subprocess.TimeoutExpired:
         sys_logger.error(f"Terminál parancs időtúllépés (30 mp): {command}")
-        return {"returncode": -1, "stdout": "", "stderr": "Időtúllépés (30 másodperc)."}
+        return {"returncode": -1, "stdout": "", "stderr": "Időtúllépés (30 másodperc).", "terminal_remaining_sec": rem_sec}
     except Exception as e:
         sys_logger.error(f"Terminál futtatási hiba: {e}", exc_info=True)
-        return {"returncode": -1, "stdout": "", "stderr": str(e)}
+        return {"returncode": -1, "stdout": "", "stderr": str(e), "terminal_remaining_sec": rem_sec}
 
 @app.get("/api/system/logs")
 def get_system_logs(lines: int = 200):

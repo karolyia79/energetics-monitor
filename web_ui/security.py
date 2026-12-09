@@ -2,18 +2,22 @@ import base64
 import binascii
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import sqlite3
+import threading
 import time
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
+
+logger = logging.getLogger("energy_analyzer.security")
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
@@ -22,6 +26,29 @@ DEFAULT_PASSWORD = "admin1234"
 SESSION_COOKIE_NAME = "ea_session"
 SESSION_TTL_SECONDS = 30 * 86400
 PBKDF2_ITERATIONS = 200_000
+
+# Recovery key karakterkészlet (félreolvasható 0/O/1/I karakterek nélkül, 32 karakter = 5 bit/karakter -> 80 bit entrópia)
+RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+# Brute-force védelem: max 5 hibás próbálkozás / 60 mp, utána 5 perc (300 mp) zárolás IP-nként
+LOGIN_RATE_WINDOW_SEC = 60
+LOGIN_RATE_MAX_ATTEMPTS = 5
+LOGIN_LOCKOUT_SEC = 300
+
+# Terminál automatikus lezárási tétlenségi idő (alapértelmezett: 10 perc = 600 mp)
+DEFAULT_TERMINAL_IDLE_TIMEOUT_SEC = 600
+
+_rate_lock = threading.Lock()
+_login_attempts: Dict[str, List[float]] = {}
+_login_lockouts: Dict[str, float] = {}
+
+_term_lock = threading.Lock()
+_terminal_unlock_state: Dict[str, Any] = {
+    "expires_at": 0.0,
+    "session_secret": "",
+    "session_binding": "",
+    "username": "",
+}
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH = os.path.join(BASE_DIR, "data", "energy_analytics.db")
@@ -32,10 +59,100 @@ PUBLIC_EXACT_PATHS = {
     "/api/auth/status",
     "/api/auth/login",
     "/api/auth/logout",
+    "/api/auth/setup",
+    "/api/auth/recover",
 }
 PUBLIC_PREFIXES = ("/static/",)
 
 security_router = APIRouter(prefix="/api/auth", tags=["Auth"])
+
+
+def _env_truthy(var_name: str) -> bool:
+    return os.environ.get(var_name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def get_terminal_idle_timeout_sec() -> int:
+    raw = os.environ.get("ENERGY_TERMINAL_IDLE_SEC", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            return max(60, min(3600, val))
+        except ValueError:
+            pass
+    return DEFAULT_TERMINAL_IDLE_TIMEOUT_SEC
+
+
+def _get_client_ip(request: Request) -> str:
+    direct_ip = (request.client.host if request.client else "") or "unknown"
+    if _env_truthy("ENERGY_TRUST_PROXY_HEADERS"):
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+        xri = (request.headers.get("x-real-ip") or "").strip()
+        if xri:
+            return xri
+    return direct_ip
+
+
+def _check_login_rate_limit(client_ip: str) -> Optional[int]:
+    now = time.monotonic()
+    with _rate_lock:
+        locked_until = _login_lockouts.get(client_ip, 0.0)
+        if locked_until > now:
+            return max(1, int(locked_until - now))
+        if client_ip in _login_lockouts:
+            _login_lockouts.pop(client_ip, None)
+    return None
+
+
+def _record_failed_login(client_ip: str, reason: str = "bejelentkezési") -> Optional[int]:
+    now = time.monotonic()
+    cutoff = now - LOGIN_RATE_WINDOW_SEC
+    with _rate_lock:
+        if len(_login_attempts) > 1000:
+            stale = [ip for ip, ts_list in _login_attempts.items() if not ts_list or ts_list[-1] < cutoff]
+            for ip in stale:
+                _login_attempts.pop(ip, None)
+        if len(_login_lockouts) > 1000:
+            expired = [ip for ip, until in _login_lockouts.items() if until <= now]
+            for ip in expired:
+                _login_lockouts.pop(ip, None)
+
+        attempts = [t for t in _login_attempts.get(client_ip, []) if t >= cutoff]
+        attempts.append(now)
+        if len(attempts) >= LOGIN_RATE_MAX_ATTEMPTS:
+            _login_attempts.pop(client_ip, None)
+            _login_lockouts[client_ip] = now + LOGIN_LOCKOUT_SEC
+            logger.warning(
+                "Túl sok sikertelen %s kísérlet (%s) — IP zárolva %d másodpercre.",
+                reason,
+                client_ip,
+                LOGIN_LOCKOUT_SEC,
+            )
+            return LOGIN_LOCKOUT_SEC
+        _login_attempts[client_ip] = attempts
+    return None
+
+
+def _clear_failed_logins(client_ip: str) -> None:
+    with _rate_lock:
+        _login_attempts.pop(client_ip, None)
+        _login_lockouts.pop(client_ip, None)
+
+
+def _is_https_request(request: Optional[Request]) -> bool:
+    if _env_truthy("ENERGY_COOKIE_SECURE"):
+        return True
+    if request is None:
+        return False
+    if (request.url.scheme or "").lower() == "https":
+        return True
+    xfp = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if xfp == "https":
+        return True
+    return False
 
 
 def _get_db(db_path: Optional[str] = None) -> sqlite3.Connection:
@@ -79,14 +196,50 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(dk.hex(), expected_hex)
 
 
+def _normalize_recovery_key(raw_key: str) -> str:
+    cleaned = "".join(ch for ch in str(raw_key or "").upper() if ch.isalnum())
+    if cleaned.startswith("EM") and len(cleaned) == 18:
+        return cleaned
+    return cleaned
+
+
+def generate_recovery_key() -> Tuple[str, str]:
+    """
+    Egyszer használatos offline helyreállító kulcs generálása.
+    Visszatér: (megjeleníthető kulcs: 'EM-XXXX-XXXX-XXXX-XXXX', PBKDF2 hash).
+    """
+    groups = [
+        "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(4))
+        for _ in range(4)
+    ]
+    display_key = "EM-" + "-".join(groups)
+    norm = _normalize_recovery_key(display_key)
+    return display_key, hash_password(norm)
+
+
+def verify_recovery_key(provided_key: str, stored_hash: str) -> bool:
+    if not provided_key or not stored_hash:
+        return False
+    norm = _normalize_recovery_key(provided_key)
+    if len(norm) < 12:
+        return False
+    return verify_password(norm, stored_hash)
+
+
 def ensure_security_table(conn: sqlite3.Connection) -> None:
-    """Létrehozza a security_settings táblát és alapértelmezett admin/admin1234 rekorddal inicializálja."""
+    """
+    Létrehozza a security_settings táblát.
+    Friss telepítésnél nem állít be gyenge alapjelszót, hanem első indításos
+    admin-beállításra (setup_required=1) irányítja a felhasználót.
+    """
     conn.execute("""
         CREATE TABLE IF NOT EXISTS security_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             username TEXT NOT NULL DEFAULT 'admin',
             password_hash TEXT NOT NULL DEFAULT '',
             is_default_password INTEGER NOT NULL DEFAULT 1,
+            setup_required INTEGER NOT NULL DEFAULT 1,
+            recovery_key_hash TEXT NOT NULL DEFAULT '',
             auth_enabled INTEGER NOT NULL DEFAULT 1,
             terminal_enabled INTEGER NOT NULL DEFAULT 0,
             session_secret TEXT NOT NULL DEFAULT '',
@@ -99,27 +252,29 @@ def ensure_security_table(conn: sqlite3.Connection) -> None:
         ("username", "TEXT NOT NULL DEFAULT 'admin'"),
         ("password_hash", "TEXT NOT NULL DEFAULT ''"),
         ("is_default_password", "INTEGER NOT NULL DEFAULT 1"),
+        ("setup_required", "INTEGER NOT NULL DEFAULT 0"),
+        ("recovery_key_hash", "TEXT NOT NULL DEFAULT ''"),
         ("auth_enabled", "INTEGER NOT NULL DEFAULT 1"),
         ("terminal_enabled", "INTEGER NOT NULL DEFAULT 0"),
         ("session_secret", "TEXT NOT NULL DEFAULT ''"),
         ("updated_at", "TEXT DEFAULT ''"),
     ):
         if col_name not in cols:
-            conn.execute(f"ALTER TABLE security_settings ADD COLUMN {col_name} {col_def}")
+            conn.execute(f'ALTER TABLE security_settings ADD COLUMN "{col_name}" {col_def}')
 
     row = conn.execute("SELECT * FROM security_settings WHERE id = 1").fetchone()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     if not row:
+        # Friss telepítés: kötelező kezdeti jelszóbeállítás (nincs beégetett admin1234!)
         conn.execute(
             """
             INSERT INTO security_settings (
-                id, username, password_hash, is_default_password,
-                auth_enabled, terminal_enabled, session_secret, updated_at
-            ) VALUES (1, ?, ?, 1, 1, 0, ?, ?)
+                id, username, password_hash, is_default_password, setup_required,
+                recovery_key_hash, auth_enabled, terminal_enabled, session_secret, updated_at
+            ) VALUES (1, ?, '', 1, 1, '', 1, 0, ?, ?)
             """,
             (
                 DEFAULT_USERNAME,
-                hash_password(DEFAULT_PASSWORD),
                 secrets.token_hex(32),
                 now_str,
             ),
@@ -130,24 +285,35 @@ def ensure_security_table(conn: sqlite3.Connection) -> None:
         need_update = False
         pw_hash = str(rd.get("password_hash") or "").strip()
         is_def = int(rd.get("is_default_password") if rd.get("is_default_password") is not None else 1)
+        setup_req = int(rd.get("setup_required") if rd.get("setup_required") is not None else (1 if not pw_hash else 0))
         sec_key = str(rd.get("session_secret") or "").strip()
         uname = str(rd.get("username") or "").strip() or DEFAULT_USERNAME
         auth_en = int(rd.get("auth_enabled") if rd.get("auth_enabled") is not None else 1)
         term_en = int(rd.get("terminal_enabled") if rd.get("terminal_enabled") is not None else 0)
 
         if not pw_hash:
-            pw_hash = hash_password(DEFAULT_PASSWORD)
-            is_def = 1
-            auth_en = 1
-            term_en = 0
-            need_update = True
+            if setup_req != 1 or is_def != 1 or auth_en != 1:
+                setup_req = 1
+                is_def = 1
+                auth_en = 1
+                need_update = True
+        else:
+            if setup_req != 0:
+                setup_req = 0
+                need_update = True
+
         if not sec_key:
             sec_key = secrets.token_hex(32)
             need_update = True
-        # Biztonsági alapelv: alapértelmezett jelszóval sem a kikapcsolt védelem, sem a terminál nem maradhat aktív
-        if is_def == 1 and (auth_en == 0 or term_en == 1):
-            auth_en = 1
+
+        # A terminál tartós DB-alapú engedélyezése kivezetve (csak memóriabeli 10 perces unlock élhet)
+        if term_en != 0:
             term_en = 0
+            need_update = True
+
+        # Biztonsági alapelv: alapértelmezett vagy beállítatlan jelszóval az auth nem maradhat kikapcsolva
+        if (is_def == 1 or setup_req == 1) and auth_en == 0:
+            auth_en = 1
             need_update = True
 
         if need_update:
@@ -157,13 +323,14 @@ def ensure_security_table(conn: sqlite3.Connection) -> None:
                     username = ?,
                     password_hash = ?,
                     is_default_password = ?,
+                    setup_required = ?,
                     auth_enabled = ?,
                     terminal_enabled = ?,
                     session_secret = ?,
                     updated_at = ?
                 WHERE id = 1
                 """,
-                (uname, pw_hash, is_def, auth_en, term_en, sec_key, now_str),
+                (uname, pw_hash, is_def, setup_req, auth_en, term_en, sec_key, now_str),
             )
             conn.commit()
 
@@ -175,15 +342,20 @@ def load_security_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[st
         ensure_security_table(c)
         row = c.execute("SELECT * FROM security_settings WHERE id = 1").fetchone()
         rd = dict(row) if row else {}
-        is_def = bool(int(rd.get("is_default_password", 1)))
-        auth_en = True if is_def else bool(int(rd.get("auth_enabled", 1)))
-        term_db_en = False if is_def else bool(int(rd.get("terminal_enabled", 0)))
+        pw_hash = str(rd.get("password_hash") or "").strip()
+        setup_req = bool(int(rd.get("setup_required", 1 if not pw_hash else 0))) or (not pw_hash)
+        is_def = True if setup_req else bool(int(rd.get("is_default_password", 1)))
+        auth_en = True if (setup_req or is_def) else bool(int(rd.get("auth_enabled", 1)))
+        rec_hash = str(rd.get("recovery_key_hash") or "").strip()
         return {
             "username": str(rd.get("username") or DEFAULT_USERNAME),
-            "password_hash": str(rd.get("password_hash") or ""),
+            "password_hash": pw_hash,
+            "setup_required": setup_req,
             "is_default_password": is_def,
+            "has_recovery_key": bool(rec_hash),
+            "recovery_key_hash": rec_hash,
             "auth_enabled": auth_en,
-            "terminal_db_enabled": term_db_en,
+            "terminal_db_enabled": False,
             "session_secret": str(rd.get("session_secret") or ""),
             "updated_at": str(rd.get("updated_at") or ""),
         }
@@ -193,16 +365,159 @@ def load_security_settings(conn: Optional[sqlite3.Connection] = None) -> Dict[st
 
 
 def _env_terminal_enabled() -> bool:
-    return os.environ.get("ENERGY_ENABLE_TERMINAL", "").strip().lower() in {"1", "true", "yes", "on"}
+    return _env_truthy("ENERGY_ENABLE_TERMINAL")
 
 
-def terminal_enabled() -> bool:
-    """Igaz, ha a terminál engedélyezve van (megváltoztatott jelszó mellett a DB-ben, vagy környezeti változóval)."""
+def _get_session_binding(request: Request, cfg: Dict[str, Any]) -> str:
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if cookie_token and _verify_session_token(cookie_token, cfg["username"], cfg["session_secret"]):
+        return f"cookie:{hashlib.sha256(cookie_token.encode('utf-8')).hexdigest()[:32]}"
+    if _check_basic_auth(request.headers.get("authorization", ""), cfg):
+        return f"basic:{cfg['username']}"
+    return ""
+
+
+def _can_use_terminal_base(cfg: Dict[str, Any]) -> bool:
+    if cfg.get("setup_required"):
+        return False
+    if not _is_auth_required(cfg):
+        return False
+    if cfg.get("is_default_password") and not os.environ.get("ENERGY_UI_PASSWORD", ""):
+        return False
+    return True
+
+
+def lock_terminal(reason: str = "") -> None:
+    with _term_lock:
+        was_active = _terminal_unlock_state["expires_at"] > time.monotonic()
+        _terminal_unlock_state["expires_at"] = 0.0
+        _terminal_unlock_state["session_secret"] = ""
+        _terminal_unlock_state["session_binding"] = ""
+        _terminal_unlock_state["username"] = ""
+    if was_active and reason:
+        logger.info("Beépített terminál lezárva (%s).", reason)
+
+
+def unlock_terminal_for_request(request: Request, cfg: Dict[str, Any]) -> int:
+    timeout_sec = get_terminal_idle_timeout_sec()
+    binding = _get_session_binding(request, cfg)
+    with _term_lock:
+        _terminal_unlock_state["expires_at"] = time.monotonic() + timeout_sec
+        _terminal_unlock_state["session_secret"] = cfg.get("session_secret", "")
+        _terminal_unlock_state["session_binding"] = binding
+        _terminal_unlock_state["username"] = cfg.get("username", "")
+    logger.warning(
+        "Beépített terminál feloldva (%s, %d mp tétlenségi időzítővel).",
+        cfg.get("username", "admin"),
+        timeout_sec,
+    )
+    return timeout_sec
+
+
+def get_terminal_access_state(request: Optional[Request] = None, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    c = cfg if cfg is not None else load_security_settings()
+    timeout_sec = get_terminal_idle_timeout_sec()
+    env_on = _env_terminal_enabled()
+    can_unlock = _can_use_terminal_base(c)
+
+    if not can_unlock:
+        lock_terminal("hitelesítési feltétel nem teljesül")
+        return {
+            "enabled": False,
+            "mode": "off",
+            "remaining_sec": 0,
+            "timeout_sec": timeout_sec,
+            "can_unlock": False,
+            "env_override": env_on,
+        }
+
+    if request is not None and not is_request_authenticated(request, c):
+        return {
+            "enabled": False,
+            "mode": "off",
+            "remaining_sec": 0,
+            "timeout_sec": timeout_sec,
+            "can_unlock": True,
+            "env_override": env_on,
+        }
+
+    if env_on:
+        return {
+            "enabled": True,
+            "mode": "env",
+            "remaining_sec": 0,
+            "timeout_sec": timeout_sec,
+            "can_unlock": True,
+            "env_override": True,
+        }
+
+    now = time.monotonic()
+    expired_now = False
+    with _term_lock:
+        exp = _terminal_unlock_state["expires_at"]
+        if exp > 0.0 and now >= exp:
+            _terminal_unlock_state["expires_at"] = 0.0
+            _terminal_unlock_state["session_secret"] = ""
+            _terminal_unlock_state["session_binding"] = ""
+            _terminal_unlock_state["username"] = ""
+            expired_now = True
+            active = False
+            rem = 0
+        elif exp > now:
+            secret_ok = hmac.compare_digest(
+                _terminal_unlock_state["session_secret"],
+                c.get("session_secret", ""),
+            )
+            if request is not None:
+                req_bind = _get_session_binding(request, c)
+                bind_ok = bool(req_bind) and hmac.compare_digest(
+                    _terminal_unlock_state["session_binding"],
+                    req_bind,
+                )
+            else:
+                bind_ok = True
+            active = bool(secret_ok and bind_ok)
+            rem = max(1, int(exp - now)) if active else 0
+        else:
+            active = False
+            rem = 0
+
+    if expired_now:
+        logger.info("Beépített terminál automatikusan lezárva (%d perc tétlenség után).", timeout_sec // 60)
+
+    return {
+        "enabled": active,
+        "mode": "timed" if active else "off",
+        "remaining_sec": rem,
+        "timeout_sec": timeout_sec,
+        "can_unlock": True,
+        "env_override": False,
+    }
+
+
+def touch_terminal_activity(request: Request, cfg: Dict[str, Any]) -> int:
+    """Parancs futtatásakor újraindítja a 10 perces tétlenségi visszaszámlálót."""
     if _env_terminal_enabled():
-        return True
+        return 0
+    timeout_sec = get_terminal_idle_timeout_sec()
+    req_bind = _get_session_binding(request, cfg)
+    now = time.monotonic()
+    with _term_lock:
+        if (
+            _terminal_unlock_state["expires_at"] > now
+            and hmac.compare_digest(_terminal_unlock_state["session_secret"], cfg.get("session_secret", ""))
+            and req_bind
+            and hmac.compare_digest(_terminal_unlock_state["session_binding"], req_bind)
+        ):
+            _terminal_unlock_state["expires_at"] = now + timeout_sec
+            return timeout_sec
+    return 0
+
+
+def terminal_enabled(request: Optional[Request] = None) -> bool:
+    """Igaz, ha a terminál jelenleg aktív (szerver env vagy aktív, le nem járt 10 perces feloldás)."""
     try:
-        cfg = load_security_settings()
-        return bool(cfg["terminal_db_enabled"] and not cfg["is_default_password"])
+        return bool(get_terminal_access_state(request=request)["enabled"])
     except Exception:
         return False
 
@@ -244,6 +559,8 @@ def _verify_session_token(token: str, expected_username: str, secret_hex: str) -
 def _check_basic_auth(header_value: str, cfg: Dict[str, Any]) -> bool:
     if not header_value or not header_value.lower().startswith("basic "):
         return False
+    if cfg.get("setup_required"):
+        return False
     try:
         decoded = base64.b64decode(header_value[6:].strip()).decode("utf-8")
     except (binascii.Error, UnicodeDecodeError):
@@ -270,6 +587,8 @@ def _check_basic_auth(header_value: str, cfg: Dict[str, Any]) -> bool:
 
 
 def is_request_authenticated(request: Request, cfg: Dict[str, Any]) -> bool:
+    if cfg.get("setup_required"):
+        return False
     cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "")
     if cookie_token and _verify_session_token(cookie_token, cfg["username"], cfg["session_secret"]):
         return True
@@ -279,18 +598,51 @@ def is_request_authenticated(request: Request, cfg: Dict[str, Any]) -> bool:
 
 
 def _is_auth_required(cfg: Dict[str, Any]) -> bool:
+    if cfg.get("setup_required"):
+        return True
     if os.environ.get("ENERGY_UI_PASSWORD", ""):
         return True
     return bool(cfg["auth_enabled"] or cfg["is_default_password"])
 
 
-def _set_session_cookie(response: Response, username: str, secret_hex: str) -> None:
+def require_authenticated_admin(request: Request, action_label: str = "ez a művelet") -> Dict[str, Any]:
+    """
+    Kiemelt kockázatú műveletek (db-reset, frissítés indítása, terminál) védelme:
+    kikapcsolt jelszóvédelem mellett blokkolja a futtatást, aktív védelemnél pedig
+    érvényes hitelesítést követel meg.
+    """
+    cfg = load_security_settings()
+    if cfg.get("setup_required"):
+        raise HTTPException(
+            status_code=403,
+            detail="Előbb végezd el a kezdeti admin jelszó beállítását!",
+        )
+    if not _is_auth_required(cfg):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Biztonsági okokból {action_label} kikapcsolt jelszavas beléptetés mellett le van tiltva. "
+                "Kapcsold vissza a jelszóvédelmet a Rendszerbeállítások → Általános fülön."
+            ),
+        )
+    if not is_request_authenticated(request, cfg):
+        raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+    return cfg
+
+
+def _set_session_cookie(
+    response: Response,
+    username: str,
+    secret_hex: str,
+    request: Optional[Request] = None,
+) -> None:
     token = _create_session_token(username, secret_hex)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,
         max_age=SESSION_TTL_SECONDS,
         httponly=True,
+        secure=_is_https_request(request),
         samesite="lax",
         path="/",
     )
@@ -302,31 +654,109 @@ def _is_public_path(path: str) -> bool:
     return any(path.startswith(pref) for pref in PUBLIC_PREFIXES)
 
 
+def _check_csrf_headers(request: Request) -> Optional[str]:
+    """Ellenőrzi az Origin, Referer és Sec-Fetch-Site fejléceket módosító kéréseknél."""
+    req_host = (request.headers.get("host") or "").strip().lower()
+
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+        return "Idegen eredetű kérés elutasítva (Sec-Fetch-Site)."
+
+    origin = request.headers.get("origin")
+    referer = request.headers.get("referer")
+
+    if origin is not None:
+        if not origin or origin == "null":
+            return "Idegen eredetű kérés elutasítva."
+        origin_host = urlparse(origin).netloc.lower()
+        if not req_host or not origin_host or origin_host != req_host:
+            return "Idegen eredetű kérés elutasítva."
+        return None
+
+    if referer is not None:
+        ref_host = urlparse(referer).netloc.lower()
+        if not req_host or not ref_host or ref_host != req_host:
+            return "Idegen eredetű kérés elutasítva (Referer)."
+        return None
+
+    has_session_cookie = bool(request.cookies.get(SESSION_COOKIE_NAME))
+    has_basic_auth = (request.headers.get("authorization") or "").lower().startswith("basic ")
+    if has_session_cookie and not has_basic_auth:
+        return "Hiányzó Origin/Referer fejléc munkamenet-alapú módosító kérésnél."
+
+    return None
+
+
+def _validate_new_credentials(username: str, password: str) -> Tuple[str, str]:
+    clean_user = (username or "").strip()
+    if len(clean_user) < 3 or len(clean_user) > 40:
+        raise HTTPException(status_code=400, detail="A felhasználónév hossza 3 és 40 karakter között legyen.")
+    new_pw = password or ""
+    if len(new_pw) < 8:
+        raise HTTPException(status_code=400, detail="A jelszónak legalább 8 karakter hosszúnak kell lennie.")
+    if new_pw == DEFAULT_PASSWORD:
+        raise HTTPException(
+            status_code=400,
+            detail="Az új jelszó nem lehet a gyenge alapértelmezett (admin1234) jelszó.",
+        )
+    return clean_user, new_pw
+
+
 class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        # 1. Origin CSRF ellenőrzés minden módosító kérésre
+        # 1. CSRF ellenőrzés minden módosító kérésre
         if request.method.upper() not in SAFE_METHODS:
-            origin = request.headers.get("origin")
-            if origin and origin != "null":
-                origin_host = urlparse(origin).netloc.lower()
-                req_host = (request.headers.get("host") or "").lower()
-                if not origin_host or origin_host != req_host:
-                    return JSONResponse(status_code=403, content={"detail": "Idegen eredetű kérés elutasítva."})
-            elif origin == "null":
-                return JSONResponse(status_code=403, content={"detail": "Idegen eredetű kérés elutasítva."})
+            csrf_err = _check_csrf_headers(request)
+            if csrf_err:
+                return JSONResponse(status_code=403, content={"detail": csrf_err})
 
-        # 2. Hitelesítés ellenőrzése (a felület vázát és az /api/auth/* végpontokat átengedi a login overlay miatt)
+        # 2. Hitelesítés ellenőrzése (a felület vázát és az /api/auth/* végpontokat átengedi a login/setup overlay miatt)
         if not _is_public_path(request.url.path):
             cfg = load_security_settings()
-            if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
+            if cfg.get("setup_required"):
                 return JSONResponse(
                     status_code=401,
                     content={
-                        "detail": "Bejelentkezés szükséges.",
+                        "detail": "Kezdeti admin jelszó beállítása szükséges.",
                         "auth_required": True,
-                        "is_default_password": cfg["is_default_password"],
+                        "setup_required": True,
+                        "is_default_password": True,
                     },
                 )
+            if _is_auth_required(cfg):
+                auth_hdr = request.headers.get("authorization", "")
+                has_basic = auth_hdr.lower().startswith("basic ")
+                client_ip = _get_client_ip(request)
+
+                if has_basic:
+                    retry_after = _check_login_rate_limit(client_ip)
+                    if retry_after is not None:
+                        return JSONResponse(
+                            status_code=429,
+                            headers={"Retry-After": str(retry_after)},
+                            content={"detail": f"Túl sok sikertelen hitelesítési kísérlet. Próbáld újra {retry_after} mp múlva."},
+                        )
+
+                if not is_request_authenticated(request, cfg):
+                    if has_basic:
+                        locked = _record_failed_login(client_ip, "HTTP Basic")
+                        if locked is not None:
+                            return JSONResponse(
+                                status_code=429,
+                                headers={"Retry-After": str(locked)},
+                                content={"detail": f"Túl sok sikertelen hitelesítési kísérlet. Próbáld újra {locked} mp múlva."},
+                            )
+                    return JSONResponse(
+                        status_code=401,
+                        content={
+                            "detail": "Bejelentkezés szükséges.",
+                            "auth_required": True,
+                            "setup_required": False,
+                            "is_default_password": cfg["is_default_password"],
+                        },
+                    )
+                elif has_basic:
+                    _clear_failed_logins(client_ip)
 
         return await call_next(request)
 
@@ -337,6 +767,21 @@ class LoginPayload(BaseModel):
     password: str
 
 
+class InitialSetupPayload(BaseModel):
+    username: str = DEFAULT_USERNAME
+    password: str
+
+
+class RecoverPasswordPayload(BaseModel):
+    username: str
+    recovery_key: str
+    new_password: str
+
+
+class RegenerateRecoveryKeyPayload(BaseModel):
+    current_password: str
+
+
 class ChangePasswordPayload(BaseModel):
     current_password: str
     new_password: str
@@ -345,7 +790,7 @@ class ChangePasswordPayload(BaseModel):
 
 class ToggleSecurityFeaturePayload(BaseModel):
     enabled: bool
-    current_password: str
+    current_password: str = ""
     risk_acknowledged: bool = False
 
 
@@ -353,35 +798,115 @@ class ToggleSecurityFeaturePayload(BaseModel):
 def get_auth_status(request: Request) -> Dict[str, Any]:
     cfg = load_security_settings()
     auth_req = _is_auth_required(cfg)
-    authed = (not auth_req) or is_request_authenticated(request, cfg)
-    env_term = _env_terminal_enabled()
+    authed = (not cfg["setup_required"]) and ((not auth_req) or is_request_authenticated(request, cfg))
 
     if not authed:
         return {
             "auth_enabled": auth_req,
             "authenticated": False,
+            "setup_required": cfg["setup_required"],
             "is_default_password": cfg["is_default_password"],
+            "has_recovery_key": cfg["has_recovery_key"],
             "username": "",
             "terminal_enabled": False,
+            "terminal_mode": "off",
+            "terminal_remaining_sec": 0,
+            "terminal_timeout_sec": get_terminal_idle_timeout_sec(),
+            "terminal_can_unlock": False,
             "terminal_db_enabled": False,
             "terminal_env_override": False,
         }
 
+    term_st = get_terminal_access_state(request=request, cfg=cfg)
     return {
         "auth_enabled": auth_req,
         "authenticated": True,
+        "setup_required": False,
         "is_default_password": cfg["is_default_password"],
+        "has_recovery_key": cfg["has_recovery_key"],
         "username": cfg["username"],
-        "terminal_enabled": bool(env_term or (cfg["terminal_db_enabled"] and not cfg["is_default_password"])),
-        "terminal_db_enabled": cfg["terminal_db_enabled"],
-        "terminal_env_override": env_term,
+        "terminal_enabled": term_st["enabled"],
+        "terminal_mode": term_st["mode"],
+        "terminal_remaining_sec": term_st["remaining_sec"],
+        "terminal_timeout_sec": term_st["timeout_sec"],
+        "terminal_can_unlock": term_st["can_unlock"],
+        "terminal_db_enabled": False,
+        "terminal_env_override": term_st["env_override"],
         "updated_at": cfg["updated_at"],
     }
 
 
+@security_router.post("/setup")
+def initial_admin_setup(payload: InitialSetupPayload, request: Request, response: Response) -> Dict[str, Any]:
+    """Első indításos admin fiók létrehozása (kizárólag setup_required=True állapotban hívható)."""
+    conn = _get_db()
+    try:
+        cfg = load_security_settings(conn)
+        if not cfg["setup_required"]:
+            raise HTTPException(
+                status_code=403,
+                detail="A kezdeti admin beállítás már megtörtént.",
+            )
+
+        clean_user, new_pw = _validate_new_credentials(payload.username, payload.password)
+        new_hash = hash_password(new_pw)
+        new_secret = secrets.token_hex(32)
+        recovery_plain, recovery_hash = generate_recovery_key()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        conn.execute(
+            """
+            UPDATE security_settings SET
+                username = ?,
+                password_hash = ?,
+                is_default_password = 0,
+                setup_required = 0,
+                recovery_key_hash = ?,
+                auth_enabled = 1,
+                terminal_enabled = 0,
+                session_secret = ?,
+                updated_at = ?
+            WHERE id = 1
+            """,
+            (clean_user, new_hash, recovery_hash, new_secret, now_str),
+        )
+        conn.commit()
+
+        lock_terminal("kezdeti beállítás")
+        _set_session_cookie(response, clean_user, new_secret, request=request)
+        logger.info("Kezdeti admin fiók sikeresen létrehozva (%s).", clean_user)
+        return {
+            "status": "ok",
+            "authenticated": True,
+            "setup_required": False,
+            "is_default_password": False,
+            "has_recovery_key": True,
+            "username": clean_user,
+            "recovery_key": recovery_plain,
+            "message": "Admin fiók létrehozva! Mentsd el biztos helyre a helyreállító kulcsot.",
+        }
+    finally:
+        conn.close()
+
+
 @security_router.post("/login")
-def login_user(payload: LoginPayload, response: Response) -> Dict[str, Any]:
+def login_user(payload: LoginPayload, request: Request, response: Response) -> Dict[str, Any]:
+    client_ip = _get_client_ip(request)
+    retry_after = _check_login_rate_limit(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            detail=f"Túl sok sikertelen bejelentkezési kísérlet. Próbáld újra {retry_after} másodperc múlva.",
+        )
+
     cfg = load_security_settings()
+    if cfg["setup_required"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Kezdeti admin jelszó beállítása szükséges az első belépés előtt.",
+        )
+
     got_user = (payload.username or "").strip()
     got_pass = payload.password or ""
 
@@ -396,58 +921,215 @@ def login_user(payload: LoginPayload, response: Response) -> Dict[str, Any]:
             and secrets.compare_digest(got_user.encode("utf-8"), env_user.encode("utf-8"))
             and secrets.compare_digest(got_pass.encode("utf-8"), env_pw.encode("utf-8"))
         ):
+            locked = _record_failed_login(client_ip, "bejelentkezési")
+            if locked is not None:
+                raise HTTPException(
+                    status_code=429,
+                    headers={"Retry-After": str(locked)},
+                    detail=f"Túl sok sikertelen bejelentkezési kísérlet. Próbáld újra {locked} másodperc múlva.",
+                )
             raise HTTPException(status_code=401, detail="Hibás felhasználónév vagy jelszó.")
 
-    _set_session_cookie(response, cfg["username"], cfg["session_secret"])
-    env_term = _env_terminal_enabled()
+    _clear_failed_logins(client_ip)
+    _set_session_cookie(response, cfg["username"], cfg["session_secret"], request=request)
     return {
         "status": "ok",
         "authenticated": True,
         "username": cfg["username"],
         "auth_enabled": _is_auth_required(cfg),
+        "setup_required": False,
         "is_default_password": cfg["is_default_password"],
+        "has_recovery_key": cfg["has_recovery_key"],
         "must_change_password": cfg["is_default_password"],
-        "terminal_enabled": bool(env_term or (cfg["terminal_db_enabled"] and not cfg["is_default_password"])),
+        "terminal_enabled": False,
     }
 
 
+@security_router.post("/recover")
+def recover_password(payload: RecoverPasswordPayload, request: Request, response: Response) -> Dict[str, Any]:
+    """Offline jelszó-visszaállítás egyszer használatos helyreállító kulccsal (rate-limited)."""
+    client_ip = _get_client_ip(request)
+    retry_after = _check_login_rate_limit(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+        )
+
+    conn = _get_db()
+    try:
+        cfg = load_security_settings(conn)
+        if cfg["setup_required"]:
+            raise HTTPException(status_code=400, detail="Még nincs létrehozott fiók — használd a kezdeti beállítást.")
+        if not cfg["has_recovery_key"]:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Nincs beállított helyreállító kulcs ehhez a fiókhoz. "
+                    "A szerveren SSH-n keresztül futtasd: ./venv/bin/python -m web_ui.reset_password"
+                ),
+            )
+
+        got_user = (payload.username or "").strip()
+        user_ok = secrets.compare_digest(got_user.encode("utf-8"), cfg["username"].encode("utf-8"))
+        key_ok = verify_recovery_key(payload.recovery_key or "", cfg["recovery_key_hash"])
+
+        if not (user_ok and key_ok):
+            locked = _record_failed_login(client_ip, "helyreállítási")
+            if locked is not None:
+                raise HTTPException(
+                    status_code=429,
+                    headers={"Retry-After": str(locked)},
+                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                )
+            raise HTTPException(status_code=403, detail="Hibás felhasználónév vagy helyreállító kulcs.")
+
+        _, new_pw = _validate_new_credentials(cfg["username"], payload.new_password)
+        new_hash = hash_password(new_pw)
+        new_secret = secrets.token_hex(32)
+        next_recovery_plain, next_recovery_hash = generate_recovery_key()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        conn.execute(
+            """
+            UPDATE security_settings SET
+                password_hash = ?,
+                is_default_password = 0,
+                setup_required = 0,
+                recovery_key_hash = ?,
+                auth_enabled = 1,
+                terminal_enabled = 0,
+                session_secret = ?,
+                updated_at = ?
+            WHERE id = 1
+            """,
+            (new_hash, next_recovery_hash, new_secret, now_str),
+        )
+        conn.commit()
+
+        _clear_failed_logins(client_ip)
+        lock_terminal("jelszó-visszaállítás")
+        _set_session_cookie(response, cfg["username"], new_secret, request=request)
+        logger.warning("Jelszó visszaállítva helyreállító kulccsal (%s, IP: %s) — új kulcs generálva.", cfg["username"], client_ip)
+        return {
+            "status": "ok",
+            "authenticated": True,
+            "username": cfg["username"],
+            "recovery_key": next_recovery_plain,
+            "message": "Jelszó sikeresen visszaállítva! A régi kulcs érvénytelenné vált, mentsd el az újat.",
+        }
+    finally:
+        conn.close()
+
+
+@security_router.post("/recovery-key/regenerate")
+def regenerate_recovery_key(payload: RegenerateRecoveryKeyPayload, request: Request) -> Dict[str, Any]:
+    """Új egyszer használatos helyreállító kulcs generálása a jelenlegi jelszó megerősítésével."""
+    client_ip = _get_client_ip(request)
+    retry_after = _check_login_rate_limit(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+        )
+
+    conn = _get_db()
+    try:
+        cfg = load_security_settings(conn)
+        if cfg["setup_required"]:
+            raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti jelszóbeállítást.")
+        if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
+            raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+        if cfg["is_default_password"]:
+            raise HTTPException(status_code=403, detail="Előbb változtasd meg az alapértelmezett jelszót!")
+
+        if not verify_password(payload.current_password or "", cfg["password_hash"]):
+            locked = _record_failed_login(client_ip, "kulcsgenerálási")
+            if locked is not None:
+                raise HTTPException(
+                    status_code=429,
+                    headers={"Retry-After": str(locked)},
+                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                )
+            raise HTTPException(status_code=403, detail="Hibás jelszó! A kulcs generálásához add meg az aktuális jelszavad.")
+
+        _clear_failed_logins(client_ip)
+        recovery_plain, recovery_hash = generate_recovery_key()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn.execute(
+            "UPDATE security_settings SET recovery_key_hash = ?, updated_at = ? WHERE id = 1",
+            (recovery_hash, now_str),
+        )
+        conn.commit()
+        logger.info("Új offline helyreállító kulcs generálva (%s).", cfg["username"])
+        return {
+            "status": "ok",
+            "has_recovery_key": True,
+            "recovery_key": recovery_plain,
+            "message": "Új helyreállító kulcs generálva! Mentsd el biztos helyre (többször nem jeleníthető meg).",
+        }
+    finally:
+        conn.close()
+
+
 @security_router.post("/logout")
-def logout_user(response: Response) -> Dict[str, Any]:
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+def logout_user(request: Request, response: Response) -> Dict[str, Any]:
+    lock_terminal("kijelentkezés")
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        secure=_is_https_request(request),
+        samesite="lax",
+    )
     return {"status": "ok", "authenticated": False}
 
 
 @security_router.post("/change-password")
 def change_password(payload: ChangePasswordPayload, request: Request, response: Response) -> Dict[str, Any]:
+    client_ip = _get_client_ip(request)
+    retry_after = _check_login_rate_limit(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+        )
+
     conn = _get_db()
     try:
         cfg = load_security_settings(conn)
+        if cfg["setup_required"]:
+            raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti beállítást.")
         if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
             raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
 
         if not verify_password(payload.current_password or "", cfg["password_hash"]):
+            locked = _record_failed_login(client_ip, "jelszócsere")
+            if locked is not None:
+                raise HTTPException(
+                    status_code=429,
+                    headers={"Retry-After": str(locked)},
+                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                )
             raise HTTPException(status_code=403, detail="A megadott jelenlegi jelszó hibás.")
 
-        new_pw = payload.new_password or ""
-        if len(new_pw) < 8:
-            raise HTTPException(status_code=400, detail="Az új jelszónak legalább 8 karakter hosszúnak kell lennie.")
-        if new_pw == DEFAULT_PASSWORD:
-            raise HTTPException(
-                status_code=400,
-                detail="Az új jelszó nem lehet az alapértelmezett (admin1234) jelszó.",
-            )
+        new_user_raw = payload.new_username if payload.new_username is not None else cfg["username"]
+        new_user, new_pw = _validate_new_credentials(new_user_raw or cfg["username"], payload.new_password)
         if cfg["is_default_password"] and verify_password(new_pw, cfg["password_hash"]):
             raise HTTPException(status_code=400, detail="Az új jelszónak különböznie kell az alapértelmezett jelszótól.")
-
-        new_user = (payload.new_username or "").strip() if payload.new_username is not None else cfg["username"]
-        if not new_user:
-            new_user = cfg["username"]
-        if len(new_user) < 3 or len(new_user) > 40:
-            raise HTTPException(status_code=400, detail="A felhasználónév hossza 3 és 40 karakter között legyen.")
 
         new_hash = hash_password(new_pw)
         new_secret = secrets.token_hex(32)
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        # Ha még nem volt helyreállító kulcs, jelszócserekor automatikusan generálunk egyet
+        generated_recovery = None
+        rec_hash = cfg["recovery_key_hash"]
+        if not rec_hash:
+            generated_recovery, rec_hash = generate_recovery_key()
 
         conn.execute(
             """
@@ -455,30 +1137,50 @@ def change_password(payload: ChangePasswordPayload, request: Request, response: 
                 username = ?,
                 password_hash = ?,
                 is_default_password = 0,
+                setup_required = 0,
+                recovery_key_hash = ?,
                 session_secret = ?,
                 updated_at = ?
             WHERE id = 1
             """,
-            (new_user, new_hash, new_secret, now_str),
+            (new_user, new_hash, rec_hash, new_secret, now_str),
         )
         conn.commit()
 
-        _set_session_cookie(response, new_user, new_secret)
-        return {
+        _clear_failed_logins(client_ip)
+        lock_terminal("jelszócsere")
+        _set_session_cookie(response, new_user, new_secret, request=request)
+        logger.info("Felhasználónév / belépési jelszó frissítve (%s).", new_user)
+        res = {
             "status": "ok",
             "message": "A jelszó sikeresen megváltoztatva.",
             "username": new_user,
             "is_default_password": False,
+            "has_recovery_key": True,
         }
+        if generated_recovery:
+            res["recovery_key"] = generated_recovery
+        return res
     finally:
         conn.close()
 
 
 @security_router.post("/toggle-auth")
 def toggle_auth_enabled(payload: ToggleSecurityFeaturePayload, request: Request, response: Response) -> Dict[str, Any]:
+    client_ip = _get_client_ip(request)
+    retry_after = _check_login_rate_limit(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+        )
+
     conn = _get_db()
     try:
         cfg = load_security_settings(conn)
+        if cfg["setup_required"]:
+            raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti jelszóbeállítást.")
         if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
             raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
 
@@ -489,6 +1191,13 @@ def toggle_auth_enabled(payload: ToggleSecurityFeaturePayload, request: Request,
             )
 
         if not verify_password(payload.current_password or "", cfg["password_hash"]):
+            locked = _record_failed_login(client_ip, "biztonsági beállítás")
+            if locked is not None:
+                raise HTTPException(
+                    status_code=429,
+                    headers={"Retry-After": str(locked)},
+                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                )
             raise HTTPException(status_code=403, detail="Hibás jelszó! A módosításhoz add meg az aktuális jelszavad.")
 
         if (not payload.enabled) and (not payload.risk_acknowledged):
@@ -497,24 +1206,30 @@ def toggle_auth_enabled(payload: ToggleSecurityFeaturePayload, request: Request,
                 detail="A jelszavas védelem kikapcsolásához el kell fogadni a biztonsági kockázatra vonatkozó figyelmeztetést.",
             )
 
+        _clear_failed_logins(client_ip)
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         conn.execute(
-            "UPDATE security_settings SET auth_enabled = ?, updated_at = ? WHERE id = 1",
+            "UPDATE security_settings SET auth_enabled = ?, terminal_enabled = 0, updated_at = ? WHERE id = 1",
             (1 if payload.enabled else 0, now_str),
         )
         conn.commit()
 
-        # Visszakapcsoláskor friss munkamenet-sütit adunk, hogy ne léptesse ki azonnal a felhasználót
-        if payload.enabled:
-            _set_session_cookie(response, cfg["username"], cfg["session_secret"])
+        if not payload.enabled:
+            lock_terminal("jelszóvédelem kikapcsolva")
+        else:
+            _set_session_cookie(response, cfg["username"], cfg["session_secret"], request=request)
 
+        logger.warning(
+            "Jelszavas beléptetés állapota módosítva: %s",
+            "BEKAPCSOLVA" if payload.enabled else "KIKAPCSOLVA (DB reset, frissítés és terminál zárolva)",
+        )
         return {
             "status": "ok",
             "auth_enabled": bool(payload.enabled),
             "message": (
                 "Jelszavas beléptetés bekapcsolva."
                 if payload.enabled
-                else "Jelszavas beléptetés kikapcsolva."
+                else "Jelszavas beléptetés kikapcsolva (a DB reset, frissítés és terminál zárolva marad)."
             ),
         }
     finally:
@@ -523,46 +1238,87 @@ def toggle_auth_enabled(payload: ToggleSecurityFeaturePayload, request: Request,
 
 @security_router.post("/toggle-terminal")
 def toggle_terminal_enabled(payload: ToggleSecurityFeaturePayload, request: Request) -> Dict[str, Any]:
-    conn = _get_db()
-    try:
-        cfg = load_security_settings(conn)
-        if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
-            raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+    """
+    A beépített terminál ideiglenes feloldása (10 perc tétlenségi lejárattal) vagy azonnali lezárása.
+    - Feloldás (enabled=True): kizárólag aktív jelszavas beléptetés mellett, kockázat-elfogadással
+      és a jelszó újbóli megadásával (rate-limited).
+    - Lezárás (enabled=False): 1 kattintással, azonnal lezárja a munkamenetet.
+    """
+    cfg = load_security_settings()
+    if cfg["setup_required"]:
+        raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti jelszóbeállítást.")
+    if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
+        raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
 
-        if cfg["is_default_password"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Alapértelmezett jelszóval (admin1234) a terminál nem engedélyezhető! Előbb változtasd meg a jelszót.",
-            )
-
-        if not verify_password(payload.current_password or "", cfg["password_hash"]):
-            raise HTTPException(
-                status_code=403,
-                detail="Hibás jelszó! A terminál beállításának módosításához add meg az aktuális jelszavad.",
-            )
-
-        if payload.enabled and (not payload.risk_acknowledged):
-            raise HTTPException(
-                status_code=400,
-                detail="A beépített terminál engedélyezéséhez el kell fogadni a biztonsági kockázatra vonatkozó figyelmeztetést.",
-            )
-
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        conn.execute(
-            "UPDATE security_settings SET terminal_enabled = ?, updated_at = ? WHERE id = 1",
-            (1 if payload.enabled else 0, now_str),
-        )
-        conn.commit()
-
+    if not payload.enabled:
+        lock_terminal("felhasználói lezárás")
+        term_st = get_terminal_access_state(request=request, cfg=cfg)
         return {
             "status": "ok",
-            "terminal_enabled": bool(payload.enabled or _env_terminal_enabled()),
-            "terminal_db_enabled": bool(payload.enabled),
+            "terminal_enabled": term_st["enabled"],
+            "terminal_mode": term_st["mode"],
+            "terminal_remaining_sec": term_st["remaining_sec"],
+            "terminal_timeout_sec": term_st["timeout_sec"],
+            "terminal_db_enabled": False,
             "message": (
-                "Beépített terminál engedélyezve."
-                if payload.enabled
-                else "Beépített terminál letiltva."
+                "Beépített terminál lezárva."
+                if not term_st["enabled"]
+                else "A helyi munkamenet lezárva, de az ENERGY_ENABLE_TERMINAL=1 környezeti változó még aktív."
             ),
         }
-    finally:
-        conn.close()
+
+    # --- Feloldás (enabled=True) ---
+    if not _is_auth_required(cfg):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "A beépített terminál kikapcsolt jelszavas beléptetés mellett nem engedélyezhető! "
+                "Előbb kapcsold be a jelszóvédelmet."
+            ),
+        )
+    if cfg["is_default_password"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Alapértelmezett jelszóval (admin1234) a terminál nem engedélyezhető! Előbb változtasd meg a jelszót.",
+        )
+
+    client_ip = _get_client_ip(request)
+    retry_after = _check_login_rate_limit(client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+            detail=f"Túl sok sikertelen jelszó-megerősítés. Próbáld újra {retry_after} másodperc múlva.",
+        )
+
+    if not payload.risk_acknowledged:
+        raise HTTPException(
+            status_code=400,
+            detail="A beépített terminál feloldásához el kell fogadni a biztonsági figyelmeztetést.",
+        )
+
+    if not verify_password(payload.current_password or "", cfg["password_hash"]):
+        locked = _record_failed_login(client_ip, "terminál-feloldási")
+        if locked is not None:
+            raise HTTPException(
+                status_code=429,
+                headers={"Retry-After": str(locked)},
+                detail=f"Túl sok sikertelen jelszó-megerősítés. Próbáld újra {locked} másodperc múlva.",
+            )
+        raise HTTPException(
+            status_code=403,
+            detail="Hibás jelszó! A terminál feloldásához add meg újra a jelszavad.",
+        )
+
+    _clear_failed_logins(client_ip)
+    rem_sec = unlock_terminal_for_request(request, cfg)
+    mins = max(1, rem_sec // 60)
+    return {
+        "status": "ok",
+        "terminal_enabled": True,
+        "terminal_mode": "timed",
+        "terminal_remaining_sec": rem_sec,
+        "terminal_timeout_sec": rem_sec,
+        "terminal_db_enabled": False,
+        "message": f"Terminál feloldva ({mins} perc tétlenség után automatikusan kikapcsol).",
+    }

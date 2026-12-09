@@ -1,5 +1,5 @@
 from typing import Any, Dict, List
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from core_engine.param_calibrator import (
     _calibrate_buffer_and_hydraulics,
@@ -9,6 +9,7 @@ from core_engine.param_calibrator import (
     resolve_operational_thresholds,
     run_full_calibration,
 )
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter(prefix="/api/settings", tags=["HVAC Math Params"])
 
@@ -31,7 +32,7 @@ class HvacOperationalThresholdsModel(BaseModel):
     boiler_threshold_entity_id: str = ""
 
 
-def _collect_climate_candidates(conn) -> List[Dict[str, str]]:
+def _collect_climate_candidates(conn, lang: str = "hu") -> List[Dict[str, str]]:
     candidates: List[Dict[str, str]] = []
     seen = set()
 
@@ -66,7 +67,7 @@ def _collect_climate_candidates(conn) -> List[Dict[str, str]]:
         try:
             p_row = conn.execute(f"SELECT {key} FROM hvac_math_params WHERE id = 1").fetchone()
             if p_row and p_row[key]:
-                add_item(str(p_row[key]), "Mentett termosztát")
+                add_item(str(p_row[key]), translate("be.hvac.saved_thermostat", lang))
         except Exception:
             pass
 
@@ -74,7 +75,8 @@ def _collect_climate_candidates(conn) -> List[Dict[str, str]]:
 
 
 @router.get("/hvac-math-params")
-def get_hvac_math_params() -> Dict[str, Any]:
+def get_hvac_math_params(request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     conn = get_db()
     try:
         ensure_calibration_tables(conn)
@@ -93,7 +95,7 @@ def get_hvac_math_params() -> Dict[str, Any]:
         hyd_live = _calibrate_buffer_and_hydraulics(conn, include_ha_history=False)
         win_live = _calibrate_windows(conn)
         resolved = resolve_operational_thresholds(conn)
-        climate_entities = _collect_climate_candidates(conn)
+        climate_entities = _collect_climate_candidates(conn, lang=lang)
 
         cal_row["manifold_loops"] = hyd_live.get("manifold_loops", [])
         return {

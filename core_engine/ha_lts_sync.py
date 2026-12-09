@@ -25,6 +25,7 @@ from web_ui.dashboard.common import (
     normalize_volume_m3,
     safe_float,
 )
+from web_ui.i18n import translate
 
 WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -116,7 +117,7 @@ def approve_anomaly(
     try:
         date.fromisoformat(clean_d)
     except ValueError:
-        raise ValueError("Érvénytelen dátumformátum (elvárt: ÉÉÉÉ-HH-NN).")
+        raise ValueError(translate("ce.lts.err.date_fmt"))
 
     ensure_telemetry_tables(conn)
     ensure_approved_anomalies_table(conn)
@@ -141,7 +142,7 @@ def approve_anomaly(
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     approved_entries: List[Dict[str, Any]] = []
-    clean_note = (note or "Jóváhagyott jogos kiugrás").strip()[:200]
+    clean_note = (note or translate("ec.anom.approve_default_note")).strip()[:200]
 
     for c_name in target_cols:
         if len(target_cols) == 1 and value is not None:
@@ -182,7 +183,7 @@ def unapprove_anomaly(
     try:
         date.fromisoformat(clean_d)
     except ValueError:
-        raise ValueError("Érvénytelen dátumformátum (elvárt: ÉÉÉÉ-HH-NN).")
+        raise ValueError(translate("ce.lts.err.date_fmt"))
 
     ensure_approved_anomalies_table(conn)
     if col and str(col).strip() and str(col).strip().lower() != "all":
@@ -307,7 +308,7 @@ def restore_sync_backup(
         ).fetchone()
 
     if not row:
-        raise ValueError("Nem található visszaállítható mentés.")
+        raise ValueError(translate("ce.lts.err.no_backup"))
 
     rollup_data = json.loads(row["rollup_json"] or "[]")
     readings_data = json.loads(row["readings_json"] or "[]")
@@ -387,11 +388,11 @@ class _MinimalWSClient:
         parsed = urlparse(self.ws_url)
         scheme = (parsed.scheme or "ws").lower()
         if scheme not in ("ws", "wss"):
-            raise RuntimeError(f"Érvénytelen WebSocket protokoll: {scheme}")
+            raise RuntimeError(translate("ce.lts.err.ws_proto", scheme=scheme))
 
         host = parsed.hostname
         if not host:
-            raise RuntimeError("Hiányzó Home Assistant szervercím (host).")
+            raise RuntimeError(translate("ce.lts.err.no_host"))
         port = parsed.port or (443 if scheme == "wss" else 80)
         path = parsed.path or "/api/websocket"
         if parsed.query:
@@ -422,11 +423,11 @@ class _MinimalWSClient:
         while header_end == -1:
             chunk = self.sock.recv(4096)
             if not chunk:
-                raise RuntimeError("A Home Assistant WebSocket kapcsolat a kézfogás közben megszakadt.")
+                raise RuntimeError(translate("ce.lts.err.ws_handshake_drop"))
             self._buf.extend(chunk)
             header_end = self._buf.find(b"\r\n\r\n")
             if len(self._buf) > 65536 and header_end == -1:
-                raise RuntimeError("Érvénytelen WebSocket HTTP válaszfejléc.")
+                raise RuntimeError(translate("ce.lts.err.ws_bad_hdr"))
 
         header_bytes = bytes(self._buf[:header_end])
         del self._buf[: header_end + 4]
@@ -434,7 +435,7 @@ class _MinimalWSClient:
         header_lines = header_bytes.decode("iso-8859-1", errors="replace").split("\r\n")
         status_line = header_lines[0] if header_lines else ""
         if " 101 " not in status_line:
-            raise RuntimeError(f"Sikertelen WebSocket csatlakozás ({status_line}).")
+            raise RuntimeError(translate("ce.lts.err.ws_connect_fail", status=status_line))
 
         headers: Dict[str, str] = {}
         for line in header_lines[1:]:
@@ -446,14 +447,14 @@ class _MinimalWSClient:
             hashlib.sha1((sec_key + WS_MAGIC_GUID).encode("ascii")).digest()
         ).decode("ascii")
         if headers.get("sec-websocket-accept") != expected_accept:
-            raise RuntimeError("Érvénytelen Sec-WebSocket-Accept fejléc a Home Assistanttól.")
+            raise RuntimeError(translate("ce.lts.err.ws_bad_accept"))
 
     def _recv_exact(self, n: int) -> bytes:
         assert self.sock is not None
         while len(self._buf) < n:
             chunk = self.sock.recv(max(4096, n - len(self._buf)))
             if not chunk:
-                raise RuntimeError("A Home Assistant WebSocket kapcsolat váratlanul lezárult.")
+                raise RuntimeError(translate("ce.lts.err.ws_closed"))
             self._buf.extend(chunk)
         out = bytes(self._buf[:n])
         del self._buf[:n]
@@ -507,7 +508,7 @@ class _MinimalWSClient:
             if opcode == 0xA:  # PONG
                 continue
             if opcode == 0x8:  # CLOSE
-                raise RuntimeError("A Home Assistant lezárta a WebSocket kapcsolatot.")
+                raise RuntimeError(translate("ce.lts.err.ws_ha_closed"))
 
             if opcode in (0x1, 0x2):
                 msg_opcode = opcode
@@ -534,7 +535,7 @@ class _MinimalWSClient:
 def _build_ha_ws_url(ha_url: str) -> str:
     base = (ha_url or "").strip().rstrip("/")
     if not base:
-        raise RuntimeError("Nincs beállítva Home Assistant URL.")
+        raise RuntimeError(translate("ce.lts.err.no_url"))
     if base.startswith("https://"):
         return "wss://" + base[len("https://"):] + "/api/websocket"
     if base.startswith("http://"):
@@ -560,7 +561,7 @@ def fetch_ha_lts_daily(
     if not clean_ids:
         return {}
     if not (ha_token or "").strip():
-        raise RuntimeError("Hiányzik a Home Assistant hozzáférési token.")
+        raise RuntimeError(translate("ce.lts.err.no_token"))
 
     local_tz = datetime.now().astimezone().tzinfo or timezone.utc
     start_iso = datetime(start_dt.year, start_dt.month, start_dt.day, 0, 0, 0, tzinfo=local_tz).isoformat()
@@ -577,7 +578,7 @@ def fetch_ha_lts_daily(
             auth_res = client.recv_json()
             if auth_res.get("type") != "auth_ok":
                 raise RuntimeError(
-                    f"Home Assistant WebSocket hitelesítési hiba: {auth_res.get('message') or auth_res.get('type')}"
+                    translate("ce.lts.err.ws_auth", err=auth_res.get("message") or auth_res.get("type"))
                 )
 
         req_id = 1
@@ -597,12 +598,12 @@ def fetch_ha_lts_daily(
                 if not msg.get("success"):
                     err_info = msg.get("error") or {}
                     raise RuntimeError(
-                        f"HA LTS lekérdezési hiba: {err_info.get('message') or err_info.get('code') or 'ismeretlen hiba'}"
+                        translate("ce.lts.err.lts_query", err=err_info.get("message") or err_info.get("code") or "unknown")
                     )
                 res_obj = msg.get("result")
                 return res_obj if isinstance(res_obj, dict) else {}
 
-        raise RuntimeError("Időtúllépés a Home Assistant LTS válaszára várva.")
+        raise RuntimeError(translate("ce.lts.err.lts_timeout"))
     finally:
         client.close()
 
@@ -758,7 +759,7 @@ def _resolve_sync_targets(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
         unit = live_units.get(eid) or fallback_unit or ("kWh" if kind == "energy" else "m³")
         targets.append({
             "utility_type": utype,
-            "label": label,
+            "label": translate(f"ec.util.{utype}", default=label),
             "entity_id": eid,
             "rollup_col": rollup_col,
             "kind": kind,
@@ -807,7 +808,7 @@ def sync_from_ha_lts(
 
         cfg_row = conn.execute("SELECT ha_url, ha_token FROM ha_config WHERE id = 1").fetchone()
         if not cfg_row or not (cfg_row["ha_url"] or "").strip() or not (cfg_row["ha_token"] or "").strip():
-            raise RuntimeError("Nincs beállítva Home Assistant URL vagy hozzáférési token.")
+            raise RuntimeError(translate("ce.lts.err.no_url_token"))
         ha_url = str(cfg_row["ha_url"]).strip()
         ha_token = str(cfg_row["ha_token"]).strip()
 
@@ -818,15 +819,17 @@ def sync_from_ha_lts(
 
         if not targets:
             raise ValueError(
-                "Nincs aktív, Home Assistant mérőentitáshoz kötött közmű a szinkronizáláshoz."
+                translate("ce.lts.err.no_targets")
             )
 
         stat_ids = list(dict.fromkeys(t["entity_id"] for t in targets))
         lts_raw = fetch_ha_lts_daily(ha_url, ha_token, stat_ids, start_dt, end_dt)
 
-        backup_reason = reason_override or (
-            f"HA LTS szinkron ({start_dt.isoformat()} – {end_dt.isoformat()}, "
-            f"{'felülírás' if merge_mode == 'overwrite' else 'hiányzó napok'})"
+        backup_reason = reason_override or translate(
+            "ce.lts.bk.lts_sync",
+            start=start_dt.isoformat(),
+            end=end_dt.isoformat(),
+            mode=translate("ce.lts.bk.mode_overwrite") if merge_mode == "overwrite" else translate("ce.lts.bk.mode_fill"),
         )
         backup_info = create_sync_backup(conn, reason=backup_reason)
         gas_params = load_gas_heating_params(conn)
@@ -918,14 +921,14 @@ def sync_single_day_from_ha_lts(date_str: str) -> Dict[str, Any]:
     try:
         target_dt = date.fromisoformat(clean_d)
     except ValueError:
-        raise ValueError("Érvénytelen dátumformátum (elvárt: ÉÉÉÉ-HH-NN).")
+        raise ValueError(translate("ce.lts.err.date_fmt"))
 
     # 1 napos elő-ablakkal kérjük le, hogy sum/state differencia is működjön, de csak target_dt-re írunk
     res = sync_from_ha_lts(
         mode="overwrite",
         start_date_str=target_dt.isoformat(),
         end_date_str=target_dt.isoformat(),
-        reason_override=f"Egynapos HA LTS javítás ({target_dt.isoformat()})",
+        reason_override=translate("ce.lts.bk.single_day", date=target_dt.isoformat()),
     )
     return res
 
@@ -943,7 +946,7 @@ def detect_daily_anomalies(
     ensure_telemetry_tables(conn)
     ensure_approved_anomalies_table(conn)
 
-    col_meta = {s["col"]: (s["label"], s["unit"]) for s in ANOMALY_FIELD_SPECS}
+    col_meta = {s["col"]: (translate(f"ce.lts.col.{s['col']}", default=s["label"]), s["unit"]) for s in ANOMALY_FIELD_SPECS}
     approved_map: Dict[Tuple[str, str], float] = {}
     approved_items: List[Dict[str, Any]] = []
     for ar in conn.execute(
@@ -1013,33 +1016,34 @@ def detect_daily_anomalies(
             if is_approved_val:
                 continue
 
+            spec_lbl = translate(f"ce.lts.col.{col}", default=spec["label"])
             if val < -0.001:
                 issues.append({
                     "col": col,
-                    "label": spec["label"],
+                    "label": spec_lbl,
                     "value": round(val, 3),
                     "unit": spec["unit"],
-                    "reason": "Negatív érték",
+                    "reason": translate("ce.lts.anom.negative"),
                     "severity": "high",
                 })
                 severity_score += 100.0
             elif val > abs_max:
                 issues.append({
                     "col": col,
-                    "label": spec["label"],
+                    "label": spec_lbl,
                     "value": round(val, 2),
                     "unit": spec["unit"],
-                    "reason": f"Fizikai határ felett (> {abs_max:g} {spec['unit']})",
+                    "reason": translate("ce.lts.anom.abs_max", lim=f"{abs_max:g}", unit=spec["unit"]),
                     "severity": "high",
                 })
                 severity_score += 50.0 + (val / max(1.0, abs_max))
             elif med is not None and val > max(noise_floor, med * mult):
                 issues.append({
                     "col": col,
-                    "label": spec["label"],
+                    "label": spec_lbl,
                     "value": round(val, 2),
                     "unit": spec["unit"],
-                    "reason": f"Kiugró a tipikus {med:.1f} {spec['unit']} mediánhoz képest ({val / max(0.01, med):.1f}×)",
+                    "reason": translate("ce.lts.anom.median", med=f"{med:.1f}", unit=spec["unit"], mult=f"{val / max(0.01, med):.1f}"),
                     "severity": "medium",
                 })
                 severity_score += 10.0 + (val / max(0.1, med))
@@ -1075,7 +1079,7 @@ def get_daily_record(conn: sqlite3.Connection, date_str: str) -> Dict[str, Any]:
     try:
         date.fromisoformat(clean_d)
     except ValueError:
-        raise ValueError("Érvénytelen dátumformátum (elvárt: ÉÉÉÉ-HH-NN).")
+        raise ValueError(translate("ce.lts.err.date_fmt"))
 
     ensure_telemetry_tables(conn)
     existing_cols = {
@@ -1142,7 +1146,7 @@ def update_daily_record(
     try:
         date.fromisoformat(clean_d)
     except ValueError:
-        raise ValueError("Érvénytelen dátumformátum (elvárt: ÉÉÉÉ-HH-NN).")
+        raise ValueError(translate("ce.lts.err.date_fmt"))
 
     ensure_telemetry_tables(conn)
     existing_cols = {
@@ -1157,15 +1161,15 @@ def update_daily_record(
             continue
         num = safe_float(raw_v)
         if num is None or num < 0.0:
-            raise ValueError(f"A(z) {k} mező értéke nem lehet negatív vagy érvénytelen.")
+            raise ValueError(translate("ce.lts.err.neg_field", col=k))
         updates[k] = round(float(num), 4)
 
     if not updates:
-        raise ValueError("Nincs menthető módosított mező.")
+        raise ValueError(translate("ce.lts.err.no_fields"))
 
     backup_info = None
     if make_backup:
-        backup_info = create_sync_backup(conn, reason=f"Kézi napi módosítás ({clean_d})")
+        backup_info = create_sync_backup(conn, reason=translate("ce.lts.bk.manual_day", date=clean_d))
 
     conn.execute("INSERT OR IGNORE INTO daily_energy_rollup (date_str) VALUES (?)", (clean_d,))
 
@@ -1459,7 +1463,7 @@ def scan_rollup_vs_snapshots_anomalies(
         r[1] for r in conn.execute("PRAGMA table_info(daily_energy_rollup)").fetchall()
     }
 
-    available_specs = [s for s in SNAPSHOT_REBUILD_COLUMNS if s["col"] in rollup_cols]
+    available_specs = [{**s, "label": translate(f"ce.lts.rb.{s['col']}", default=s["label"])} for s in SNAPSHOT_REBUILD_COLUMNS if s["col"] in rollup_cols]
     selected_set = {str(c).strip() for c in (columns or []) if str(c).strip()}
     if selected_set:
         active_specs = [s for s in available_specs if s["col"] in selected_set]
@@ -1579,7 +1583,7 @@ def repair_rollup_from_snapshots(
             clean_targets.append((ds, col))
 
     if not clean_targets:
-        raise ValueError("Nincs megadva javítandó cella (date_str + col).")
+        raise ValueError(translate("ce.lts.err.no_cells"))
 
     ensure_telemetry_tables(conn)
     rollup_cols = {
@@ -1588,14 +1592,14 @@ def repair_rollup_from_snapshots(
     valid_cols = {s["col"] for s in SNAPSHOT_REBUILD_COLUMNS} & rollup_cols
     filtered_targets = [(ds, c) for ds, c in clean_targets if c in valid_cols]
     if not filtered_targets:
-        raise ValueError("A megadott oszlopok nem javíthatók snapshotból.")
+        raise ValueError(translate("ce.lts.err.no_repairable_cols"))
 
     dates_only = sorted({ds for ds, _ in filtered_targets})
     snap_by_day = _reintegrate_snapshots_by_day(conn, dates_only[0], dates_only[-1])
 
     backup_info = create_sync_backup(
         conn,
-        reason=f"Snapshot helyreállítás ({len(filtered_targets)} cella, {dates_only[0]}..{dates_only[-1]})",
+        reason=translate("ce.lts.bk.snap_repair", n=len(filtered_targets), start=dates_only[0], end=dates_only[-1]),
     )
 
     by_date_cols: Dict[str, List[str]] = {}

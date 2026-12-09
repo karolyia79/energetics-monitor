@@ -1,8 +1,9 @@
 import sqlite3
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 from core_engine.param_calibrator import DB_PATH, ensure_opening_schema
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter(prefix="/api/entities", tags=["Entity Grouping"])
 
@@ -95,7 +96,7 @@ def normalize_group_name(conn: sqlite3.Connection, raw_group: Optional[str]) -> 
     return cleaned
 
 
-def _format_emitter_category(row_dict: Dict[str, Any]) -> str:
+def _format_emitter_category(row_dict: Dict[str, Any], lang: str = "hu") -> str:
     raw = str(
         row_dict.get("category")
         or row_dict.get("emitter_type")
@@ -105,11 +106,14 @@ def _format_emitter_category(row_dict: Dict[str, Any]) -> str:
     if not raw:
         name_low = str(row_dict.get("name") or "").lower()
         if "fancoil" in name_low or "fan-coil" in name_low:
-            return "Fancoil"
-        if "padló" in name_low:
-            return "Padlófűtés"
-        return "Radiátor"
-    return EMITTER_TYPE_LABELS.get(raw.lower(), raw)
+            return translate("be.eg.em.fancoil", lang)
+        if "padló" in name_low or "underfloor" in name_low:
+            return translate("be.eg.em.underfloor", lang)
+        return translate("be.eg.em.radiator", lang)
+    low = raw.lower()
+    if low in EMITTER_TYPE_LABELS:
+        return translate(f"be.eg.em.{low}", lang, default=EMITTER_TYPE_LABELS[low])
+    return raw
 
 
 def _resolve_generator_category_code(row_dict: Dict[str, Any]) -> str:
@@ -122,11 +126,13 @@ def _resolve_generator_category_code(row_dict: Dict[str, Any]) -> str:
     ).strip().lower()
 
 
-def _format_generator_category(row_dict: Dict[str, Any]) -> str:
+def _format_generator_category(row_dict: Dict[str, Any], lang: str = "hu") -> str:
     raw = _resolve_generator_category_code(row_dict)
     if not raw:
-        return "Hőtermelő"
-    return GENERATOR_TYPE_LABELS.get(raw, raw)
+        return translate("be.eg.gen.default", lang)
+    if raw in GENERATOR_TYPE_LABELS:
+        return translate(f"be.eg.gen.{raw}", lang, default=GENERATOR_TYPE_LABELS[raw])
+    return raw
 
 
 def _is_central_generator(row_dict: Dict[str, Any]) -> bool:
@@ -161,7 +167,8 @@ class EntityGroupingBulkPayload(BaseModel):
 
 
 @router.get("/grouping-metadata")
-def get_grouping_metadata():
+def get_grouping_metadata(request: Request):
+    lang = get_request_lang(request)
     conn = _get_db()
     try:
         ensure_entity_grouping_schema(conn)
@@ -218,8 +225,8 @@ def get_grouping_metadata():
                 rid = int(rd["room_id"])
                 em_id = int(rd["emitter_id"])
                 em_def = emitters_map.get(em_id, {})
-                cat_lbl = _format_emitter_category(em_def)
-                em_name = str(em_def.get("name") or f"Hőleadó #{em_id}")
+                cat_lbl = _format_emitter_category(em_def, lang=lang)
+                em_name = str(em_def.get("name") or translate("be.eg.fallback.emitter", lang, id=em_id))
                 qty = int(float(rd.get("quantity") or 1))
                 kw = em_def.get("power_kw") or 0
                 room_emitters.append({
@@ -241,8 +248,8 @@ def get_grouping_metadata():
                 rid = int(rd["room_id"])
                 gen_id = int(rd["generator_id"])
                 gen_def = generators_map.get(gen_id, {})
-                cat_lbl = _format_generator_category(gen_def)
-                gen_name = str(gen_def.get("name") or f"Hőtermelő #{gen_id}")
+                cat_lbl = _format_generator_category(gen_def, lang=lang)
+                gen_name = str(gen_def.get("name") or translate("be.eg.fallback.generator", lang, id=gen_id))
                 qty = int(float(rd.get("quantity") or 1))
                 kw = gen_def.get("power_kw") or 0
                 room_generators.append({
@@ -297,11 +304,11 @@ def get_grouping_metadata():
                     if op_type in ("garage", "garazsajto", "garázsajtó"):
                         op_type = "garage_door"
 
-                    base_name = str(rd.get("wt_name") or f"Nyílászáró #{rd['id']}").strip()
+                    base_name = str(rd.get("wt_name") or translate("be.eg.fallback.opening", lang, id=rd["id"])).strip()
                     sec_name = str(rd.get("secondary_wt_name") or "").strip()
                     is_double = bool(sec_name)
                     if is_double:
-                        display_name = f"{base_name} + {sec_name} (dupla)"
+                        display_name = translate("be.eg.op.double", lang, base=base_name, sec=sec_name)
                     else:
                         display_name = base_name
 
@@ -313,13 +320,13 @@ def get_grouping_metadata():
 
                     if is_garage:
                         icon = "🚗"
-                        kind_lbl = "Garázsajtó"
+                        kind_lbl = translate("be.eg.op.garage_door", lang)
                     elif is_door:
                         icon = "🚪"
-                        kind_lbl = "Ajtó"
+                        kind_lbl = translate("be.eg.op.door", lang)
                     else:
                         icon = "🪟"
-                        kind_lbl = "Ablak"
+                        kind_lbl = translate("be.eg.op.window", lang)
 
                     area = rd.get("wt_area_m2")
                     if (not area or float(area) <= 0) and rd.get("wt_width_cm") and rd.get("wt_height_cm"):
@@ -358,8 +365,8 @@ def get_grouping_metadata():
         all_catalog_devices: List[Dict[str, Any]] = []
 
         for em_id, em_def in emitters_map.items():
-            cat_lbl = _format_emitter_category(em_def)
-            em_name = str(em_def.get("name") or f"Hőleadó #{em_id}")
+            cat_lbl = _format_emitter_category(em_def, lang=lang)
+            em_name = str(em_def.get("name") or translate("be.eg.fallback.emitter", lang, id=em_id))
             kw = em_def.get("power_kw") or 0
             all_catalog_devices.append({
                 "target_type": "heat_emitter",
@@ -369,8 +376,8 @@ def get_grouping_metadata():
 
         for gen_id, gen_def in generators_map.items():
             cat_code = _resolve_generator_category_code(gen_def)
-            cat_lbl = _format_generator_category(gen_def)
-            gen_name = str(gen_def.get("name") or f"Hőtermelő #{gen_id}")
+            cat_lbl = _format_generator_category(gen_def, lang=lang)
+            gen_name = str(gen_def.get("name") or translate("be.eg.fallback.generator", lang, id=gen_id))
             kw = gen_def.get("power_kw") or 0
             item_obj = {
                 "target_type": "heat_generator",
@@ -388,14 +395,14 @@ def get_grouping_metadata():
         try:
             for r in conn.execute("SELECT * FROM hvac_components ORDER BY id").fetchall():
                 rd = dict(r)
-                cname = rd.get("name") or rd.get("type") or f"Komponens #{rd['id']}"
+                cname = rd.get("name") or rd.get("type") or translate("be.eg.fallback.component", lang, id=rd["id"])
                 vol = rd.get("volume_l")
                 pw = rd.get("power_w")
                 extra = f" ({vol} L)" if vol else (f" ({pw} W)" if pw else "")
                 hvac_components.append({
                     "target_type": "hvac_component",
                     "target_id": int(rd["id"]),
-                    "label": f"Gépészet: {cname}{extra}",
+                    "label": translate("be.eg.hvac_prefix", lang, name=cname, extra=extra),
                 })
         except sqlite3.Error:
             pass

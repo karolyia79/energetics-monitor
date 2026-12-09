@@ -1,9 +1,10 @@
 import os
 import sqlite3
 from typing import Any, Dict
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from core_engine.param_calibrator import ensure_building_structure_schema, ensure_opening_schema
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter(prefix="/api/settings", tags=["Settings Global Edit"])
 
@@ -65,9 +66,10 @@ class ItemUpdatePayload(BaseModel):
 
 
 @router.get("/item/{table}/{item_id}")
-def get_settings_item(table: str, item_id: int):
+def get_settings_item(table: str, item_id: int, request: Request):
+    lang = get_request_lang(request)
     if table not in EDITABLE_TABLES:
-        raise HTTPException(status_code=400, detail=f"Nem szerkeszthető tábla: {table}")
+        raise HTTPException(status_code=400, detail=translate("be.edit.err.not_editable", lang, table=table))
 
     conn = get_db()
     try:
@@ -78,11 +80,11 @@ def get_settings_item(table: str, item_id: int):
 
         cols_info = conn.execute(f"PRAGMA table_info({table})").fetchall()
         if not cols_info:
-            raise HTTPException(status_code=404, detail=f"A tábla nem található: {table}")
+            raise HTTPException(status_code=404, detail=translate("be.edit.err.table_not_found", lang, table=table))
 
         row = conn.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
         if not row:
-            raise HTTPException(status_code=404, detail="A keresett rekord nem található.")
+            raise HTTPException(status_code=404, detail=translate("be.edit.err.record_not_found", lang))
 
         columns = []
         lookups = {}
@@ -107,7 +109,7 @@ def get_settings_item(table: str, item_id: int):
 
         return {
             "table": table,
-            "title": EDITABLE_TABLES[table],
+            "title": translate(f"be.edit.tbl.{table}", lang, default=EDITABLE_TABLES[table]),
             "item": dict(row),
             "columns": columns,
             "lookups": lookups,
@@ -117,9 +119,10 @@ def get_settings_item(table: str, item_id: int):
 
 
 @router.put("/item/{table}/{item_id}")
-def update_settings_item(table: str, item_id: int, payload: ItemUpdatePayload):
+def update_settings_item(table: str, item_id: int, payload: ItemUpdatePayload, request: Request):
+    lang = get_request_lang(request)
     if table not in EDITABLE_TABLES:
-        raise HTTPException(status_code=400, detail=f"Nem szerkeszthető tábla: {table}")
+        raise HTTPException(status_code=400, detail=translate("be.edit.err.not_editable", lang, table=table))
 
     conn = get_db()
     try:
@@ -262,7 +265,7 @@ def update_settings_item(table: str, item_id: int, payload: ItemUpdatePayload):
             values.append(val)
 
         if not set_clauses:
-            raise HTTPException(status_code=400, detail="Nincs érvényes módosítandó mező.")
+            raise HTTPException(status_code=400, detail=translate("be.edit.err.no_valid_fields", lang))
 
         values.append(item_id)
         sql = f"UPDATE {table} SET {', '.join(set_clauses)} WHERE id = ?"
@@ -270,7 +273,7 @@ def update_settings_item(table: str, item_id: int, payload: ItemUpdatePayload):
 
         if cur.rowcount == 0:
             conn.rollback()
-            raise HTTPException(status_code=404, detail="A rekord nem található.")
+            raise HTTPException(status_code=404, detail=translate("be.edit.err.record_not_found", lang))
 
         if table == "window_types":
             wt_now = conn.execute("SELECT opening_type FROM window_types WHERE id = ?", (item_id,)).fetchone()
@@ -286,6 +289,6 @@ def update_settings_item(table: str, item_id: int, payload: ItemUpdatePayload):
         conn.commit()
         return {"status": "ok"}
     except sqlite3.IntegrityError as e:
-        raise HTTPException(status_code=400, detail=f"Adatbázis integritási hiba: {e}")
+        raise HTTPException(status_code=400, detail=translate("be.edit.err.integrity", lang, err=e))
     finally:
         conn.close()

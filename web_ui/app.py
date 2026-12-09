@@ -43,6 +43,9 @@ if allowed_hosts():
 
 app.include_router(security_router)
 
+from web_ui.i18n import get_request_lang, i18n_router, translate
+app.include_router(i18n_router)
+
 from web_ui.ha_routes import router as ha_router
 app.include_router(ha_router)
 
@@ -100,7 +103,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     sys_logger.error(f"API Hiba ({request.method} {request.url.path}): {exc}", exc_info=True)
     return JSONResponse(
         status_code=500,
-        content={"detail": "Belső szerverhiba. A részletek a rendszernaplóban találhatók."},
+        content={"detail": translate("be.app.err.internal", get_request_lang(request))},
     )
 
 try:
@@ -278,10 +281,10 @@ def _ensure_building_floors_column(conn: sqlite3.Connection) -> None:
     ensure_building_structure_schema(conn)
 
 
-def _normalize_slab_layer_payload(sl: SlabLayerCreateModel) -> Dict[str, Any]:
+def _normalize_slab_layer_payload(sl: SlabLayerCreateModel, lang: str = "hu") -> Dict[str, Any]:
     name = (sl.name or "").strip()
     if not name:
-        raise HTTPException(status_code=400, detail="A rétegrend megnevezése kötelező")
+        raise HTTPException(status_code=400, detail=translate("be.app.err.slab_name", lang))
 
     role = (sl.role or "intermediate").strip().lower()
     if role not in ("ground_floor", "basement_ceiling", "intermediate", "roof_slab"):
@@ -318,7 +321,7 @@ def _normalize_slab_layer_payload(sl: SlabLayerCreateModel) -> Dict[str, Any]:
     }
 
 
-def _normalize_room_structure_fields(conn: sqlite3.Connection, data: Any) -> Dict[str, Any]:
+def _normalize_room_structure_fields(conn: sqlite3.Connection, data: Any, lang: str = "hu") -> Dict[str, Any]:
     floor_level = int(data.floor_level) if data.floor_level is not None else 0
     floor_level = max(-5, min(20, floor_level))
 
@@ -338,7 +341,7 @@ def _normalize_room_structure_fields(conn: sqlite3.Connection, data: Any) -> Dic
     if above_boundary not in ("auto", "unheated", "heated", "exterior"):
         above_boundary = "auto"
 
-    def _resolve_layer_id(raw_id: Any, label: str) -> Optional[int]:
+    def _resolve_layer_id(raw_id: Any, pos_key: str) -> Optional[int]:
         if raw_id is None or str(raw_id).strip() == "":
             return None
         lid = int(raw_id)
@@ -346,11 +349,14 @@ def _normalize_room_structure_fields(conn: sqlite3.Connection, data: Any) -> Dic
             return None
         exists = conn.execute("SELECT id FROM slab_layers WHERE id = ?", (lid,)).fetchone()
         if not exists:
-            raise HTTPException(status_code=404, detail=f"A kiválasztott {label} rétegrend nem található")
+            raise HTTPException(
+                status_code=404,
+                detail=translate("be.app.err.slab_not_found", lang, pos=translate(pos_key, lang)),
+            )
         return lid
 
-    below_layer_id = _resolve_layer_id(data.below_layer_id, "alsó")
-    above_layer_id = _resolve_layer_id(data.above_layer_id, "felső")
+    below_layer_id = _resolve_layer_id(data.below_layer_id, "be.app.pos.below")
+    above_layer_id = _resolve_layer_id(data.above_layer_id, "be.app.pos.above")
 
     ext_wall_length_m = None
     if data.ext_wall_length_m is not None:
@@ -441,8 +447,8 @@ def get_slab_layers():
     return rows
 
 @app.post("/api/settings/slab-layers")
-def add_slab_layer(sl: SlabLayerCreateModel):
-    norm = _normalize_slab_layer_payload(sl)
+def add_slab_layer(sl: SlabLayerCreateModel, request: Request):
+    norm = _normalize_slab_layer_payload(sl, lang=get_request_lang(request))
     conn = get_db()
     ensure_building_structure_schema(conn)
     cur = conn.execute(
@@ -489,9 +495,10 @@ def get_window_types():
     return rows
 
 @app.post("/api/settings/window-types")
-def add_window_type(wt: WindowTypeCreateModel):
+def add_window_type(wt: WindowTypeCreateModel, request: Request):
+    lang = get_request_lang(request)
     if not wt.name.strip():
-        raise HTTPException(status_code=400, detail="A nyílászáró neve kötelező")
+        raise HTTPException(status_code=400, detail=translate("be.app.err.opening_name", lang))
 
     op_type = (wt.opening_type or "window").strip().lower()
     if op_type in ("garage", "garazsajto", "garázsajtó"):
@@ -565,9 +572,10 @@ def get_heat_emitters():
     return rows
 
 @app.post("/api/settings/heat-emitters")
-def add_heat_emitter(em: HeatEmitterCreateModel):
+def add_heat_emitter(em: HeatEmitterCreateModel, request: Request):
+    lang = get_request_lang(request)
     if not em.name.strip():
-        raise HTTPException(status_code=400, detail="A hőleadó neve kötelező")
+        raise HTTPException(status_code=400, detail=translate("be.app.err.emitter_name", lang))
     conn = get_db()
     cur = conn.execute(
         """INSERT INTO heat_emitters (name, category, size_text, sub_type, material, power_kw)
@@ -596,9 +604,10 @@ def get_heat_generators():
     return rows
 
 @app.post("/api/settings/heat-generators")
-def add_heat_generator(gen: HeatGeneratorCreateModel):
+def add_heat_generator(gen: HeatGeneratorCreateModel, request: Request):
+    lang = get_request_lang(request)
     if not gen.name.strip():
-        raise HTTPException(status_code=400, detail="A hőtermelő neve kötelező")
+        raise HTTPException(status_code=400, detail=translate("be.app.err.generator_name", lang))
     conn = get_db()
     cur = conn.execute(
         """INSERT INTO heat_generators (name, category, scope, size_text, sub_type, power_kw, scop, efficiency_pct)
@@ -635,9 +644,10 @@ def get_hvac_components():
     return rows
 
 @app.post("/api/settings/hvac-components")
-def add_hvac_component(comp: HvacComponentCreateModel):
+def add_hvac_component(comp: HvacComponentCreateModel, request: Request):
+    lang = get_request_lang(request)
     if not comp.name.strip():
-        raise HTTPException(status_code=400, detail="A HVAC komponens neve kötelező")
+        raise HTTPException(status_code=400, detail=translate("be.app.err.hvac_name", lang))
     circuits_str = json.dumps(comp.circuits or [], ensure_ascii=False)
     conn = get_db()
     cur = conn.execute(
@@ -777,13 +787,14 @@ def get_rooms_full():
     return rooms
 
 @app.post("/api/settings/rooms")
-def add_room(room: RoomCreateModel):
+def add_room(room: RoomCreateModel, request: Request):
+    lang = get_request_lang(request)
     if not room.name.strip():
-        raise HTTPException(status_code=400, detail="A helyiség neve kötelező")
+        raise HTTPException(status_code=400, detail=translate("be.app.err.room_name", lang))
     conn = get_db()
     try:
         ensure_building_structure_schema(conn)
-        st = _normalize_room_structure_fields(conn, room)
+        st = _normalize_room_structure_fields(conn, room, lang=lang)
         cur = conn.execute(
             """INSERT INTO rooms
                (name, area_m2, floor_level, is_heated, ceiling_height_m,
@@ -811,18 +822,19 @@ def add_room(room: RoomCreateModel):
         conn.close()
 
 @app.put("/api/settings/rooms/{room_id}")
-def update_room_structure(room_id: int, room: RoomUpdateModel):
+def update_room_structure(room_id: int, room: RoomUpdateModel, request: Request):
+    lang = get_request_lang(request)
     conn = get_db()
     try:
         ensure_building_structure_schema(conn)
         existing = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
         if not existing:
-            raise HTTPException(status_code=404, detail="A helyiség nem található")
+            raise HTTPException(status_code=404, detail=translate("be.app.err.room_not_found", lang))
         ex = dict(existing)
 
         new_name = room.name.strip() if (room.name is not None and room.name.strip()) else ex["name"]
         new_area = max(0.0, float(room.area_m2)) if room.area_m2 is not None else float(ex.get("area_m2") or 0.0)
-        st = _normalize_room_structure_fields(conn, room)
+        st = _normalize_room_structure_fields(conn, room, lang=lang)
 
         conn.execute(
             """UPDATE rooms SET
@@ -861,20 +873,21 @@ def delete_room(room_id: int):
     return {"status": "ok"}
 
 @app.post("/api/settings/openings")
-def assign_room_opening(op: RoomOpeningAssignModel):
+def assign_room_opening(op: RoomOpeningAssignModel, request: Request):
+    lang = get_request_lang(request)
     conn = get_db()
     ensure_opening_schema(conn)
     wt = conn.execute("SELECT opening_type FROM window_types WHERE id = ?", (op.window_type_id,)).fetchone()
     if not wt:
         conn.close()
-        raise HTTPException(status_code=404, detail="A kiválasztott nyílászáró típus nem található")
+        raise HTTPException(status_code=404, detail=translate("be.app.err.opening_type_not_found", lang))
 
     sec_id = op.secondary_window_type_id
     if sec_id is not None and int(sec_id) > 0:
         sec_wt = conn.execute("SELECT id FROM window_types WHERE id = ?", (int(sec_id),)).fetchone()
         if not sec_wt:
             conn.close()
-            raise HTTPException(status_code=404, detail="A kiválasztott belső (dupla) nyílászáró típus nem található")
+            raise HTTPException(status_code=404, detail=translate("be.app.err.sec_opening_not_found", lang))
         sec_id = int(sec_id)
     else:
         sec_id = None
@@ -976,7 +989,8 @@ def get_db_info(request: Request):
     }
 
 @app.post("/api/system/db-sync")
-def force_db_sync():
+def force_db_sync(request: Request):
+    lang = get_request_lang(request)
     try:
         sync_database(DB_PATH, SCHEMA_PATH)
         conn = get_db()
@@ -992,7 +1006,7 @@ def force_db_sync():
             ensure_telemetry_tables(conn)
         finally:
             conn.close()
-        return {"status": "ok", "message": "Séma sikeresen szinkronizálva."}
+        return {"status": "ok", "message": translate("be.app.schema_synced", lang)}
     except Exception as e:
         sys_logger.error(f"Kézi DB szinkronizációs hiba: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
@@ -1027,7 +1041,8 @@ def vacuum_db():
 
 @app.post("/api/system/db-reset")
 def reset_db(request: Request):
-    require_authenticated_admin(request, "az adatbázis alaphelyzetbe állítása")
+    lang = get_request_lang(request)
+    require_authenticated_admin(request, translate("be.app.action.db_reset", lang))
     try:
         create_db_backup()
         for suffix in ["", "-wal", "-shm"]:
@@ -1049,16 +1064,14 @@ def reset_db(request: Request):
 
 @app.post("/api/system/terminal")
 def run_terminal_command(cmd: TerminalCommandModel, request: Request):
-    cfg = require_authenticated_admin(request, "a beépített terminál")
+    lang = get_request_lang(request)
+    cfg = require_authenticated_admin(request, translate("be.app.action.terminal", lang))
     term_st = get_terminal_access_state(request=request, cfg=cfg)
     if not term_st["enabled"]:
         mins = max(1, int(term_st.get("timeout_sec", 600)) // 60)
         raise HTTPException(
             status_code=403,
-            detail=(
-                f"A beépített terminál le van zárva vagy lejárt a {mins} perces tétlenségi időzítő. "
-                "Oldd fel újra a jelszavaddal a Terminál vagy az Általános fülön!"
-            ),
+            detail=translate("be.app.term.locked", lang, mins=mins),
         )
     rem_sec = touch_terminal_activity(request, cfg)
     command = cmd.command.strip()
@@ -1067,7 +1080,7 @@ def run_terminal_command(cmd: TerminalCommandModel, request: Request):
     try:
         args = shlex.split(command)
     except ValueError as exc:
-        return {"returncode": -1, "stdout": "", "stderr": f"Érvénytelen parancs-szintaxis: {exc}", "terminal_remaining_sec": rem_sec}
+        return {"returncode": -1, "stdout": "", "stderr": translate("be.app.term.syntax_err", lang, err=exc), "terminal_remaining_sec": rem_sec}
     if not args:
         return {"returncode": 0, "stdout": "", "stderr": "", "terminal_remaining_sec": rem_sec}
     try:
@@ -1089,12 +1102,12 @@ def run_terminal_command(cmd: TerminalCommandModel, request: Request):
         return {
             "returncode": 127,
             "stdout": "",
-            "stderr": f"Parancs nem található: {args[0]} (shell operátorok: |, &&, ; nem engedélyezettek).",
+            "stderr": translate("be.app.term.not_found", lang, cmd=args[0]),
             "terminal_remaining_sec": rem_sec,
         }
     except subprocess.TimeoutExpired:
         sys_logger.error(f"Terminál parancs időtúllépés (30 mp): {command}")
-        return {"returncode": -1, "stdout": "", "stderr": "Időtúllépés (30 másodperc).", "terminal_remaining_sec": rem_sec}
+        return {"returncode": -1, "stdout": "", "stderr": translate("be.app.term.timeout", lang), "terminal_remaining_sec": rem_sec}
     except Exception as e:
         sys_logger.error(f"Terminál futtatási hiba: {e}", exc_info=True)
         return {"returncode": -1, "stdout": "", "stderr": str(e), "terminal_remaining_sec": rem_sec}

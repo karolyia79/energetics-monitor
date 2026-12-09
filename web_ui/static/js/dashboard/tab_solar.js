@@ -1,6 +1,13 @@
 window.DashboardSolarTab = (() => {
     let selectedHours = 24;
 
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -36,37 +43,40 @@ window.DashboardSolarTab = (() => {
     function ensureLayout() {
         const host = getHostContainer();
         if (!host) return null;
-        if (host.dataset.solarLayoutReady === "1") return host;
+        if (host.dataset.solarLayoutReady === "1") {
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(host);
+            return host;
+        }
 
         host.dataset.solarLayoutReady = "1";
         host.innerHTML = `
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">☀️ Napelem Termelés & Solcast</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.sl.kpi.pv_title">☀️ Napelem Termelés & Solcast</div>
                     <div id="sl-kpi-pv-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— W</div>
-                    <div id="sl-kpi-pv-sub" style="font-size:0.8rem; color:var(--muted);">Kihasználtság: — • Solcast: —</div>
+                    <div id="sl-kpi-pv-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.sl.kpi.pv_sub_init">Kihasználtság: — • Solcast: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🔋 Akkumulátor & Energiatartalék</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.sl.kpi.bat_title">🔋 Akkumulátor & Energiatartalék</div>
                     <div id="sl-kpi-bat-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— %</div>
-                    <div id="sl-kpi-bat-sub" style="font-size:0.8rem; color:var(--muted);">Hasznos: — • Akku + Puffer: —</div>
+                    <div id="sl-kpi-bat-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.sl.kpi.bat_sub_init">Hasznos: — • Akku + Puffer: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🏠 Ház Fogyasztás & Önellátás</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.sl.kpi.house_title">🏠 Ház Fogyasztás & Önellátás</div>
                     <div id="sl-kpi-house-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— W</div>
-                    <div id="sl-kpi-house-sub" style="font-size:0.8rem; color:var(--muted);">Önellátás: — • Klíma/Gépészet: —</div>
+                    <div id="sl-kpi-house-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.sl.kpi.house_sub_init">Önellátás: — • Klíma/Gépészet: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">⚡ Hálózati Mérleg & Termikus Kapcsolat</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.sl.kpi.grid_title">⚡ Hálózati Mérleg & Termikus Kapcsolat</div>
                     <div id="sl-kpi-grid-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— W</div>
-                    <div id="sl-kpi-grid-sub" style="font-size:0.8rem; color:var(--muted);">PV többlet: — • Fűtés: —</div>
+                    <div id="sl-kpi-grid-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.sl.kpi.grid_sub_init">PV többlet: — • Fűtés: —</div>
                 </div>
             </div>
 
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">🔌 Élő Energiaáramlás és Villamos–Termikus Egyensúly</h2>
-                    <span id="sl-system-badge" class="badge">Rendszeradatok betöltése...</span>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.sl.flow.title">🔌 Élő Energiaáramlás és Villamos–Termikus Egyensúly</h2>
+                    <span id="sl-system-badge" class="badge" data-i18n="dash.sl.flow.loading">Rendszeradatok betöltése...</span>
                 </div>
                 <div id="sl-flow-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-bottom:12px;"></div>
                 <div id="sl-solcast-hourly-wrap" style="display:none; margin-top:12px; padding-top:12px; border-top:1px dashed var(--border);"></div>
@@ -75,24 +85,25 @@ window.DashboardSolarTab = (() => {
 
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">📈 Teljesítmény és Akkumulátor SoC Idősor</h2>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.sl.chart.title">📈 Teljesítmény és Akkumulátor SoC Idősor</h2>
                     <div style="display:flex; gap:6px;">
-                        <button type="button" class="btn btn-secondary sl-range-btn" data-hours="6" onclick="DashboardSolarTab.setHistoryHours(6)">6 óra</button>
-                        <button type="button" class="btn sl-range-btn" data-hours="24" onclick="DashboardSolarTab.setHistoryHours(24)">24 óra</button>
-                        <button type="button" class="btn btn-secondary sl-range-btn" data-hours="72" onclick="DashboardSolarTab.setHistoryHours(72)">3 nap</button>
-                        <button type="button" class="btn btn-secondary sl-range-btn" data-hours="168" onclick="DashboardSolarTab.setHistoryHours(168)">7 nap</button>
+                        <button type="button" class="btn btn-secondary sl-range-btn" data-hours="6" onclick="DashboardSolarTab.setHistoryHours(6)" data-i18n="dash.time.range_6h">6 óra</button>
+                        <button type="button" class="btn sl-range-btn" data-hours="24" onclick="DashboardSolarTab.setHistoryHours(24)" data-i18n="dash.time.range_24h">24 óra</button>
+                        <button type="button" class="btn btn-secondary sl-range-btn" data-hours="72" onclick="DashboardSolarTab.setHistoryHours(72)" data-i18n="dash.time.range_3d">3 nap</button>
+                        <button type="button" class="btn btn-secondary sl-range-btn" data-hours="168" onclick="DashboardSolarTab.setHistoryHours(168)" data-i18n="dash.time.range_7d">7 nap</button>
                     </div>
                 </div>
                 <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:0.8rem; margin-bottom:8px;">
-                    <span><strong style="color:#facc15;">━</strong> PV Termelés (W)</span>
-                    <span><strong style="color:#38bdf8;">━</strong> Ház Fogyasztás (W)</span>
-                    <span><strong style="color:#f87171;">━</strong> Hálózat (W, +vételezés / -betáplálás)</span>
-                    <span><strong style="color:#22c55e;">┄</strong> Akkumulátor SoC (0–100%)</span>
+                    <span><strong style="color:#facc15;">━</strong> <span data-i18n="dash.sl.chart.leg_pv">PV Termelés (W)</span></span>
+                    <span><strong style="color:#38bdf8;">━</strong> <span data-i18n="dash.sl.chart.leg_house">Ház Fogyasztás (W)</span></span>
+                    <span><strong style="color:#f87171;">━</strong> <span data-i18n="dash.sl.chart.leg_grid">Hálózat (W, +vételezés / -betáplálás)</span></span>
+                    <span><strong style="color:#22c55e;">┄</strong> <span data-i18n="dash.sl.chart.leg_soc">Akkumulátor SoC (0–100%)</span></span>
                 </div>
                 <div id="sl-history-chart" style="width:100%; min-height:230px; background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:10px;"></div>
                 <div id="sl-daily-rollup-wrap" style="margin-top:14px;"></div>
             </div>
         `;
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(host);
         return host;
     }
 
@@ -105,30 +116,30 @@ window.DashboardSolarTab = (() => {
         const gridW = live.grid_power_w;
         const houseW = live.house_load_w;
 
-        let batStateTxt = "Készenlét";
+        let batStateTxt = tr("dash.sl.flow.bat_idle", null, "Készenlét");
         let batColor = "rgba(148,163,184,0.25)";
         let batBg = "rgba(15,23,42,0.45)";
         if (live.battery_mode === "charging") {
-            batStateTxt = "🟢 Töltés";
+            batStateTxt = tr("dash.sl.flow.bat_chg", null, "🟢 Töltés");
             batColor = "rgba(34,197,94,0.45)";
             batBg = "rgba(34,197,94,0.10)";
         } else if (live.battery_mode === "discharging") {
-            batStateTxt = "🟠 Kisütés";
+            batStateTxt = tr("dash.sl.flow.bat_dis", null, "🟠 Kisütés");
             batColor = "rgba(249,115,22,0.45)";
             batBg = "rgba(249,115,22,0.10)";
         }
 
-        let gridStateTxt = "Kiegyenlített";
+        let gridStateTxt = tr("dash.sl.flow.grid_bal", null, "Kiegyenlített");
         let gridColor = "rgba(148,163,184,0.25)";
         let gridBg = "rgba(15,23,42,0.45)";
         let gridValStr = fmtPower(gridW);
         if (live.grid_direction === "import") {
-            gridStateTxt = "🔴 Hálózati vételezés";
+            gridStateTxt = tr("dash.sl.flow.grid_imp", null, "🔴 Hálózati vételezés");
             gridColor = "rgba(239,68,68,0.45)";
             gridBg = "rgba(239,68,68,0.10)";
             gridValStr = fmtPower(live.grid_import_w);
         } else if (live.grid_direction === "export") {
-            gridStateTxt = "🟢 Betáplálás";
+            gridStateTxt = tr("dash.sl.flow.grid_exp", null, "🟢 Betáplálás");
             gridColor = "rgba(34,197,94,0.45)";
             gridBg = "rgba(34,197,94,0.10)";
             gridValStr = fmtPower(live.grid_export_w);
@@ -144,23 +155,37 @@ window.DashboardSolarTab = (() => {
             ? Math.min(100, Math.round((hvacW / Number(houseW)) * 100))
             : 0;
 
+        const pvSelfStr = live.pv_self_consumption_pct !== null && live.pv_self_consumption_pct !== undefined
+            ? `${live.pv_self_consumption_pct}%`
+            : "—";
+        const pvTodayStr = live.ha_pv_daily_kwh !== null && live.ha_pv_daily_kwh !== undefined
+            ? tr("dash.sl.flow.pv_today", { kwh: live.ha_pv_daily_kwh }, ` • Ma: ${live.ha_pv_daily_kwh} kWh`)
+            : "";
+
+        const houseBadge = live.self_sufficiency_pct !== null && live.self_sufficiency_pct !== undefined
+            ? tr("dash.sl.flow.house_self_badge", { pct: live.self_sufficiency_pct }, `Önellátás: ${live.self_sufficiency_pct}%`)
+            : tr("dash.sl.flow.house_load_badge", null, "Fogyasztás");
+
+        const gridDailyStr = live.ha_grid_daily_kwh !== null && live.ha_grid_daily_kwh !== undefined
+            ? tr("dash.sl.flow.grid_daily", { kwh: live.ha_grid_daily_kwh }, `Napi mérő: ${live.ha_grid_daily_kwh} kWh • `)
+            : "";
+
         grid.innerHTML = `
             <div style="background:${pvBg}; border:1px solid ${pvBorder}; border-radius:8px; padding:12px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                    <strong style="font-size:0.88rem;">☀️ Napelem Mező</strong>
+                    <strong style="font-size:0.88rem;">${esc(tr("dash.sl.flow.pv_card", null, "☀️ Napelem Mező"))}</strong>
                     <span class="badge">${sys.pv_kwp ? sys.pv_kwp + " kWp" : "PV"}</span>
                 </div>
                 <div style="font-size:1.3rem; font-weight:700; margin:4px 0;">${fmtPower(pvW)}</div>
                 <div style="font-size:0.78rem; color:var(--muted);">
-                    Saját felhasználás: ${live.pv_self_consumption_pct !== null && live.pv_self_consumption_pct !== undefined ? live.pv_self_consumption_pct + "%" : "—"}
-                    ${live.ha_pv_daily_kwh !== null && live.ha_pv_daily_kwh !== undefined ? ` • Ma: ${live.ha_pv_daily_kwh} kWh` : ""}
+                    ${esc(tr("dash.sl.flow.pv_self", { pct: pvSelfStr }, `Saját felhasználás: ${pvSelfStr}`))}${esc(pvTodayStr)}
                 </div>
             </div>
 
             <div style="background:${batBg}; border:1px solid ${batColor}; border-radius:8px; padding:12px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                    <strong style="font-size:0.88rem;">🔋 Akkumulátor</strong>
-                    <span class="badge">${batStateTxt}</span>
+                    <strong style="font-size:0.88rem;">${esc(tr("dash.sl.flow.bat_card", null, "🔋 Akkumulátor"))}</strong>
+                    <span class="badge">${esc(batStateTxt)}</span>
                 </div>
                 <div style="font-size:1.3rem; font-weight:700; margin:4px 0;">
                     ${batW !== null && batW !== undefined ? fmtPower(Math.abs(Number(batW))) : "—"}
@@ -171,24 +196,23 @@ window.DashboardSolarTab = (() => {
 
             <div style="background:rgba(14,165,233,0.08); border:1px solid rgba(14,165,233,0.35); border-radius:8px; padding:12px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                    <strong style="font-size:0.88rem;">🏠 Ház Terhelés</strong>
-                    <span class="badge">${live.self_sufficiency_pct !== null && live.self_sufficiency_pct !== undefined ? "Önellátás: " + live.self_sufficiency_pct + "%" : "Fogyasztás"}</span>
+                    <strong style="font-size:0.88rem;">${esc(tr("dash.sl.flow.house_card", null, "🏠 Ház Terhelés"))}</strong>
+                    <span class="badge">${esc(houseBadge)}</span>
                 </div>
                 <div style="font-size:1.3rem; font-weight:700; margin:4px 0;">${fmtPower(houseW)}</div>
                 <div style="font-size:0.78rem; color:var(--muted);">
-                    Gépészet/Klíma: ${fmtPower(hvacW)} (${hvacSharePct}%) • Egyéb: ${otherW !== null ? fmtPower(otherW) : "—"}
+                    ${esc(tr("dash.sl.flow.house_detail", { hvac: fmtPower(hvacW), pct: hvacSharePct, other: otherW !== null ? fmtPower(otherW) : "—" }, `Gépészet/Klíma: ${fmtPower(hvacW)} (${hvacSharePct}%) • Egyéb: ${otherW !== null ? fmtPower(otherW) : "—"}`))}
                 </div>
             </div>
 
             <div style="background:${gridBg}; border:1px solid ${gridColor}; border-radius:8px; padding:12px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                    <strong style="font-size:0.88rem;">⚡ Villamos Hálózat</strong>
-                    <span class="badge">${gridStateTxt}</span>
+                    <strong style="font-size:0.88rem;">${esc(tr("dash.sl.flow.grid_card", null, "⚡ Villamos Hálózat"))}</strong>
+                    <span class="badge">${esc(gridStateTxt)}</span>
                 </div>
                 <div style="font-size:1.3rem; font-weight:700; margin:4px 0;">${gridValStr}</div>
                 <div style="font-size:0.78rem; color:var(--muted);">
-                    ${live.ha_grid_daily_kwh !== null && live.ha_grid_daily_kwh !== undefined ? `Napi mérő: ${live.ha_grid_daily_kwh} kWh • ` : ""}
-                    Aktív klíma: ${live.active_ac_units_count || 0} db
+                    ${esc(gridDailyStr)}${esc(tr("dash.sl.flow.active_ac", { n: live.active_ac_units_count || 0 }, `Aktív klíma: ${live.active_ac_units_count || 0} db`))}
                 </div>
             </div>
         `;
@@ -219,7 +243,7 @@ window.DashboardSolarTab = (() => {
         }).join("");
 
         wrap.innerHTML = `
-            <div style="font-size:0.82rem; font-weight:600; color:var(--muted); margin-bottom:8px;">🔮 Solcast Órás Termelési Előrejelzés (kW)</div>
+            <div style="font-size:0.82rem; font-weight:600; color:var(--muted); margin-bottom:8px;">${esc(tr("dash.sl.solcast.title", null, "🔮 Solcast Órás Termelési Előrejelzés (kW)"))}</div>
             <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:4px;">${barsHtml}</div>
         `;
     }
@@ -231,16 +255,16 @@ window.DashboardSolarTab = (() => {
         if (!Array.isArray(samples) || samples.length < 2) {
             container.innerHTML = `
                 <div style="padding:36px 16px; text-align:center; color:var(--muted); font-size:0.86rem;">
-                    ⏳ Még nincs elegendő idősoros minta a grafikonhoz (a rendszer percenként rögzíti az élő villamos és SoC adatokat).
+                    ${esc(tr("dash.sl.chart.no_samples", null, "⏳ Még nincs elegendő idősoros minta a grafikonhoz."))}
                 </div>
             `;
             return;
         }
 
         const powerSeries = [
-            { key: "pv_power_w", color: "#facc15", label: "PV" },
-            { key: "house_load_w", color: "#38bdf8", label: "Ház" },
-            { key: "grid_power_w", color: "#f87171", label: "Hálózat" },
+            { key: "pv_power_w", color: "#facc15" },
+            { key: "house_load_w", color: "#38bdf8" },
+            { key: "grid_power_w", color: "#f87171" },
         ];
 
         const powerVals = [0];
@@ -352,18 +376,18 @@ window.DashboardSolarTab = (() => {
         }).join("");
 
         wrap.innerHTML = `
-            <div style="font-size:0.84rem; font-weight:600; margin-bottom:6px; color:var(--muted);">📅 Napi villamos energiamérleg (elmúlt 7 nap)</div>
+            <div style="font-size:0.84rem; font-weight:600; margin-bottom:6px; color:var(--muted);">${esc(tr("dash.sl.daily.title", null, "📅 Napi villamos energiamérleg (elmúlt 7 nap)"))}</div>
             <div style="overflow-x:auto;">
                 <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
                     <thead>
                         <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                            <th style="padding:6px 8px;">Dátum</th>
-                            <th style="padding:6px 8px;">PV Termelés</th>
-                            <th style="padding:6px 8px;">Ház Fogyasztás</th>
-                            <th style="padding:6px 8px;">Hálózat Vételezés</th>
-                            <th style="padding:6px 8px;">Hálózat Betáplálás</th>
-                            <th style="padding:6px 8px;">Gépészet / Klíma</th>
-                            <th style="padding:6px 8px;">Önellátás</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.ht.daily.col_date", null, "Dátum"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.sl.daily.col_pv", null, "PV Termelés"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.sl.daily.col_house", null, "Ház Fogyasztás"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.sl.daily.col_imp", null, "Hálózat Vételezés"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.sl.daily.col_exp", null, "Hálózat Betáplálás"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.sl.daily.col_hvac", null, "Gépészet / Klíma"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.sl.daily.col_self", null, "Önellátás"))}</th>
                         </tr>
                     </thead>
                     <tbody>${rowsHtml}</tbody>
@@ -396,8 +420,8 @@ window.DashboardSolarTab = (() => {
         if (window.DashboardShell && typeof window.DashboardShell.setStatusText === "function") {
             window.DashboardShell.setStatusText(
                 d.ha_online
-                    ? `🟢 HA Élő (${d.monitored_count} szenzor) • ${d.timestamp}`
-                    : `🟠 HA Offline / Nincs élő adat • ${d.timestamp}`,
+                    ? tr("dash.status.online", { count: d.monitored_count, ts: d.timestamp }, `🟢 HA Élő (${d.monitored_count} szenzor) • ${d.timestamp}`)
+                    : tr("dash.status.offline", { ts: d.timestamp }, `🟠 HA Offline / Nincs élő adat • ${d.timestamp}`),
                 d.ha_online
             );
         }
@@ -405,16 +429,14 @@ window.DashboardSolarTab = (() => {
         const sys = d.system || {};
         const live = d.live || {};
 
-        // 1. KPI kártyák feltöltése
         document.getElementById("sl-kpi-pv-main").textContent = fmtPower(live.pv_power_w);
         const utilTxt = live.pv_utilization_pct !== null && live.pv_utilization_pct !== undefined
             ? `${live.pv_utilization_pct}% (${sys.pv_kwp} kWp)`
-            : (sys.pv_kwp ? `${sys.pv_kwp} kWp mező` : "Nincs kWp adat");
+            : (sys.pv_kwp ? tr("dash.sl.kpi.pv_array", { kwp: sys.pv_kwp }, `${sys.pv_kwp} kWp mező`) : tr("dash.sl.kpi.pv_no_kwp", null, "Nincs kWp adat"));
         const fcTxt = live.pv_forecast_kwh !== null && live.pv_forecast_kwh !== undefined
             ? `${live.pv_forecast_kwh} kWh`
             : "—";
-        document.getElementById("sl-kpi-pv-sub").textContent =
-            `Kihasználtság: ${utilTxt} • Solcast: ${fcTxt}`;
+        document.getElementById("sl-kpi-pv-sub").textContent = tr("dash.sl.kpi.pv_sub", { util: utilTxt, fc: fcTxt }, `Kihasználtság: ${utilTxt} • Solcast: ${fcTxt}`);
 
         const socMainStr = live.battery_soc !== null && live.battery_soc !== undefined
             ? `${live.battery_soc}%${live.battery_stored_kwh !== null && live.battery_stored_kwh !== undefined ? ` (${live.battery_stored_kwh} kWh)` : ""}`
@@ -426,15 +448,21 @@ window.DashboardSolarTab = (() => {
         const combStr = live.combined_reserve_kwh !== null && live.combined_reserve_kwh !== undefined
             ? `${live.combined_reserve_kwh} kWh`
             : "—";
-        document.getElementById("sl-kpi-bat-sub").textContent =
-            `Hasznos (${sys.min_soc_pct || 10}%-ig): ${usableStr} • Akku + Puffer: ${combStr}`;
+        document.getElementById("sl-kpi-bat-sub").textContent = tr(
+            "dash.sl.kpi.bat_sub",
+            { soc: sys.min_soc_pct || 10, usable: usableStr, comb: combStr },
+            `Hasznos (${sys.min_soc_pct || 10}%-ig): ${usableStr} • Akku + Puffer: ${combStr}`
+        );
 
         document.getElementById("sl-kpi-house-main").textContent = fmtPower(live.house_load_w);
         const selfPctTxt = live.self_sufficiency_pct !== null && live.self_sufficiency_pct !== undefined
             ? `${live.self_sufficiency_pct}%`
             : "—";
-        document.getElementById("sl-kpi-house-sub").textContent =
-            `Önellátás: ${selfPctTxt} • Klíma/Gépészet: ${fmtPower(live.hvac_power_w)}`;
+        document.getElementById("sl-kpi-house-sub").textContent = tr(
+            "dash.sl.kpi.house_sub",
+            { pct: selfPctTxt, hvac: fmtPower(live.hvac_power_w) },
+            `Önellátás: ${selfPctTxt} • Klíma/Gépészet: ${fmtPower(live.hvac_power_w)}`
+        );
 
         let gridMainTxt = fmtPower(live.grid_power_w);
         if (live.grid_direction === "import") {
@@ -447,14 +475,20 @@ window.DashboardSolarTab = (() => {
         const surpStr = live.pv_net_surplus_w !== null && live.pv_net_surplus_w !== undefined
             ? `${live.pv_net_surplus_w >= 0 ? "+" : ""}${fmtPower(live.pv_net_surplus_w)}`
             : "—";
-        const thermStr = `${fmtNum(live.circuit_thermal_kw, 2, " kW")} kör / ${fmtNum(live.electric_heating_kw, 2, " kW")} vill.`;
-        document.getElementById("sl-kpi-grid-sub").textContent =
-            `PV mérleg: ${surpStr} • Fűtés: ${thermStr}`;
+        const thermStr = tr(
+            "dash.sl.kpi.grid_therm",
+            { circ: fmtNum(live.circuit_thermal_kw, 2, " kW"), elec: fmtNum(live.electric_heating_kw, 2, " kW") },
+            `${fmtNum(live.circuit_thermal_kw, 2, " kW")} kör / ${fmtNum(live.electric_heating_kw, 2, " kW")} vill.`
+        );
+        document.getElementById("sl-kpi-grid-sub").textContent = tr("dash.sl.kpi.grid_sub", { surp: surpStr, therm: thermStr }, `PV mérleg: ${surpStr} • Fűtés: ${thermStr}`);
 
-        // 2. Rendszerjelvény, áramlás és szenzorok
         const sysBadge = document.getElementById("sl-system-badge");
         if (sysBadge) {
-            sysBadge.textContent = `☀️ ${sys.pv_kwp || 0} kWp PV • 🔌 ${sys.inverter_kw || 0} kW Inverter • 🔋 ${sys.battery_capacity_kwh || 0} kWh Akku`;
+            sysBadge.textContent = tr(
+                "dash.sl.flow.sys_badge",
+                { pv: sys.pv_kwp || 0, inv: sys.inverter_kw || 0, bat: sys.battery_capacity_kwh || 0 },
+                `☀️ ${sys.pv_kwp || 0} kWp PV • 🔌 ${sys.inverter_kw || 0} kW Inverter • 🔋 ${sys.battery_capacity_kwh || 0} kWh Akku`
+            );
         }
 
         renderFlowCards(live, sys);
@@ -465,10 +499,9 @@ window.DashboardSolarTab = (() => {
             const sensors = d.sensors || [];
             sensBar.innerHTML = sensors.length > 0
                 ? sensors.map(s => `<span class="badge" style="padding:5px 9px;">${esc(s.icon)} ${esc(s.name)}: <strong>${esc(s.value)}</strong></span>`).join("")
-                : `<span style="font-size:0.82rem; color:var(--muted);">Nincs villamos/napelemes szenzor hozzárendelve a HA Entitások fülön.</span>`;
+                : `<span style="font-size:0.82rem; color:var(--muted);">${esc(tr("dash.sl.no_sensors", null, "Nincs villamos/napelemes szenzor hozzárendelve a HA Entitások fülön."))}</span>`;
         }
 
-        // 3. Grafikon és napi összesítő
         const hist = d.history || {};
         renderSvgChart(hist.samples || []);
         renderDailySummary(hist.daily_summary || []);

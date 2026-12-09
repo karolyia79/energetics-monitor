@@ -1,10 +1,10 @@
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from core_engine.ha_publisher import (
-    GROUP_META,
-    TOPIC_DEFS,
+    get_localized_group_meta,
+    get_localized_topic_defs,
     load_mqtt_config,
     mqtt_clear_discovery,
     mqtt_get_status,
@@ -12,6 +12,7 @@ from core_engine.ha_publisher import (
     mqtt_test_connection,
     save_mqtt_config,
 )
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter(prefix="/api/mqtt-publish", tags=["MQTT Publish"])
 
@@ -40,8 +41,8 @@ def get_mqtt_publish_config():
     cfg = load_mqtt_config(include_secret=False)
     return {
         "config": cfg,
-        "groups": GROUP_META,
-        "topic_defs": TOPIC_DEFS,
+        "groups": get_localized_group_meta(),
+        "topic_defs": get_localized_topic_defs(),
     }
 
 
@@ -66,17 +67,25 @@ def post_mqtt_publish_test(payload: Optional[MqttConfigPayload] = None):
 
 
 @router.post("/publish-now")
-def post_mqtt_publish_now(payload: Optional[MqttPublishNowPayload] = None):
+def post_mqtt_publish_now(request: Request, payload: Optional[MqttPublishNowPayload] = None):
+    lang = get_request_lang(request)
     topic_key = payload.topic_key if payload is not None else None
     res = mqtt_publish_now(only_topic_key=topic_key)
     if not res.get("ok"):
-        raise HTTPException(status_code=400, detail=res.get("message") or "MQTT küldési hiba.")
+        raise HTTPException(
+            status_code=400,
+            detail=res.get("message") or translate("api.mqtt.publish_err", lang),
+        )
     return res
 
 
 @router.post("/clear-discovery")
-def post_mqtt_clear_discovery():
+def post_mqtt_clear_discovery(request: Request):
+    lang = get_request_lang(request)
     res = mqtt_clear_discovery()
     if not res.get("ok"):
-        raise HTTPException(status_code=400, detail=res.get("message") or "Discovery törlési hiba.")
+        raise HTTPException(
+            status_code=400,
+            detail=res.get("message") or translate("api.mqtt.clear_err", lang),
+        )
     return res

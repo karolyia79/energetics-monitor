@@ -1,68 +1,103 @@
 window.HaEntitiesModule = (() => {
-    const ROLE_OPTIONS = [
-        { value: "ignore", label: "— Figyelmen kívül hagyva —" },
-
-        // Hőmérsékletek
-        { value: "outdoor_temp", label: "🌡️ Külső hőmérséklet (°C)" },
-        { value: "room_temp", label: "🏠 Helyiség hőmérséklet (°C)" },
-        { value: "buffer_temp", label: "🛢️ Puffertartály hőmérséklet (°C)" },
-        { value: "supply_temp", label: "🔥 Előremenő vízhőmérséklet (°C)" },
-        { value: "return_temp", label: "❄️ Visszatérő vízhőmérséklet (°C)" },
-
-        // Vezérlés és gépészet
-        { value: "thermostat", label: "🎛️ Termosztát (szoba / fancoil / zóna)" },
-        { value: "ac_unit", label: "❄️ Klíma / Split egység" },
-        { value: "pump_state", label: "💧 Szivattyú állapot / fokozat" },
-        { value: "valve_state", label: "🔀 Szelep / Keverőszelep állapot" },
-        { value: "boiler_state", label: "🪵 Kazán / Hőtermelő állapot" },
-
-        // Pillanatnyi teljesítmények (előjeles W / kW)
-        { value: "pv_power", label: "☀️ Napelem pillanatnyi teljesítmény (W / kW)" },
-        { value: "grid_power", label: "⚡ Hálózati teljesítmény (+/- W / kW)" },
-        { value: "battery_power", label: "🔋 Akkumulátor teljesítmény (+/- töltés/kisütés W / kW)" },
-        { value: "house_load_power", label: "🔌 Ház összfogyasztás (W / kW)" },
-        { value: "hvac_power", label: "♨️ Fűtés/Hűtés/Gépészet fogyasztás (W / kW)" },
-
-        // Akkumulátor és energia-mérleg (kWh / Wh / %)
-        { value: "battery_soc", label: "🔋 Akkumulátor töltöttség (%)" },
-        { value: "pv_energy", label: "📈 Napelem energia (kWh / Wh)" },
-        { value: "grid_energy", label: "⚡ Hálózati energia (kWh / Wh)" },
-        { value: "battery_energy", label: "🔋 Akkumulátor energia (kWh / Wh)" },
-
-        // Időjárás és előrejelzés
-        { value: "weather_forecast", label: "🌤️ Időjárás / Előrejelzés (weather.*)" },
-        { value: "pv_forecast", label: "🔮 PV / Solcast előrejelzés (kWh / Wh)" }
+    const ROLE_KEYS = [
+        "ignore",
+        "outdoor_temp",
+        "room_temp",
+        "buffer_temp",
+        "supply_temp",
+        "return_temp",
+        "thermostat",
+        "ac_unit",
+        "pump_state",
+        "valve_state",
+        "boiler_state",
+        "pv_power",
+        "grid_power",
+        "battery_power",
+        "house_load_power",
+        "hvac_power",
+        "battery_soc",
+        "pv_energy",
+        "grid_energy",
+        "battery_energy",
+        "weather_forecast",
+        "pv_forecast",
     ];
 
     let allEntities = [];
-    let dirtyMap = {}; // entity_id -> módosított objektum
+    let dirtyMap = {};
     let initialized = false;
+    let lastHasToken = false;
+    let langListenerBound = false;
+
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
+    function applyTokenPlaceholder() {
+        const tokenEl = document.getElementById("ha-token");
+        if (!tokenEl) return;
+        tokenEl.placeholder = lastHasToken
+            ? tr("entities.conn.token_saved_placeholder", null, "Token elmentve (rejtett) – csak cseréhez írj be újat")
+            : tr("entities.conn.token_placeholder", null, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...");
+    }
+
+    function bindLangListener() {
+        if (langListenerBound) return;
+        langListenerBound = true;
+        window.addEventListener("ea-lang-changed", () => {
+            const container = document.getElementById("view-entities");
+            if (container && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(container);
+            }
+            applyTokenPlaceholder();
+            if (document.getElementById("ha-monitored-count")) {
+                updateMonitoredBadge();
+            }
+            if (document.getElementById("ha-entities-tbody") && allEntities.length > 0) {
+                renderTable();
+            }
+        });
+    }
 
     async function init() {
+        bindLangListener();
+        const container = document.getElementById("view-entities");
+        if (container && window.I18n && typeof window.I18n.apply === "function") {
+            window.I18n.apply(container);
+        }
         if (!initialized) {
             await loadConfig();
             initialized = true;
+        } else {
+            applyTokenPlaceholder();
         }
         await loadEntities();
     }
 
     async function loadConfig() {
         const res = await fetch("/api/ha/config");
+        if (!res.ok) return;
         const cfg = await res.json();
-        document.getElementById("ha-url").value = cfg.ha_url || "";
-        // A szerver biztonsági okból nem adja vissza a tokent, csak azt, hogy van-e mentve.
+        const urlEl = document.getElementById("ha-url");
         const tokenEl = document.getElementById("ha-token");
-        tokenEl.value = "";
-        tokenEl.placeholder = cfg.has_token
-            ? "Token elmentve (rejtett) – csak cseréhez írj be újat"
-            : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...";
+        if (urlEl) urlEl.value = cfg.ha_url || "";
+        lastHasToken = Boolean(cfg.has_token || cfg.ha_token);
+        if (tokenEl) {
+            // A v0.4.2 backend nem küldi vissza a tokent a kliensnek (has_token=true)
+            tokenEl.value = "";
+            applyTokenPlaceholder();
+        }
     }
 
     async function testConnection() {
         const ha_url = document.getElementById("ha-url").value.trim();
         const ha_token = document.getElementById("ha-token").value.trim();
         const statusEl = document.getElementById("ha-conn-status");
-        statusEl.textContent = "Kapcsolódás folyamatban...";
+        statusEl.textContent = tr("entities.conn.testing", null, "Kapcsolódás folyamatban...");
         statusEl.style.color = "var(--muted)";
 
         const res = await fetch("/api/ha/test-connection", {
@@ -70,12 +105,12 @@ window.HaEntitiesModule = (() => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ha_url, ha_token })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (res.ok) {
-            statusEl.textContent = `✅ Sikeres kapcsolat! (${data.entity_count} entitás elérhető)`;
+            statusEl.textContent = tr("entities.conn.test_ok", { count: data.entity_count }, `✅ Sikeres kapcsolat! (${data.entity_count} entitás elérhető)`);
             statusEl.style.color = "var(--success)";
         } else {
-            statusEl.textContent = `❌ ${data.detail || "Kapcsolódási hiba"}`;
+            statusEl.textContent = tr("entities.conn.test_err", { detail: data.detail || tr("entities.conn.test_err_default", null, "Kapcsolódási hiba") }, `❌ ${data.detail || "Kapcsolódási hiba"}`);
             statusEl.style.color = "var(--danger)";
         }
     }
@@ -90,19 +125,22 @@ window.HaEntitiesModule = (() => {
         });
         if (!res.ok) {
             const data = await res.json().catch(() => ({}));
-            showToast(`❌ ${data.detail || "Mentési hiba"}`);
+            showToast(tr("entities.conn.save_err", { detail: data.detail || tr("entities.conn.save_err_default", null, "Mentési hiba") }, `❌ ${data.detail || "Mentési hiba"}`));
             return;
         }
-        showToast("Home Assistant kapcsolat elmentve!");
+        showToast(tr("entities.conn.save_ok", null, "Home Assistant kapcsolat elmentve!"));
         await loadConfig();
         await loadEntities();
     }
 
     async function loadEntities() {
         const tbody = document.getElementById("ha-entities-tbody");
-        tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">Entitások lekérése...</td></tr>';
+        if (tbody) {
+            tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);">${escapeHtml(tr("entities.list.loading", null, "Entitások lekérése..."))}</td></tr>`;
+        }
 
         const res = await fetch("/api/ha/entities");
+        if (!res.ok) return;
         const data = await res.json();
         allEntities = data.entities || [];
         dirtyMap = {};
@@ -116,7 +154,10 @@ window.HaEntitiesModule = (() => {
 
     function updateMonitoredBadge() {
         const activeCount = allEntities.filter(e => e.role && e.role !== "ignore").length;
-        document.getElementById("ha-monitored-count").textContent = `${activeCount} kijelölt szenzor`;
+        const el = document.getElementById("ha-monitored-count");
+        if (el) {
+            el.textContent = tr("entities.list.monitored_count", { count: activeCount }, `${activeCount} kijelölt szenzor`);
+        }
     }
 
     function onRoleChange(idx, newRole) {
@@ -134,6 +175,7 @@ window.HaEntitiesModule = (() => {
 
     function renderTable() {
         const tbody = document.getElementById("ha-entities-tbody");
+        if (!tbody) return;
         const q = (document.getElementById("ha-search").value || "").toLowerCase().trim();
         const domFilter = document.getElementById("ha-domain-filter").value;
         const assignedFilter = document.getElementById("ha-assigned-filter").value;
@@ -149,15 +191,17 @@ window.HaEntitiesModule = (() => {
             });
 
         if (filtered.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="4" style="color:var(--muted);">Nincs a szűrésnek megfelelő entitás.</td></tr>';
+            tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted);">${escapeHtml(tr("entities.list.no_match", null, "Nincs a szűrésnek megfelelő entitás."))}</td></tr>`;
             return;
         }
+
+        const grpPlaceholder = escapeHtml(tr("entities.list.group_placeholder", null, "pl. Hálószoba / Puffer"));
 
         tbody.innerHTML = filtered.slice(0, 300).map(e => {
             const isAssigned = e.role !== "ignore";
             const rowStyle = isAssigned ? "background: rgba(14, 165, 233, 0.08);" : "";
-            const optionsHtml = ROLE_OPTIONS.map(opt =>
-                `<option value="${opt.value}" ${e.role === opt.value ? "selected" : ""}>${opt.label}</option>`
+            const optionsHtml = ROLE_KEYS.map(rk =>
+                `<option value="${rk}" ${e.role === rk ? "selected" : ""}>${escapeHtml(tr(`entities.role.${rk}`, null, rk))}</option>`
             ).join("");
 
             return `
@@ -177,7 +221,7 @@ window.HaEntitiesModule = (() => {
                     </td>
                     <td>
                         <input type="text" style="width:100%;" value="${escapeHtml(e.group_name || "")}"
-                               placeholder="pl. Hálószoba / Puffer"
+                               placeholder="${grpPlaceholder}"
                                oninput="HaEntitiesModule.onGroupChange(${e._idx}, this.value)">
                     </td>
                 </tr>
@@ -192,7 +236,7 @@ window.HaEntitiesModule = (() => {
             typeof window.EntityGroupingModule.saveAllGrouping === "function";
 
         if (items.length === 0 && !hasGroupingSaver) {
-            showToast("Nincs mentésre váró változtatás.");
+            showToast(tr("entities.list.no_changes", null, "Nincs mentésre váró változtatás."));
             return;
         }
 
@@ -205,7 +249,7 @@ window.HaEntitiesModule = (() => {
             if (res.ok) {
                 dirtyMap = {};
                 if (!hasGroupingSaver) {
-                    showToast(`${items.length} entitás szerepköre elmentve!`);
+                    showToast(tr("entities.list.roles_saved", { count: items.length }, `${items.length} entitás szerepköre elmentve!`));
                     renderTable();
                 }
             }

@@ -1,7 +1,8 @@
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from core_engine.ha_processor import get_telemetry_history, process_live_telemetry
 from web_ui.dashboard.common import load_dashboard_context, safe_float
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter()
 
@@ -37,7 +38,8 @@ def _extract_solcast_hourly(entities: List[Dict[str, Any]]) -> List[Dict[str, An
 
 
 @router.get("/solar")
-def get_dashboard_solar(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any]:
+def get_dashboard_solar(request: Request, hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     live = process_live_telemetry(persist=True)
     ctx = load_dashboard_context()
     by_role = ctx["by_role"]
@@ -148,17 +150,17 @@ def get_dashboard_solar(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any]:
             if bat_cap_kwh > 0 and bat_stored_kwh is not None:
                 rem_to_full_kwh = max(0.0, bat_cap_kwh - float(bat_stored_kwh))
                 bat_eta_hours = round(rem_to_full_kwh / (abs_bw / 1000.0), 1)
-                bat_eta_label = f"Teljes töltésig: ~{bat_eta_hours} óra"
+                bat_eta_label = translate("be.solar.eta_charge", lang, h=bat_eta_hours)
         elif is_discharging and abs_bw > 40:
             bat_mode = "discharging"
             if usable_bat_kwh is not None and usable_bat_kwh > 0.05:
                 bat_eta_hours = round(usable_bat_kwh / (abs_bw / 1000.0), 1)
-                bat_eta_label = f"Tartalék ({min_soc_pct:.0f}%-ig): ~{bat_eta_hours} óra"
+                bat_eta_label = translate("be.solar.eta_reserve", lang, min=f"{min_soc_pct:.0f}", h=bat_eta_hours)
         else:
             bat_mode = "idle"
             if usable_bat_kwh is not None and house_w and float(house_w) > 50:
                 bat_eta_hours = round(usable_bat_kwh / (float(house_w) / 1000.0), 1)
-                bat_eta_label = f"Ház terheléssel: ~{bat_eta_hours} óra"
+                bat_eta_label = translate("be.solar.eta_load", lang, h=bat_eta_hours)
 
     # Kombinált energiatartalék (Akkumulátor + Puffertartály)
     buf_stored_kwh = hyd.get("buffer_stored_kwh")
@@ -175,16 +177,16 @@ def get_dashboard_solar(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any]:
     # 5. Kijelölt villamos és napelemes szenzorok listája
     mapped_sensors: List[Dict[str, Any]] = []
     role_meta = [
-        ("pv_power", "☀️", "PV Teljesítmény"),
-        ("house_load_power", "🏠", "Ház Fogyasztás"),
-        ("grid_power", "⚡", "Hálózati Teljesítmény"),
-        ("battery_power", "🔋", "Akkumulátor Teljesítmény"),
-        ("battery_soc", "📊", "Akkumulátor SoC"),
-        ("hvac_power", "🌡️", "Gépészet / Klíma Fogyasztás"),
-        ("pv_forecast", "🔮", "PV / Solcast Előrejelzés"),
-        ("pv_energy", "📈", "Napelem Energia"),
-        ("grid_energy", "🔌", "Hálózati Energia"),
-        ("battery_energy", "🪫", "Akkumulátor Energia"),
+        ("pv_power", "☀️", translate("be.solar.role.pv_power", lang)),
+        ("house_load_power", "🏠", translate("be.solar.role.house_load_power", lang)),
+        ("grid_power", "⚡", translate("be.solar.role.grid_power", lang)),
+        ("battery_power", "🔋", translate("be.solar.role.battery_power", lang)),
+        ("battery_soc", "📊", translate("be.solar.role.battery_soc", lang)),
+        ("hvac_power", "🌡️", translate("be.solar.role.hvac_power", lang)),
+        ("pv_forecast", "🔮", translate("be.solar.role.pv_forecast", lang)),
+        ("pv_energy", "📈", translate("be.solar.role.pv_energy", lang)),
+        ("grid_energy", "🔌", translate("be.solar.role.grid_energy", lang)),
+        ("battery_energy", "🪫", translate("be.solar.role.battery_energy", lang)),
     ]
     for r_key, icon, r_label in role_meta:
         for item in by_role.get(r_key, []):

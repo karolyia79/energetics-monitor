@@ -7,6 +7,20 @@ window.RoiViewModule = (() => {
 
     const ICON_ROI = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.5a2.5 2.5 0 0 0-5 0c0 2 5 1.5 5 4a2.5 2.5 0 0 1-5 0"/><line x1="12" y1="6" x2="12" y2="7.5"/><line x1="12" y1="16.5" x2="12" y2="18"/></svg>`;
 
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
+    function getUiLocale() {
+        if (window.I18n && typeof window.I18n.getLocale === "function") {
+            return window.I18n.getLocale();
+        }
+        return "hu-HU";
+    }
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -16,9 +30,20 @@ window.RoiViewModule = (() => {
             .replace(/'/g, "&#39;");
     }
 
+    function getUiCur() {
+        return (window.I18n && typeof window.I18n.getCurrency === "function")
+            ? window.I18n.getCurrency()
+            : "Ft";
+    }
+
+    function curUnitDigits(defaultForFt = 1) {
+        const c = getUiCur().toLowerCase();
+        return (c === "ft" || c === "huf" || c === "jpy" || c === "krw") ? defaultForFt : 2;
+    }
+
     function fmtFt(val) {
         if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
-        return `${Math.round(Number(val)).toLocaleString("hu-HU")} Ft`;
+        return `${Math.round(Number(val)).toLocaleString(getUiLocale())} ${getUiCur()}`;
     }
 
     function getAllTopViews() {
@@ -72,6 +97,7 @@ window.RoiViewModule = (() => {
         }
 
         viewEl.style.display = "block";
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(viewEl);
         refresh(focusRecKey);
     }
 
@@ -79,39 +105,39 @@ window.RoiViewModule = (() => {
         return `
             <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
                 <div>
-                    <h1 style="margin:0; font-size:1.35rem; font-weight:600;">💰 Energiaárak, Fűtési Mix & Megtérülés (ROI)</h1>
-                    <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
+                    <h1 style="margin:0; font-size:1.35rem; font-weight:600;" data-i18n="roi.title">💰 Energiaárak, Fűtési Mix & Megtérülés (ROI)</h1>
+                    <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;" data-i18n="roi.subtitle">
                         A valós fa / gáz / klíma / direkt fűtési megoszlás, a téli napelem-elszámolás és a beruházási költségek (anyag + munkadíj) központi beállítása.
                     </div>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule && EnergyCostsViewModule.showEnergyCostsView()">🧾 Energiaköltségek & Rezsi</button>
-                    <button type="button" class="btn btn-secondary" onclick="AnalysisViewModule && AnalysisViewModule.showAnalysisView()">📊 Ugrás az Elemzéshez</button>
-                    <button type="button" class="btn" onclick="RoiViewModule.refresh()">🔄 Frissítés</button>
+                    <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule && EnergyCostsViewModule.showEnergyCostsView()" data-i18n="roi.btn.costs">🧾 Energiaköltségek & Rezsi</button>
+                    <button type="button" class="btn btn-secondary" onclick="AnalysisViewModule && AnalysisViewModule.showAnalysisView()" data-i18n="roi.btn.analysis">📊 Ugrás az Elemzéshez</button>
+                    <button type="button" class="btn" onclick="RoiViewModule.refresh()" data-i18n="roi.btn.refresh">🔄 Frissítés</button>
                 </div>
             </div>
 
             <!-- 4 KPI Kártya -->
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🔥 Súlyozott hasznos hőár</div>
-                    <div id="roi-kpi-unit-price" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— Ft/kWh</div>
-                    <div id="roi-kpi-unit-sub" style="font-size:0.79rem; color:var(--muted);">Fa: — • Gáz: — • Klíma: — • Direkt: —</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="roi.kpi.unit_title">🔥 Súlyozott hasznos hőár</div>
+                    <div id="roi-kpi-unit-price" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">—</div>
+                    <div id="roi-kpi-unit-sub" style="font-size:0.79rem; color:var(--muted);" data-i18n="roi.kpi.unit_sub_init">Fa: — • Gáz: — • Klíma: — • Direkt: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🧾 Becsült éves fűtési költség</div>
-                    <div id="roi-kpi-annual-cost" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— Ft/év</div>
-                    <div id="roi-kpi-annual-sub" style="font-size:0.79rem; color:var(--muted);">Tűzifa: — q • Gáz: — m³ • Villany: — kWh</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="roi.kpi.annual_title">🧾 Becsült éves fűtési költség</div>
+                    <div id="roi-kpi-annual-cost" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">—</div>
+                    <div id="roi-kpi-annual-sub" style="font-size:0.79rem; color:var(--muted);" data-i18n="roi.kpi.annual_sub_init">Tűzifa: — q • Gáz: — m³ • Villany: — kWh</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🛠️ Rögzített beruházási terv</div>
-                    <div id="roi-kpi-total-inv" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">0 Ft</div>
-                    <div id="roi-kpi-total-save" style="font-size:0.79rem; color:var(--muted);">Éves megtakarítás: 0 Ft/év</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="roi.kpi.inv_title">🛠️ Rögzített beruházási terv</div>
+                    <div id="roi-kpi-total-inv" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">0</div>
+                    <div id="roi-kpi-total-save" style="font-size:0.79rem; color:var(--muted);">—</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">⏱️ Átlagos portfólió megtérülés</div>
-                    <div id="roi-kpi-avg-payback" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— év</div>
-                    <div id="roi-kpi-10y-net" style="font-size:0.79rem; color:var(--muted);">10 éves nettó egyenleg: —</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="roi.kpi.payback_title">⏱️ Átlagos portfólió megtérülés</div>
+                    <div id="roi-kpi-avg-payback" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;" data-i18n="roi.kpi.payback_none">— év</div>
+                    <div id="roi-kpi-10y-net" style="font-size:0.79rem; color:var(--muted);" data-i18n="roi.kpi.net10_init">10 éves nettó egyenleg: —</div>
                 </div>
             </div>
 
@@ -119,88 +145,88 @@ window.RoiViewModule = (() => {
             <div class="card" style="margin-bottom:16px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0;">⚙️ 4-ágú Fűtési Megoszlás, PV-elszámolás & Energiaárak</h2>
-                        <div style="font-size:0.77rem; color:var(--muted); margin-top:2px;">
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="roi.sec.mix_title">⚙️ 4-ágú Fűtési Megoszlás, PV-elszámolás & Energiaárak</h2>
+                        <div style="font-size:0.77rem; color:var(--muted); margin-top:2px;" data-i18n-html="roi.sec.mix_sub_html">
                             A gáz-, tűzifa- és villanyárak automatikusan szinkronizálódnak az <strong>Energiaköltségek</strong> rezsi monitorral.
                         </div>
                     </div>
-                    <button type="button" id="roi-save-settings-btn" class="btn" onclick="RoiViewModule.saveSettings()">💾 Beállítások mentése & Újraszámítás</button>
+                    <button type="button" id="roi-save-settings-btn" class="btn" onclick="RoiViewModule.saveSettings()" data-i18n="roi.btn.save_settings">💾 Beállítások mentése & Újraszámítás</button>
                 </div>
 
                 <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Fűtési mix forrása</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.mix_mode">Fűtési mix forrása</label>
                         <select id="roi-mix-mode" onchange="RoiViewModule.updateMixHint()" style="width:100%;">
-                            <option value="auto">Automatikus (HA telemetria alapján)</option>
-                            <option value="manual">Manuális százalék</option>
+                            <option value="auto" data-i18n="roi.opt.mix_auto">Automatikus (HA telemetria alapján)</option>
+                            <option value="manual" data-i18n="roi.opt.mix_manual">Manuális százalék</option>
                         </select>
-                        <div id="roi-auto-mix-status" style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Telemetria arány betöltése...</div>
+                        <div id="roi-auto-mix-status" style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.mix.loading">Telemetria arány betöltése...</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Fatüzelés / puffer fűtési arány (%)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.wood_share">Fatüzelés / puffer fűtési arány (%)</label>
                         <input id="roi-wood-share" type="number" min="0" max="100" step="5" value="75" oninput="RoiViewModule.updateMixHint()" style="width:100%;">
-                        <div id="roi-mix-hint" style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Maradék 20% klíma • 5% direkt villany</div>
+                        <div id="roi-mix-hint" style="font-size:0.74rem; color:var(--muted); margin-top:3px;">—</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Gázkazán / földgáz fűtési arány (%)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.gas_share">Gázkazán / földgáz fűtési arány (%)</label>
                         <input id="roi-gas-share" type="number" min="0" max="100" step="5" value="0" oninput="RoiViewModule.updateMixHint()" style="width:100%;">
-                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Gázkazános háznál külön ágként számol</div>
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.hint.gas_share">Gázkazános háznál külön ágként számol</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Direkt elektromos fűtés arány (SCOP=1, %)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.direct_share">Direkt elektromos fűtés arány (SCOP=1, %)</label>
                         <input id="roi-direct-share" type="number" min="0" max="100" step="1" value="5" oninput="RoiViewModule.updateMixHint()" style="width:100%;">
-                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Konvektor, infrapanel, hősugárzó</div>
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.hint.direct_share">Konvektor, infrapanel, hősugárzó</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Napelem (PV) elszámolás módja</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.pv_mode">Napelem (PV) elszámolás módja</label>
                         <select id="roi-pv-mode" style="width:100%;">
-                            <option value="gross">Bruttó elszámolás (csak téli közvetlen PV)</option>
-                            <option value="net">Szaldó elszámolás (éves egyenleg)</option>
+                            <option value="gross" data-i18n="roi.opt.pv_gross">Bruttó elszámolás (csak téli közvetlen PV)</option>
+                            <option value="net" data-i18n="roi.opt.pv_net">Szaldó elszámolás (éves egyenleg)</option>
                         </select>
-                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Bruttóban a nyári PV nem szépíti a téli fűtést</div>
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.hint.pv_mode">Bruttóban a nyári PV nem szépíti a téli fűtést</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Téli PV fűtési hasznosulás (bruttó, %)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.pv_winter">Téli PV fűtési hasznosulás (bruttó, %)</label>
                         <input id="roi-pv-winter-pct" type="number" min="0" max="60" step="1" value="18" style="width:100%;">
-                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Általában 15–22% esik fűtési szezonra</div>
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.hint.pv_winter">Általában 15–22% esik fűtési szezonra</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Tűzifa ára (Ft / mázsa = 100 kg)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.wood_price">Tűzifa ára (Ft / mázsa = 100 kg)</label>
                         <input id="roi-wood-price" type="number" min="0" step="100" value="5500" style="width:100%;">
-                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Pl. 5 500 Ft/q ≈ 45–55 eFt / erdei m³</div>
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.hint.wood_price">Pl. 5 500 Ft/q ≈ 45–55 eFt / erdei m³</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Tűzifa fűtőérték (kWh / kg)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.wood_lhv">Tűzifa fűtőérték (kWh / kg)</label>
                         <input id="roi-wood-lhv" type="number" min="1.5" max="6" step="0.1" value="4.0" style="width:100%;">
-                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Légszáraz keményfa: ~3,8–4,2 kWh/kg</div>
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.hint.wood_lhv">Légszáraz keményfa: ~3,8–4,2 kWh/kg</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Vegyeskazán + puffer hatásfok (%)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.boiler_eff">Vegyeskazán + puffer hatásfok (%)</label>
                         <input id="roi-boiler-eff" type="number" min="35" max="98" step="1" value="75" style="width:100%;">
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Villamos energia tarifa (Ft / kWh)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.elec_price">Villamos energia tarifa (Ft / kWh)</label>
                         <input id="roi-elec-price" type="number" min="0" step="0.5" value="70.1" style="width:100%;">
-                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;">Rezsicsökk.: 36,9 • Piaci: 70,1 • H-tarifa: ~23,5</div>
+                        <div style="font-size:0.74rem; color:var(--muted); margin-top:3px;" data-i18n="roi.hint.elec_price">Rezsicsökk.: 36,9 • Piaci: 70,1 • H-tarifa: ~23,5</div>
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Klíma / hőszivattyú téli SCOP</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.ac_cop">Klíma / hőszivattyú téli SCOP</label>
                         <input id="roi-ac-cop" type="number" min="1.5" max="6" step="0.1" value="3.2" style="width:100%;">
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">PV visszatáplálási ár (Ft / kWh)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.pv_feedin">PV visszatáplálási ár (Ft / kWh)</label>
                         <input id="roi-pv-feedin" type="number" min="0" step="0.5" value="5.0" style="width:100%;">
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Biomassza primer tényező (e_fa)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.wood_pf">Biomassza primer tényező (e_fa)</label>
                         <input id="roi-wood-pf" type="number" min="0.1" max="2.5" step="0.05" value="0.60" style="width:100%;">
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Villamos energia primer tényező (e_vill)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.elec_pf">Villamos energia primer tényező (e_vill)</label>
                         <input id="roi-elec-pf" type="number" min="0.5" max="4.0" step="0.1" value="2.50" style="width:100%;">
                     </div>
                     <div>
-                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;">Földgáz primer tényező (e_gáz)</label>
+                        <label style="font-size:0.8rem; color:var(--muted); display:block; margin-bottom:4px;" data-i18n="roi.field.gas_pf">Földgáz primer tényező (e_gáz)</label>
                         <input id="roi-gas-pf" type="number" min="0.1" max="3.0" step="0.05" value="1.00" style="width:100%;">
                     </div>
                 </div>
@@ -208,50 +234,50 @@ window.RoiViewModule = (() => {
                 <!-- Földgáz / Gázkazán sávos paraméterek -->
                 <div class="sub-form-panel" style="margin-top:14px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                        <div style="font-size:0.84rem; font-weight:700; color:#fb923c;">🔥 Földgáz / Gázkazán árazás, fűtőérték és kedvezményes keret</div>
+                        <div style="font-size:0.84rem; font-weight:700; color:#fb923c;" data-i18n="roi.gas.panel_title">🔥 Földgáz / Gázkazán árazás, fűtőérték és kedvezményes keret</div>
                         <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:var(--text);">
                             <input id="roi-gas-tier" type="checkbox" checked style="width:auto;">
-                            🇭🇺 Magyar sávos gázkeret aktív (63 645 MJ/év + nagycsaládos)
+                            <span data-i18n="roi.gas.tier_chk">🇭🇺 Magyar sávos gázkeret aktív (63 645 MJ/év + nagycsaládos)</span>
                         </label>
                     </div>
                     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap:10px;">
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Kedvezményes / alap ár (Ft/m³)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.p1">Kedvezményes / alap ár (Ft/m³)</label>
                             <input id="roi-gas-p1" type="number" min="0" step="1" value="102" style="width:100%;">
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Keret feletti (piaci) ár (Ft/m³)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.p2">Keret feletti (piaci) ár (Ft/m³)</label>
                             <input id="roi-gas-p2" type="number" min="0" step="1" value="747" style="width:100%;">
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Éves kedvezményes keret (MJ)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.limit_mj">Éves kedvezményes keret (MJ)</label>
                             <input id="roi-gas-limit-mj" type="number" min="0" step="100" value="63645" style="width:100%;">
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Nagycsaládos gyermekek (db)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.children">Nagycsaládos gyermekek (db)</label>
                             <input id="roi-gas-children" type="number" min="0" max="15" step="1" value="0" style="width:100%;">
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Számla átváltás (MJ/m³)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.mj_m3">Számla átváltás (MJ/m³)</label>
                             <input id="roi-gas-mj-m3" type="number" min="15" max="60" step="0.1" value="34.0" oninput="RoiViewModule.onGasMjChanged()" style="width:100%;">
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Fűtőérték alapja (Hu / Hs)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.basis">Fűtőérték alapja (Hu / Hs)</label>
                             <select id="roi-gas-basis" style="width:100%;">
-                                <option value="lhv">Alsó fűtőérték (Hu)</option>
-                                <option value="hhv">Felső fűtőérték (Hs)</option>
+                                <option value="lhv" data-i18n="roi.gas.basis_lhv">Alsó fűtőérték (Hu)</option>
+                                <option value="hhv" data-i18n="roi.gas.basis_hhv">Felső fűtőérték (Hs)</option>
                             </select>
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Fűtőérték (kWh/m³)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.cal_kwh">Fűtőérték (kWh/m³)</label>
                             <input id="roi-gas-cal-kwh" type="number" min="4" max="20" step="0.01" value="9.44" style="width:100%;">
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Gázkazán hatásfoka (%)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.eff">Gázkazán hatásfoka (%)</label>
                             <input id="roi-gas-eff" type="number" min="35" max="110" step="0.5" value="92" style="width:100%;">
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;">Nem fűtési gáz (HMV+főzés, m³/nap)</label>
+                            <label style="font-size:0.75rem; color:var(--muted); display:block; margin-bottom:3px;" data-i18n="roi.gas.nonheat">Nem fűtési gáz (HMV+főzés, m³/nap)</label>
                             <input id="roi-gas-nonheat" type="number" min="0" step="0.1" value="0" style="width:100%;">
                         </div>
                     </div>
@@ -262,27 +288,27 @@ window.RoiViewModule = (() => {
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0;">🧮 Beruházási Költségek & Megtérülési Táblázat</h2>
-                        <div style="font-size:0.8rem; color:var(--muted); margin-top:2px;">
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="roi.inv.title">🧮 Beruházási Költségek & Megtérülési Táblázat</h2>
+                        <div style="font-size:0.8rem; color:var(--muted); margin-top:2px;" data-i18n="roi.inv.sub">
                             Saját kivitelezésnél hagyd a Munkadíj mezőt 0-n. Az Elemzés fül kártyái automatikusan átveszik ezeket az összegeket.
                         </div>
                     </div>
-                    <button type="button" id="roi-save-inv-btn" class="btn" onclick="RoiViewModule.saveAllInvestments()">💾 Összes költség mentése</button>
+                    <button type="button" id="roi-save-inv-btn" class="btn" onclick="RoiViewModule.saveAllInvestments()" data-i18n="roi.inv.btn_save">💾 Összes költség mentése</button>
                 </div>
 
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:8px;">Fejlesztési elem</th>
-                                <th style="padding:8px;">Éves megtakarítás</th>
-                                <th style="padding:8px; min-width:115px;">Anyagár (Ft)</th>
-                                <th style="padding:8px; min-width:115px;">Munkadíj (Ft)</th>
-                                <th style="padding:8px; min-width:110px;">Támogatás (Ft)</th>
-                                <th style="padding:8px;">Nettó beruházás</th>
-                                <th style="padding:8px;">Megtérülés</th>
-                                <th style="padding:8px;">10 éves egyenleg</th>
-                                <th style="padding:8px; min-width:140px;">Megjegyzés</th>
+                                <th style="padding:8px;" data-i18n="roi.inv.col_item">Fejlesztési elem</th>
+                                <th style="padding:8px;" data-i18n="roi.inv.col_save">Éves megtakarítás</th>
+                                <th style="padding:8px; min-width:115px;" data-i18n="roi.inv.col_mat">Anyagár (Ft)</th>
+                                <th style="padding:8px; min-width:115px;" data-i18n="roi.inv.col_lab">Munkadíj (Ft)</th>
+                                <th style="padding:8px; min-width:110px;" data-i18n="roi.inv.col_sub">Támogatás (Ft)</th>
+                                <th style="padding:8px;" data-i18n="roi.inv.col_net">Nettó beruházás</th>
+                                <th style="padding:8px;" data-i18n="roi.inv.col_payback">Megtérülés</th>
+                                <th style="padding:8px;" data-i18n="roi.inv.col_net10">10 éves egyenleg</th>
+                                <th style="padding:8px; min-width:140px;" data-i18n="roi.inv.col_note">Megjegyzés</th>
                             </tr>
                         </thead>
                         <tbody id="roi-investments-tbody"></tbody>
@@ -327,29 +353,29 @@ window.RoiViewModule = (() => {
             if (dEl) dEl.style.opacity = dim;
 
             if (sumWgd > 100) {
-                hint.innerHTML = `<span style="color:#fbbf24;">Összeg ${Math.round(sumWgd)}% — mentéskor arányosan 100%-ra skálázódik</span>`;
+                hint.innerHTML = tr("roi.mix.over100_html", { sum: Math.round(sumWgd) }, `<span style="color:#fbbf24;">Összeg ${Math.round(sumWgd)}% — mentéskor arányosan 100%-ra skálázódik</span>`);
             } else {
                 hint.textContent = mode === "auto"
-                    ? `Tartalék manuális: ${Math.round(w)}% fa / ${Math.round(g)}% gáz / ${Math.round(ac)}% klíma / ${Math.round(d)}% direkt`
-                    : `Klíma: ${Math.round(ac)}% • Gáz: ${Math.round(g)}% • Direkt: ${Math.round(d)}%`;
+                    ? tr("roi.mix.fallback_hint", { w: Math.round(w), g: Math.round(g), ac: Math.round(ac), d: Math.round(d) }, `Tartalék manuális: ${Math.round(w)}% fa / ${Math.round(g)}% gáz / ${Math.round(ac)}% klíma / ${Math.round(d)}% direkt`)
+                    : tr("roi.mix.manual_hint", { ac: Math.round(ac), g: Math.round(g), d: Math.round(d) }, `Klíma: ${Math.round(ac)}% • Gáz: ${Math.round(g)}% • Direkt: ${Math.round(d)}%`);
             }
 
             if (autoStatus) {
                 if (!lastTelemetryMix || !lastTelemetryMix.total_heat_kwh) {
-                    autoStatus.textContent = "Még nincs elég fűtési minta — tartalék manuális arány aktív";
+                    autoStatus.textContent = tr("roi.mix.no_samples", null, "Még nincs elég fűtési minta — tartalék manuális arány aktív");
                 } else if (isAutoValid) {
                     const wPct = lastTelemetryMix.measured_wood_share_pct ?? 0;
                     const gPct = lastTelemetryMix.measured_gas_share_pct ?? 0;
                     const acPct = lastTelemetryMix.measured_ac_share_pct ?? 0;
                     const dirPct = lastTelemetryMix.measured_direct_share_pct ?? 0;
                     const parts = [];
-                    if (wPct > 0) parts.push(`${wPct}% fa`);
-                    if (gPct > 0) parts.push(`${gPct}% gáz`);
-                    if (acPct > 0) parts.push(`${acPct}% klíma`);
-                    if (dirPct > 0) parts.push(`${dirPct}% direkt`);
-                    autoStatus.innerHTML = `<span style="color:#4ade80;">Mért (${lastTelemetryMix.hours_sampled} óra): <strong>${parts.join(" / ") || "0%"}</strong></span>`;
+                    if (wPct > 0) parts.push(`${wPct}% ${tr("roi.lbl.wood", null, "fa").toLowerCase()}`);
+                    if (gPct > 0) parts.push(`${gPct}% ${tr("roi.lbl.gas", null, "gáz").toLowerCase()}`);
+                    if (acPct > 0) parts.push(`${acPct}% ${tr("roi.lbl.ac", null, "klíma").toLowerCase()}`);
+                    if (dirPct > 0) parts.push(`${dirPct}% ${tr("roi.lbl.direct", null, "direkt").toLowerCase()}`);
+                    autoStatus.innerHTML = tr("roi.mix.measured_html", { hrs: lastTelemetryMix.hours_sampled, parts: esc(parts.join(" / ") || "0%") }, `<span style="color:#4ade80;">Mért (${lastTelemetryMix.hours_sampled} óra): <strong>${esc(parts.join(" / ") || "0%")}</strong></span>`);
                 } else {
-                    autoStatus.textContent = `Gyűjtés alatt (${lastTelemetryMix.hours_sampled} óra, ${lastTelemetryMix.total_heat_kwh} kWh) — min. 24 óra és 20 kWh kell`;
+                    autoStatus.textContent = tr("roi.mix.collecting", { hrs: lastTelemetryMix.hours_sampled, kwh: lastTelemetryMix.total_heat_kwh }, `Gyűjtés alatt (${lastTelemetryMix.hours_sampled} óra, ${lastTelemetryMix.total_heat_kwh} kWh) — min. 24 óra és 20 kWh kell`);
                 }
             }
         } catch (err) {
@@ -363,6 +389,12 @@ window.RoiViewModule = (() => {
 
         let totalNetInv = 0;
         let totalAnnualSave = 0;
+        const loc = getUiLocale();
+        const notePh = esc(tr("roi.inv.note_ph", null, "pl. saját kivitelezés"));
+        const enterPriceLbl = esc(tr("roi.inv.enter_price", null, "Add meg az árat"));
+        const noLossLbl = esc(tr("roi.inv.no_active_loss", null, "Nincs aktív veszteség"));
+        const activeBadgeLbl = esc(tr("roi.inv.badge_active", null, "Aktív javaslat"));
+        const okBadgeLbl = esc(tr("roi.inv.badge_ok", null, "Rendben / tartalék"));
 
         tbody.innerHTML = rows.map((r) => {
             const mat = Math.round(Number(r.material_cost_ft || 0));
@@ -377,22 +409,22 @@ window.RoiViewModule = (() => {
                 totalAnnualSave += saveFt;
             }
 
-            let paybackHtml = `<span style="color:var(--muted);">Add meg az árat</span>`;
+            let paybackHtml = `<span style="color:var(--muted);">${enterPriceLbl}</span>`;
             let tenYHtml = `<span style="color:var(--muted);">—</span>`;
             if (net > 0 && saveFt > 0) {
                 const yrs = net / saveFt;
                 const col = yrs <= 5 ? "#4ade80" : (yrs <= 10 ? "#fbbf24" : "#f87171");
-                paybackHtml = `<strong style="color:${col};">${yrs.toFixed(1)} év</strong>`;
+                paybackHtml = `<strong style="color:${col};">${esc(tr("roi.kpi.payback_unit", { yrs: yrs.toFixed(1) }, `${yrs.toFixed(1)} év`))}</strong>`;
                 const tenY = Math.round(saveFt * 10 - net);
                 const tCol = tenY >= 0 ? "#4ade80" : "#f87171";
                 tenYHtml = `<strong style="color:${tCol};">${tenY >= 0 ? "+" : ""}${fmtFt(tenY)}</strong>`;
             } else if (net > 0 && saveFt <= 0) {
-                paybackHtml = `<span style="color:var(--muted);">Nincs aktív veszteség</span>`;
+                paybackHtml = `<span style="color:var(--muted);">${noLossLbl}</span>`;
             }
 
             const statusBadge = r.is_active
-                ? `<span class="badge" style="font-size:0.68rem; background:rgba(3,169,244,0.16); color:#38bdf8; margin-left:6px;">Aktív javaslat</span>`
-                : `<span class="badge" style="font-size:0.68rem; opacity:0.65; margin-left:6px;">Rendben / tartalék</span>`;
+                ? `<span class="badge" style="font-size:0.68rem; background:rgba(3,169,244,0.16); color:#38bdf8; margin-left:6px;">${activeBadgeLbl}</span>`
+                : `<span class="badge" style="font-size:0.68rem; opacity:0.65; margin-left:6px;">${okBadgeLbl}</span>`;
 
             const highlightStyle = focusRecKey && focusRecKey === r.rec_key
                 ? "background:rgba(3,169,244,0.12); outline:1px solid rgba(3,169,244,0.5);"
@@ -405,7 +437,7 @@ window.RoiViewModule = (() => {
                         <div style="font-size:0.73rem; color:var(--muted);">${esc(r.category)}</div>
                     </td>
                     <td style="padding:8px; white-space:nowrap;">
-                        ${saveKwh > 0 ? `<div style="font-weight:700; color:#4ade80;">${fmtFt(saveFt)}/év</div><div style="font-size:0.73rem; color:var(--muted);">~${saveKwh.toLocaleString("hu-HU")} kWh/év</div>` : `<span style="color:var(--muted);">—</span>`}
+                        ${saveKwh > 0 ? `<div style="font-weight:700; color:#4ade80;">${fmtFt(saveFt)}</div><div style="font-size:0.73rem; color:var(--muted);">~${saveKwh.toLocaleString(loc)} kWh</div>` : `<span style="color:var(--muted);">—</span>`}
                     </td>
                     <td style="padding:8px;">
                         <input type="number" min="0" step="5000" data-field="material" value="${mat}" style="width:100%; padding:5px 7px;">
@@ -420,22 +452,22 @@ window.RoiViewModule = (() => {
                     <td style="padding:8px; white-space:nowrap;">${paybackHtml}</td>
                     <td style="padding:8px; white-space:nowrap;">${tenYHtml}</td>
                     <td style="padding:8px;">
-                        <input type="text" data-field="note" value="${esc(r.note || "")}" placeholder="pl. saját kivitelezés" style="width:100%; padding:5px 7px;">
+                        <input type="text" data-field="note" value="${esc(r.note || "")}" placeholder="${notePh}" style="width:100%; padding:5px 7px;">
                     </td>
                 </tr>
             `;
         }).join("");
 
         document.getElementById("roi-kpi-total-inv").textContent = fmtFt(totalNetInv);
-        document.getElementById("roi-kpi-total-save").textContent = `Éves megtakarítás: ${fmtFt(totalAnnualSave)}/év`;
+        document.getElementById("roi-kpi-total-save").textContent = tr("roi.kpi.inv_save", { val: fmtFt(totalAnnualSave) }, `Éves megtakarítás: ${fmtFt(totalAnnualSave)}/év`);
         if (totalNetInv > 0 && totalAnnualSave > 0) {
             const avgYrs = totalNetInv / totalAnnualSave;
             const net10 = Math.round(totalAnnualSave * 10 - totalNetInv);
-            document.getElementById("roi-kpi-avg-payback").textContent = `${avgYrs.toFixed(1)} év`;
-            document.getElementById("roi-kpi-10y-net").textContent = `10 éves nettó: ${net10 >= 0 ? "+" : ""}${fmtFt(net10)}`;
+            document.getElementById("roi-kpi-avg-payback").textContent = tr("roi.kpi.payback_unit", { yrs: avgYrs.toFixed(1) }, `${avgYrs.toFixed(1)} év`);
+            document.getElementById("roi-kpi-10y-net").textContent = tr("roi.kpi.net10_val", { sign: net10 >= 0 ? "+" : "", val: fmtFt(net10) }, `10 éves nettó: ${net10 >= 0 ? "+" : ""}${fmtFt(net10)}`);
         } else {
-            document.getElementById("roi-kpi-avg-payback").textContent = "— év";
-            document.getElementById("roi-kpi-10y-net").textContent = "Adj meg beruházási összegeket alább";
+            document.getElementById("roi-kpi-avg-payback").textContent = tr("roi.kpi.payback_none", null, "— év");
+            document.getElementById("roi-kpi-10y-net").textContent = tr("roi.kpi.net10_hint", null, "Adj meg beruházási összegeket alább");
         }
 
         if (focusRecKey) {
@@ -507,29 +539,36 @@ window.RoiViewModule = (() => {
 
             updateMixHint();
 
+            const lblWood = tr("roi.lbl.wood", null, "Fa");
+            const lblGas = tr("roi.lbl.gas", null, "Gáz");
+            const lblAc = tr("roi.lbl.ac", null, "Klíma");
+            const lblDir = tr("roi.lbl.direct", null, "Direkt");
+            const lblElec = tr("roi.lbl.elec", null, "Villany");
+
+            const curSym = getUiCur();
             document.getElementById("roi-kpi-unit-price").textContent =
-                econ.blended_ft_per_kwh !== undefined ? `${Number(econ.blended_ft_per_kwh).toFixed(1)} Ft/kWh` : "— Ft/kWh";
+                econ.blended_ft_per_kwh !== undefined ? `${Number(econ.blended_ft_per_kwh).toFixed(curUnitDigits(1))} ${curSym}/kWh` : `— ${curSym}/kWh`;
             const unitParts = [];
-            if ((econ.wood_share_pct || 0) > 0 || (econ.wood_heat_kwh || 0) > 0) unitParts.push(`Fa: ${econ.wood_ft_per_kwh ?? "—"}`);
-            if ((econ.gas_share_pct || 0) > 0 || (econ.gas_heat_kwh || 0) > 0) unitParts.push(`Gáz: ${econ.gas_ft_per_kwh ?? "—"}`);
-            if ((econ.ac_share_pct || 0) > 0 || (econ.ac_heat_kwh || 0) > 0) unitParts.push(`Klíma: ${econ.ac_effective_ft_per_kwh ?? "—"}`);
-            if ((econ.direct_elec_share_pct || 0) > 0 || (econ.direct_heat_kwh || 0) > 0) unitParts.push(`Direkt: ${econ.direct_effective_ft_per_kwh ?? "—"}`);
+            if ((econ.wood_share_pct || 0) > 0 || (econ.wood_heat_kwh || 0) > 0) unitParts.push(`${lblWood}: ${econ.wood_ft_per_kwh ?? "—"}`);
+            if ((econ.gas_share_pct || 0) > 0 || (econ.gas_heat_kwh || 0) > 0) unitParts.push(`${lblGas}: ${econ.gas_ft_per_kwh ?? "—"}`);
+            if ((econ.ac_share_pct || 0) > 0 || (econ.ac_heat_kwh || 0) > 0) unitParts.push(`${lblAc}: ${econ.ac_effective_ft_per_kwh ?? "—"}`);
+            if ((econ.direct_elec_share_pct || 0) > 0 || (econ.direct_heat_kwh || 0) > 0) unitParts.push(`${lblDir}: ${econ.direct_effective_ft_per_kwh ?? "—"}`);
             document.getElementById("roi-kpi-unit-sub").textContent = unitParts.length > 0
-                ? `${unitParts.join(" • ")} Ft/kWh`
-                : `Fa: ${econ.wood_ft_per_kwh ?? "—"} • Gáz: ${econ.gas_ft_per_kwh ?? "—"} • Klíma: ${econ.ac_effective_ft_per_kwh ?? "—"} Ft/kWh`;
+                ? `${unitParts.join(" • ")} ${curSym}/kWh`
+                : `${lblWood}: ${econ.wood_ft_per_kwh ?? "—"} • ${lblGas}: ${econ.gas_ft_per_kwh ?? "—"} • ${lblAc}: ${econ.ac_effective_ft_per_kwh ?? "—"} ${curSym}/kWh`;
 
             document.getElementById("roi-kpi-annual-cost").textContent =
-                econ.annual_heating_cost_ft !== undefined ? `${fmtFt(econ.annual_heating_cost_ft)}/év` : "— Ft/év";
+                econ.annual_heating_cost_ft !== undefined ? `${fmtFt(econ.annual_heating_cost_ft)}` : "—";
             const gridElecTot = Math.round((Number(econ.grid_ac_elec_kwh) || 0) + (Number(econ.grid_direct_elec_kwh) || 0));
             const annualParts = [];
-            if ((econ.wood_quintals_y || 0) > 0) annualParts.push(`Fa: ~${econ.wood_quintals_y} q (${fmtFt(econ.annual_wood_cost_ft || 0)})`);
-            if ((econ.gas_heating_m3 || 0) > 0) annualParts.push(`Gáz: ~${econ.gas_heating_m3} m³ (${fmtFt(econ.annual_gas_cost_ft || 0)})`);
+            if ((econ.wood_quintals_y || 0) > 0) annualParts.push(`${lblWood}: ~${econ.wood_quintals_y} q (${fmtFt(econ.annual_wood_cost_ft || 0)})`);
+            if ((econ.gas_heating_m3 || 0) > 0) annualParts.push(`${lblGas}: ~${econ.gas_heating_m3} m³ (${fmtFt(econ.annual_gas_cost_ft || 0)})`);
             if (gridElecTot > 0 || (econ.pv_used_heating_elec_kwh || 0) > 0) {
-                annualParts.push(`Villany: ${gridElecTot} kWh (PV: ${econ.pv_used_heating_elec_kwh ?? 0} kWh)`);
+                annualParts.push(`${lblElec}: ${gridElecTot} kWh (PV: ${econ.pv_used_heating_elec_kwh ?? 0} kWh)`);
             }
             document.getElementById("roi-kpi-annual-sub").textContent = annualParts.length > 0
                 ? annualParts.join(" • ")
-                : "Nincs számított fűtési hőigény";
+                : tr("roi.kpi.annual_no_demand", null, "Nincs számított fűtési hőigény");
 
             const rows = [];
             const seen = new Set();
@@ -616,7 +655,7 @@ window.RoiViewModule = (() => {
             });
             if (res.ok) {
                 if (typeof showToast === "function") {
-                    showToast("✅ Energiaárak, 4-ágú fűtési mix és PV-elszámolás elmentve.");
+                    showToast(tr("roi.toast.settings_saved", null, "✅ Energiaárak, 4-ágú fűtési mix és PV-elszámolás elmentve."));
                 }
                 await refresh();
             }
@@ -633,16 +672,16 @@ window.RoiViewModule = (() => {
 
         try {
             const items = [];
-            tbody.querySelectorAll("tr[data-roi-row]").forEach((tr) => {
-                const key = tr.getAttribute("data-roi-row");
+            tbody.querySelectorAll("tr[data-roi-row]").forEach((trEl) => {
+                const key = trEl.getAttribute("data-roi-row");
                 const meta = lastCatalogRows.find((x) => x.rec_key === key) || {};
                 items.push({
                     rec_key: key,
                     label: meta.label || key,
-                    material_cost_ft: Number(tr.querySelector("input[data-field='material']").value) || 0,
-                    labor_cost_ft: Number(tr.querySelector("input[data-field='labor']").value) || 0,
-                    subsidy_ft: Number(tr.querySelector("input[data-field='subsidy']").value) || 0,
-                    note: (tr.querySelector("input[data-field='note']").value || "").trim(),
+                    material_cost_ft: Number(trEl.querySelector("input[data-field='material']").value) || 0,
+                    labor_cost_ft: Number(trEl.querySelector("input[data-field='labor']").value) || 0,
+                    subsidy_ft: Number(trEl.querySelector("input[data-field='subsidy']").value) || 0,
+                    note: (trEl.querySelector("input[data-field='note']").value || "").trim(),
                 });
             });
 
@@ -653,7 +692,7 @@ window.RoiViewModule = (() => {
             });
             if (res.ok) {
                 if (typeof showToast === "function") {
-                    showToast("✅ Beruházási költségek elmentve és megtérülés újraszámolva.");
+                    showToast(tr("roi.toast.inv_saved", null, "✅ Beruházási költségek elmentve és megtérülés újraszámolva."));
                 }
                 await refresh();
             }
@@ -678,6 +717,7 @@ window.RoiViewModule = (() => {
             viewEl.style.display = "none";
             viewEl.innerHTML = buildSkeletonHtml();
             workspace.appendChild(viewEl);
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(viewEl);
         }
 
         navBtnEl = document.getElementById("nav-btn-roi");
@@ -687,7 +727,7 @@ window.RoiViewModule = (() => {
             navBtnEl.id = "nav-btn-roi";
             navBtnEl.className = "btn btn-secondary";
             navBtnEl.dataset.haViewKey = "roi";
-            navBtnEl.innerHTML = `<span class="ha-nav-icon">${ICON_ROI}</span><span>Megtérülés</span>`;
+            navBtnEl.innerHTML = `<span class="ha-nav-icon">${ICON_ROI}</span><span class="ha-nav-label">${esc(tr("nav.roi", null, "Megtérülés (ROI)"))}</span>`;
             navBtnEl.addEventListener("click", (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -714,6 +754,19 @@ window.RoiViewModule = (() => {
                 }
             });
         }
+
+        window.addEventListener("ea-lang-changed", () => {
+            if (navBtnEl) {
+                const lbl = navBtnEl.querySelector(".ha-nav-label");
+                if (lbl) lbl.textContent = tr("nav.roi", null, "Megtérülés (ROI)");
+            }
+            if (viewEl && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(viewEl);
+            }
+            if (viewEl && viewEl.style.display !== "none") {
+                refresh();
+            }
+        });
     }
 
     function init() {

@@ -13,6 +13,8 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from web_ui.i18n import get_currency, translate
+
 logger = logging.getLogger("energy_analyzer.mqtt_publisher")
 
 try:
@@ -211,6 +213,37 @@ TOPIC_DEFS: List[Dict[str, Any]] = [
 ]
 
 TOPIC_MAP: Dict[str, Dict[str, Any]] = {t["key"]: t for t in TOPIC_DEFS}
+
+
+def get_localized_group_meta() -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for g_key, meta in GROUP_META.items():
+        m = dict(meta)
+        m["label"] = translate(f"ce.mqtt.grp.{g_key}.lbl", default=meta["label"])
+        m["description"] = translate(f"ce.mqtt.grp.{g_key}.desc", default=meta["description"])
+        out[g_key] = m
+    return out
+
+
+def _resolve_topic_unit(tdef: Dict[str, Any]) -> Optional[str]:
+    unit = tdef.get("unit")
+    if not unit:
+        return unit
+    if unit == "Ft":
+        return get_currency()
+    if unit == "Ft/h":
+        return f"{get_currency()}/h"
+    return unit
+
+
+def get_localized_topic_defs() -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for t in TOPIC_DEFS:
+        item = dict(t)
+        item["name"] = translate(f"ce.mqtt.top.{t['key']}", default=t["name"])
+        item["unit"] = _resolve_topic_unit(t)
+        out.append(item)
+    return out
 
 
 def _read_app_version() -> str:
@@ -454,23 +487,23 @@ def save_mqtt_config(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     entity_prefix = str(payload.get("entity_prefix") or prev["entity_prefix"]).strip().lower()
     if not PREFIX_RE.match(entity_prefix):
-        raise ValueError("Az entitás előtag csak kisbetűt, számot és alulvonást tartalmazhat (pl. energetics_monitor).")
+        raise ValueError(translate("ce.mqtt.err.prefix"))
 
     discovery_prefix = str(payload.get("discovery_prefix") or prev["discovery_prefix"]).strip()
     if not DISCOVERY_PREFIX_RE.match(discovery_prefix):
-        raise ValueError("A Discovery prefix csak betűt, számot, kötőjelet és alulvonást tartalmazhat (pl. homeassistant).")
+        raise ValueError(translate("ce.mqtt.err.disc_prefix"))
 
     broker_host = str(payload.get("broker_host") if payload.get("broker_host") is not None else prev["broker_host"]).strip()
     try:
         broker_port = int(payload.get("broker_port") if payload.get("broker_port") is not None else prev["broker_port"])
     except (TypeError, ValueError):
-        raise ValueError("Érvénytelen MQTT portszám.")
+        raise ValueError(translate("ce.mqtt.err.port_invalid"))
     if broker_port < 1 or broker_port > 65535:
-        raise ValueError("Az MQTT port 1 és 65535 között lehet.")
+        raise ValueError(translate("ce.mqtt.err.port_range"))
 
     enabled = bool(payload.get("enabled", prev["enabled"]))
     if enabled and not broker_host:
-        raise ValueError("A publikálás engedélyezéséhez add meg az MQTT bróker címét (IP vagy hosztnév).")
+        raise ValueError(translate("ce.mqtt.err.no_broker_enable"))
 
     username = str(payload.get("username") if payload.get("username") is not None else prev["username"]).strip()
     clear_password = bool(payload.get("clear_password", False))
@@ -616,21 +649,21 @@ def compute_next_due_str(
 ) -> str:
     mode = eff_sched.get("mode", "disabled")
     if mode == "disabled":
-        return "Kikapcsolva"
+        return translate("ce.mqtt.due.disabled")
 
     last_epoch = float((last_info or {}).get("ts_epoch") or 0.0)
     last_date = str((last_info or {}).get("date") or "")
 
     if last_epoch <= 0.0 and publish_on_enable:
-        return "Következő ciklusban"
+        return translate("ce.mqtt.due.next_cycle")
 
     if mode == "interval":
         interval_sec = max(30, int(eff_sched.get("interval_sec") or 60))
         if last_epoch <= 0.0:
-            return "Következő ciklusban"
+            return translate("ce.mqtt.due.next_cycle")
         nxt = datetime.fromtimestamp(last_epoch + interval_sec)
         if nxt <= now_dt:
-            return "Esedékes most"
+            return translate("ce.mqtt.due.now")
         return nxt.strftime("%Y-%m-%d %H:%M:%S")
 
     if mode == "daily_time":
@@ -643,7 +676,7 @@ def compute_next_due_str(
         if last_date == today_str:
             target = target + timedelta(days=1)
         elif now_dt >= target:
-            return "Esedékes most"
+            return translate("ce.mqtt.due.now")
         return target.strftime("%Y-%m-%d %H:%M")
 
     return "—"
@@ -1403,7 +1436,7 @@ class MqttPublisherService:
         prefix = cfg["entity_prefix"]
         uid = f"{prefix}_{tdef['key']}"
         payload: Dict[str, Any] = {
-            "name": tdef["name"],
+            "name": translate(f"ce.mqtt.top.{tdef['key']}", default=tdef["name"]),
             "unique_id": uid,
             "default_entity_id": f"{tdef['component']}.{uid}",
             "state_topic": self._state_topic(cfg, tdef),
@@ -1419,8 +1452,9 @@ class MqttPublisherService:
                 "sw_version": _read_app_version(),
             },
         }
-        if tdef.get("unit"):
-            payload["unit_of_measurement"] = tdef["unit"]
+        eff_unit = _resolve_topic_unit(tdef)
+        if eff_unit:
+            payload["unit_of_measurement"] = eff_unit
         if tdef.get("device_class"):
             payload["device_class"] = tdef["device_class"]
         if tdef.get("state_class"):
@@ -1434,10 +1468,10 @@ class MqttPublisherService:
 
     def _ensure_connected(self, cfg: Dict[str, Any]) -> bool:
         if not PAHO_AVAILABLE:
-            self._record_event("ERROR", "A paho-mqtt csomag nincs telepítve (pip install paho-mqtt).")
+            self._record_event("ERROR", translate("ce.mqtt.err.no_paho"))
             return False
         if not cfg.get("broker_host"):
-            self._record_event("WARN", "Nincs megadva MQTT bróker cím.")
+            self._record_event("WARN", translate("ce.mqtt.err.no_broker"))
             return False
 
         sig = (
@@ -1480,7 +1514,7 @@ class MqttPublisherService:
                         pass
                 else:
                     self._connected = False
-                    connect_err["msg"] = f"MQTT csatlakozási kód: {rc}"
+                    connect_err["msg"] = translate("ce.mqtt.err.rc", rc=rc)
                 connect_evt.set()
 
             def _on_disconnect(*args: Any, **kwargs: Any) -> None:
@@ -1496,7 +1530,7 @@ class MqttPublisherService:
             connect_evt.wait(timeout=5.0)
 
             if not self._connected:
-                err_msg = connect_err.get("msg") or f"Időtúllépés az MQTT brókerhez csatlakozáskor ({cfg['broker_host']}:{cfg['broker_port']}, 5 mp)."
+                err_msg = connect_err.get("msg") or translate("ce.mqtt.err.timeout", host=cfg["broker_host"], port=cfg["broker_port"])
                 self._record_event("ERROR", err_msg)
                 try:
                     client.loop_stop()
@@ -1511,7 +1545,7 @@ class MqttPublisherService:
             return True
         except Exception as exc:
             self._connected = False
-            self._record_event("ERROR", f"Kapcsolódási hiba ({cfg['broker_host']}:{cfg['broker_port']}): {exc}")
+            self._record_event("ERROR", translate("ce.mqtt.err.conn", host=cfg["broker_host"], port=cfg["broker_port"], err=exc))
             return False
 
     def _disconnect_locked(self) -> None:
@@ -1559,7 +1593,7 @@ class MqttPublisherService:
 
     def test_connection(self, override_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if not PAHO_AVAILABLE:
-            return {"ok": False, "message": "A paho-mqtt Python csomag nincs telepítve. Telepítsd: pip install paho-mqtt"}
+            return {"ok": False, "message": translate("ce.mqtt.err.no_paho")}
 
         stored = load_mqtt_config(include_secret=True)
         ov = override_cfg or {}
@@ -1567,9 +1601,9 @@ class MqttPublisherService:
         try:
             port = int(ov.get("broker_port") if ov.get("broker_port") is not None else stored["broker_port"])
         except (TypeError, ValueError):
-            return {"ok": False, "message": "Érvénytelen portszám."}
+            return {"ok": False, "message": translate("ce.mqtt.err.port_invalid")}
         if not host:
-            return {"ok": False, "message": "Add meg az MQTT bróker címét (host/IP)!"}
+            return {"ok": False, "message": translate("ce.mqtt.err.no_host")}
 
         user = str(ov.get("username") if ov.get("username") is not None else stored["username"]).strip()
         clear_pwd = bool(ov.get("clear_password", False))
@@ -1590,13 +1624,13 @@ class MqttPublisherService:
                 c.tls_set()
 
             evt = threading.Event()
-            res_holder: Dict[str, Any] = {"ok": False, "msg": "Időtúllépés (5 mp)"}
+            res_holder: Dict[str, Any] = {"ok": False, "msg": translate("ce.mqtt.err.timeout_short")}
 
             def _on_c(*args: Any, **kwargs: Any) -> None:
                 rc = args[3] if len(args) >= 4 else 0
                 ok = (rc == 0) or (getattr(rc, "is_failure", False) is False and str(rc) in ("0", "Success"))
                 res_holder["ok"] = ok
-                res_holder["msg"] = "Sikeres csatlakozás az MQTT brókerhez!" if ok else f"Bróker elutasította a kapcsolatot (kód: {rc})"
+                res_holder["msg"] = translate("ce.mqtt.test.ok") if ok else translate("ce.mqtt.test.rejected", rc=rc)
                 evt.set()
 
             c.on_connect = _on_c
@@ -1607,20 +1641,21 @@ class MqttPublisherService:
             c.disconnect()
             return {"ok": bool(res_holder["ok"]), "message": res_holder["msg"]}
         except Exception as exc:
-            return {"ok": False, "message": f"Kapcsolódási hiba: {exc}"}
+            return {"ok": False, "message": translate("ce.mqtt.err.conn_short", err=exc)}
 
     def clear_all_discovery(self) -> Dict[str, Any]:
         with self._lock:
             cfg = load_mqtt_config(include_secret=True)
             if not self._ensure_connected(cfg):
-                return {"ok": False, "message": self._last_error or "Nem sikerült csatlakozni a brókerhez."}
+                return {"ok": False, "message": self._last_error or translate("ce.mqtt.err.connect_failed")}
             cleared = 0
             for tdef in TOPIC_DEFS:
                 self._client.publish(self._discovery_topic(cfg, tdef), payload="", qos=1, retain=True)
                 cleared += 1
             self._published_discovery_keys = set()
-            self._record_event("INFO", f"{cleared} MQTT Discovery entitás eltávolítva a brókerről.")
-            return {"ok": True, "cleared": cleared, "message": f"{cleared} MQTT Discovery entitás eltávolítva a brókerről."}
+            msg_clr = translate("ce.mqtt.cleared", n=cleared)
+            self._record_event("INFO", msg_clr)
+            return {"ok": True, "cleared": cleared, "message": msg_clr}
 
     def publish_topics(
         self,
@@ -1634,14 +1669,14 @@ class MqttPublisherService:
                 return {"ok": True, "published": [], "skipped_disabled": True}
 
             if not cfg["broker_host"]:
-                return {"ok": False, "published": [], "message": "Nincs beállítva MQTT bróker cím."}
+                return {"ok": False, "published": [], "message": translate("ce.mqtt.err.no_broker")}
 
             now_dt = datetime.now()
             last_sent = dict(cfg.get("last_sent") or {})
 
             if only_topic_key:
                 if only_topic_key not in TOPIC_MAP:
-                    return {"ok": False, "published": [], "message": f"Ismeretlen topic: {only_topic_key}"}
+                    return {"ok": False, "published": [], "message": translate("ce.mqtt.err.unknown_topic", topic=only_topic_key)}
                 due_keys = [only_topic_key]
             else:
                 due_keys = []
@@ -1659,7 +1694,7 @@ class MqttPublisherService:
                 return {"ok": True, "published": []}
 
             if not self._ensure_connected(cfg):
-                return {"ok": False, "published": [], "message": self._last_error or "MQTT kapcsolódási hiba."}
+                return {"ok": False, "published": [], "message": self._last_error or translate("ce.mqtt.err.conn_generic")}
 
             due_groups = {TOPIC_MAP[k]["group"] for k in due_keys}
             computed: Dict[str, Tuple[Any, Dict[str, Any]]] = {}
@@ -1725,13 +1760,13 @@ class MqttPublisherService:
                 self._last_success_count = len(published_keys)
                 if force_all or only_topic_key:
                     preview = ", ".join(published_keys[:5]) + ("..." if len(published_keys) > 5 else "")
-                    self._record_event("INFO", f"{len(published_keys)} topic kiküldve ({preview}).")
+                    self._record_event("INFO", translate("ce.mqtt.sent_evt", n=len(published_keys), preview=preview))
 
             return {
                 "ok": True,
                 "published": published_keys,
                 "count": len(published_keys),
-                "message": f"{len(published_keys)} topic sikeresen kiküldve.",
+                "message": translate("ce.mqtt.sent_ok", n=len(published_keys)),
             }
 
     def get_status(self) -> Dict[str, Any]:
@@ -1740,6 +1775,7 @@ class MqttPublisherService:
         last_sent = cfg.get("last_sent") or {}
         prefix = cfg["entity_prefix"]
 
+        loc_groups = get_localized_group_meta()
         topics_out = []
         for tdef in TOPIC_DEFS:
             k = tdef["key"]
@@ -1748,12 +1784,12 @@ class MqttPublisherService:
             topics_out.append({
                 "key": k,
                 "group": tdef["group"],
-                "group_label": GROUP_META[tdef["group"]]["label"],
-                "name": tdef["name"],
+                "group_label": loc_groups[tdef["group"]]["label"],
+                "name": translate(f"ce.mqtt.top.{k}", default=tdef["name"]),
                 "component": tdef["component"],
                 "entity_id": f"{tdef['component']}.{prefix}_{k}",
                 "state_topic": self._state_topic(cfg, tdef),
-                "unit": tdef.get("unit") or "",
+                "unit": _resolve_topic_unit(tdef) or "",
                 "effective_schedule": eff,
                 "topic_schedule": cfg["topic_schedules"].get(k),
                 "last_value": ls.get("value", self._last_values.get(k)),
@@ -1773,7 +1809,7 @@ class MqttPublisherService:
             "password_decrypt_error": cfg.get("password_decrypt_error", False),
             "recent_events": list(reversed(self._recent_events[-10:])),
             "availability_topic": self._status_topic(cfg),
-            "groups": GROUP_META,
+            "groups": loc_groups,
             "topics": topics_out,
         }
 
@@ -1799,6 +1835,11 @@ def mqtt_clear_discovery() -> Dict[str, Any]:
 
 def mqtt_get_status() -> Dict[str, Any]:
     return _publisher_singleton.get_status()
+
+
+def invalidate_mqtt_discovery_cache() -> None:
+    with _publisher_singleton._lock:
+        _publisher_singleton._published_discovery_keys = set()
 
 
 def stop_mqtt_publisher() -> None:

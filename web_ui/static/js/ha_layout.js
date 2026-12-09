@@ -28,6 +28,20 @@ window.HaLayout = (() => {
         collapse: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
     };
 
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
+    function getUiLocale() {
+        if (window.I18n && typeof window.I18n.getLocale === "function") {
+            return window.I18n.getLocale();
+        }
+        return "hu-HU";
+    }
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -40,7 +54,7 @@ window.HaLayout = (() => {
     function fmtHuNum(val, digits = 1) {
         const n = Number(val);
         if (!Number.isFinite(n)) return "0";
-        return n.toLocaleString("hu-HU", {
+        return n.toLocaleString(getUiLocale(), {
             minimumFractionDigits: digits,
             maximumFractionDigits: digits,
         });
@@ -67,7 +81,7 @@ window.HaLayout = (() => {
     function renderMarkdownSafe(mdText) {
         const raw = String(mdText || "").trim();
         if (!raw) {
-            return `<p style="color:var(--muted, var(--ha-text-muted)); margin:0;">Ehhez a kiadáshoz nem tartozik részletes kiadási jegyzet.</p>`;
+            return `<p style="color:var(--muted, var(--ha-text-muted)); margin:0;">${esc(tr("layout.rn.empty", null, "Ehhez a kiadáshoz nem tartozik részletes kiadási jegyzet."))}</p>`;
         }
 
         const lines = raw.replace(/\r\n/g, "\n").split("\n");
@@ -425,13 +439,19 @@ window.HaLayout = (() => {
         document.head.appendChild(style);
     }
 
-    function pickIconForLabel(text) {
+    function pickIconForLabel(text, viewKey = "") {
+        const vk = String(viewKey || "").toLowerCase();
+        if (vk === "dashboard") return ICONS.dashboard;
+        if (vk === "ha-publish") return ICONS.publish;
+        if (vk === "entities") return ICONS.entities;
+        if (vk === "system") return ICONS.system;
+        if (vk === "settings") return ICONS.settings;
         const low = String(text || "").toLowerCase();
         if (low.includes("dashboard") || low.includes("áttekint")) return ICONS.dashboard;
-        if (low.includes("publikál") || low.includes("publika")) return ICONS.publish;
+        if (low.includes("publikál") || low.includes("publika") || low.includes("publish")) return ICONS.publish;
         if (low.includes("entit")) return ICONS.entities;
-        if (low.includes("rendszer")) return ICONS.system;
-        if (low.includes("beállít") || low.includes("beallit")) return ICONS.settings;
+        if (low.includes("rendszer") || low.includes("system")) return ICONS.system;
+        if (low.includes("beállít") || low.includes("beallit") || low.includes("settings")) return ICONS.settings;
         return ICONS.dashboard;
     }
 
@@ -443,8 +463,8 @@ window.HaLayout = (() => {
         const dataView = String(btn.dataset.view || btn.dataset.tab || "");
         const combined = `${onclickAttr} ${dataView} ${btn.id || ""} ${btn.textContent || ""}`.toLowerCase();
 
-        if (combined.includes("ha-publish") || combined.includes("publikál") || combined.includes("publika")) return "ha-publish";
-        if (combined.includes("energy-costs") || combined.includes("energiaköltség") || combined.includes("energiakoltseg")) return "energy-costs";
+        if (combined.includes("ha-publish") || combined.includes("publikál") || combined.includes("publika") || combined.includes("publish")) return "ha-publish";
+        if (combined.includes("energy-costs") || combined.includes("energy costs") || combined.includes("energiaköltség") || combined.includes("energiakoltseg")) return "energy-costs";
         if (combined.includes("charts") || combined.includes("diagram")) return "charts";
         if (combined.includes("roi") || combined.includes("megtérülés") || combined.includes("megterules")) return "roi";
         if (combined.includes("analysis") || combined.includes("elemzés") || combined.includes("elemzes")) return "analysis";
@@ -511,12 +531,18 @@ window.HaLayout = (() => {
         const allButtons = Array.from(document.querySelectorAll("button, a.tab-btn, a.nav-item"));
         const primaryNavBtns = allButtons.filter((el) => {
             if (el.closest("#ha-sidebar-nav") || el.closest("#ha-top-header")) return false;
+            const id = String(el.id || "").toLowerCase();
+            if (id === "top-btn-dashboard" || id === "top-btn-entities" || id === "top-btn-settings" || id === "top-btn-system") {
+                return true;
+            }
             const txt = (el.textContent || "").trim().toLowerCase();
             return (
                 txt === "dashboard" ||
                 txt.includes("ha entit") ||
                 txt === "beállítások" ||
-                txt === "rendszerbeállítások"
+                txt === "settings" ||
+                txt === "rendszerbeállítások" ||
+                txt === "system settings"
             );
         });
 
@@ -638,18 +664,18 @@ window.HaLayout = (() => {
             <div class="card ha-rn-card" role="dialog" aria-modal="true" aria-labelledby="ha-rn-title">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding-bottom:10px; margin-bottom:10px; border-bottom:1px solid var(--border, var(--ha-border));">
                     <div>
-                        <h2 id="ha-rn-title" style="margin:0; border:none; padding:0; font-size:1.1rem;">📋 Kiadási jegyzet</h2>
+                        <h2 id="ha-rn-title" style="margin:0; border:none; padding:0; font-size:1.1rem;" data-i18n="layout.rn.title_default">📋 Kiadási jegyzet</h2>
                         <div id="ha-rn-subtitle" style="font-size:0.8rem; color:var(--muted, var(--ha-text-muted)); margin-top:4px;"></div>
                     </div>
-                    <button type="button" class="btn btn-secondary" style="padding:4px 10px;" onclick="HaLayout.closeReleaseNotesModal()" aria-label="Bezárás">✕</button>
+                    <button type="button" class="btn btn-secondary" style="padding:4px 10px;" onclick="HaLayout.closeReleaseNotesModal()" data-i18n-aria-label="common.close" aria-label="Bezárás">✕</button>
                 </div>
                 <div id="ha-rn-body" class="ha-rn-body"></div>
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-top:12px; margin-top:8px; border-top:1px solid var(--border, var(--ha-border));">
                     <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                        <button type="button" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="HaLayout.openUpdateTab()">🔄 Frissítés beállítások</button>
-                        <a id="ha-rn-gh-link" href="https://github.com/karolyia79/energetics-monitor/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem; text-decoration:none; display:inline-flex; align-items:center;">🌐 Megnyitás GitHubon</a>
+                        <button type="button" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="HaLayout.openUpdateTab()" data-i18n="layout.rn.btn_settings">🔄 Frissítés beállítások</button>
+                        <a id="ha-rn-gh-link" href="https://github.com/karolyia79/energetics-monitor/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem; text-decoration:none; display:inline-flex; align-items:center;" data-i18n="layout.rn.btn_github">🌐 Megnyitás GitHubon</a>
                     </div>
-                    <button type="button" class="btn" style="padding:6px 14px; font-size:0.82rem;" onclick="HaLayout.closeReleaseNotesModal()">Bezárás</button>
+                    <button type="button" class="btn" style="padding:6px 14px; font-size:0.82rem;" onclick="HaLayout.closeReleaseNotesModal()" data-i18n="layout.rn.btn_close">Bezárás</button>
                 </div>
             </div>
         `;
@@ -679,16 +705,23 @@ window.HaLayout = (() => {
         const bodyEl = document.getElementById("ha-rn-body");
         const linkEl = document.getElementById("ha-rn-gh-link");
 
+        if (window.I18n && typeof window.I18n.apply === "function") {
+            window.I18n.apply(modal);
+        }
         if (titleEl) {
             titleEl.textContent = relName && relName !== curVer
                 ? `📋 ${relName}`
-                : `📋 Kiadási jegyzet — ${curVer}`;
+                : tr("layout.rn.title_ver", { ver: curVer }, `📋 Kiadási jegyzet — ${curVer}`);
         }
         if (subEl) {
-            const parts = [`Telepített verzió: ${curVer}`];
+            const parts = [tr("layout.rn.installed_ver", { ver: curVer }, `Telepített verzió: ${curVer}`)];
             if (pubAt) {
-                const lbl = pubSource === "local_file" ? "Helyi fájl dátuma" : "Kiadás dátuma";
-                parts.push(`${lbl}: ${formatReleaseDate(pubAt, true)}`);
+                const dateStr = formatReleaseDate(pubAt, true);
+                parts.push(
+                    pubSource === "local_file"
+                        ? tr("layout.rn.local_date", { date: dateStr }, `Helyi fájl dátuma: ${dateStr}`)
+                        : tr("layout.rn.release_date", { date: dateStr }, `Kiadás dátuma: ${dateStr}`)
+                );
             }
             subEl.textContent = parts.join(" • ");
         }
@@ -696,7 +729,7 @@ window.HaLayout = (() => {
             if (notes) {
                 bodyEl.innerHTML = renderMarkdownSafe(notes);
             } else {
-                bodyEl.innerHTML = `<p class="ha-rn-p" style="color:var(--muted, var(--ha-text-muted));">Ehhez a verzióhoz (<strong>${esc(curVer)}</strong>) jelenleg nincs közzétett kiadási jegyzet a GitHubon.</p>`;
+                bodyEl.innerHTML = `<p class="ha-rn-p" style="color:var(--muted, var(--ha-text-muted));">${tr("layout.rn.empty_ver_html", { ver: esc(curVer) }, `Ehhez a verzióhoz (<strong>${esc(curVer)}</strong>) jelenleg nincs közzétett kiadási jegyzet a GitHubon.`)}</p>`;
             }
         }
         if (linkEl) {
@@ -739,18 +772,18 @@ window.HaLayout = (() => {
             updateBannerEl.classList.remove("is-current");
             updateBannerEl.classList.add("is-update");
             if (iconSpan) iconSpan.innerHTML = ICONS.update;
-            if (line1Span) line1Span.textContent = "Új frissítés";
-            if (line2Span) line2Span.textContent = latestVer || "Elérhető";
-            updateBannerEl.title = `Új GitHub release érhető el (${latestVer}) — kattints a frissítéshez`;
+            if (line1Span) line1Span.textContent = tr("layout.update.new_title", null, "Új frissítés");
+            if (line2Span) line2Span.textContent = latestVer || tr("layout.update.available", null, "Elérhető");
+            updateBannerEl.title = tr("layout.update.tooltip_new", { ver: latestVer }, `Új GitHub release érhető el (${latestVer}) — kattints a frissítéshez`);
         } else {
             updateBannerEl.classList.remove("is-update");
             updateBannerEl.classList.add("is-current");
             if (iconSpan) iconSpan.innerHTML = ICONS.tag;
             if (line1Span) line1Span.textContent = curVer;
-            if (line2Span) line2Span.textContent = pubDateShort || "Naprakész";
+            if (line2Span) line2Span.textContent = pubDateShort || tr("layout.update.up_to_date", null, "Naprakész");
             updateBannerEl.title = pubDateShort
-                ? `Telepített verzió: ${curVer} (${pubDateShort}) — kattints a kiadási jegyzethez`
-                : `Telepített verzió: ${curVer} — kattints a kiadási jegyzethez`;
+                ? tr("layout.update.tooltip_current_date", { ver: curVer, date: pubDateShort }, `Telepített verzió: ${curVer} (${pubDateShort}) — kattints a kiadási jegyzethez`)
+                : tr("layout.update.tooltip_current", { ver: curVer }, `Telepített verzió: ${curVer} — kattints a kiadási jegyzethez`);
         }
     }
 
@@ -814,15 +847,15 @@ window.HaLayout = (() => {
         const labels = dueItems.map((it) => String(it.label || it.utility_type || "").trim()).filter(Boolean);
         const tooltipLines = dueItems.map((it) => {
             const lbl = it.label || it.utility_type || "";
-            const dueDt = it.due_date ? ` (esedékes: ${it.due_date})` : "";
+            const dueDt = it.due_date ? tr("layout.dictation.due_date_suffix", { date: it.due_date }, ` (esedékes: ${it.due_date})`) : "";
             return `• ${lbl}${dueDt}`;
         });
 
         dictationBannerEl.style.display = "flex";
         if (line1El) {
             line1El.textContent = dueCount === 1
-                ? "Diktálás esedékes (1)"
-                : `Diktálás esedékes (${dueCount})`;
+                ? tr("layout.dictation.due_one", null, "Diktálás esedékes (1)")
+                : tr("layout.dictation.due_many", { count: dueCount }, `Diktálás esedékes (${dueCount})`);
         }
         if (line2El) {
             line2El.textContent = labels.join(", ");
@@ -830,7 +863,7 @@ window.HaLayout = (() => {
         if (countEl) {
             countEl.textContent = String(dueCount);
         }
-        dictationBannerEl.title = `Manuális havi óraállás-diktálás szükséges:\n${tooltipLines.join("\n")}\n\nKattints az óraállás rögzítéséhez!`;
+        dictationBannerEl.title = tr("layout.dictation.tooltip", { lines: tooltipLines.join("\n") }, `Manuális havi óraállás-diktálás szükséges:\n${tooltipLines.join("\n")}\n\nKattints az óraállás rögzítéséhez!`);
     }
 
     async function checkDictationAlerts() {
@@ -909,13 +942,14 @@ window.HaLayout = (() => {
             if (code) {
                 ratingEl.style.display = "inline-flex";
                 ratingEl.style.borderColor = color;
+                const ratingUnit = tr("layout.header.rating_unit", null, "kWh/m²é");
                 const specTxt = (specVal !== null && Number.isFinite(specVal))
-                    ? ` (${Math.round(specVal)} kWh/m²é)`
+                    ? ` (${Math.round(specVal)} ${ratingUnit})`
                     : "";
-                ratingEl.innerHTML = `<span class="ha-hdr-rating-dot" style="background:${esc(color)};"></span><span>Besorolás: <strong>${esc(code)}</strong>${esc(specTxt)}</span>`;
-                const tipParts = [`Épület energetikai besorolás: ${code}${label ? " — " + label : ""}`];
-                if (envCode) tipParts.push(`Csak épületburok: ${envCode}`);
-                tipParts.push("Kattints az Elemzés megnyitásához.");
+                ratingEl.innerHTML = `<span class="ha-hdr-rating-dot" style="background:${esc(color)};"></span><span>${tr("layout.header.rating_pill_html", { code: esc(code), spec: esc(specTxt) }, `Besorolás: <strong>${esc(code)}</strong>${esc(specTxt)}`)}</span>`;
+                const tipParts = [tr("layout.header.rating_tip_main", { code, label: label ? " — " + label : "" }, `Épület energetikai besorolás: ${code}${label ? " — " + label : ""}`)];
+                if (envCode) tipParts.push(tr("layout.header.rating_tip_env", { code: envCode }, `Csak épületburok: ${envCode}`));
+                tipParts.push(tr("layout.header.rating_tip_click", null, "Kattints az Elemzés megnyitásához."));
                 ratingEl.title = tipParts.join("\n");
             } else {
                 ratingEl.style.display = "none";
@@ -926,7 +960,7 @@ window.HaLayout = (() => {
         if (usageEl) {
             if (cm && Array.isArray(cm.items) && cm.items.length > 0) {
                 const parts = [];
-                const tipLines = [`Aktuális havi fogyasztás (${cm.start_date || cm.month_key} – ${cm.end_date || "ma"}):`];
+                const tipLines = [tr("layout.header.usage_tip_header", { start: cm.start_date || cm.month_key, end: cm.end_date || tr("layout.header.today", null, "ma") }, `Aktuális havi fogyasztás (${cm.start_date || cm.month_key} – ${cm.end_date || "ma"}):`)];
 
                 cm.items.forEach((it) => {
                     const icon = it.icon || "";
@@ -938,13 +972,13 @@ window.HaLayout = (() => {
                     if (it.key === "elec") {
                         const sub = [];
                         if (Number(it.heating_kwh || 0) > 0.05) {
-                            sub.push(`fűtési áram: ${fmtHuNum(it.heating_kwh, 1)} kWh`);
+                            sub.push(tr("layout.header.usage_heating_elec", { val: fmtHuNum(it.heating_kwh, 1) }, `fűtési áram: ${fmtHuNum(it.heating_kwh, 1)} kWh`));
                         }
                         if (it.import_kwh != null) {
-                            sub.push(`bejövő: ${fmtHuNum(it.import_kwh, 1)} kWh`);
+                            sub.push(tr("layout.header.usage_import", { val: fmtHuNum(it.import_kwh, 1) }, `bejövő: ${fmtHuNum(it.import_kwh, 1)} kWh`));
                         }
                         if (it.export_kwh != null) {
-                            sub.push(`kimenő PV: ${fmtHuNum(it.export_kwh, 1)} kWh`);
+                            sub.push(tr("layout.header.usage_export", { val: fmtHuNum(it.export_kwh, 1) }, `kimenő PV: ${fmtHuNum(it.export_kwh, 1)} kWh`));
                         }
                         tipLines.push(`• ${it.label}: ${fmtHuNum(it.value || 0, 1)} ${unit}${sub.length ? " (" + sub.join(", ") + ")" : ""}`);
                     } else {
@@ -952,8 +986,8 @@ window.HaLayout = (() => {
                     }
                 });
 
-                tipLines.push("Kattints az Energiaköltségek megnyitásához.");
-                const monthLbl = cm.month_key ? String(cm.month_key).replace("-", ".") : "Havi";
+                tipLines.push(tr("layout.header.usage_tip_click", null, "Kattints az Energiaköltségek megnyitásához."));
+                const monthLbl = cm.month_key ? String(cm.month_key).replace("-", ".") : tr("layout.header.month_fallback", null, "Havi");
                 usageEl.style.display = "inline-flex";
                 usageEl.textContent = `📅 ${monthLbl}: ${parts.join(" • ")}`;
                 usageEl.title = tipLines.join("\n");
@@ -1062,14 +1096,14 @@ window.HaLayout = (() => {
         topHeader.id = "ha-top-header";
         topHeader.innerHTML = `
             <div class="ha-header-left">
-                <button type="button" id="ha-sidebar-toggle" title="Oldalsáv nyitása / bezárása" aria-label="Menü váltása">
+                <button type="button" id="ha-sidebar-toggle" title="Oldalsáv nyitása / bezárása" data-i18n-title="layout.sidebar_toggle_title" data-i18n-aria-label="layout.sidebar_toggle_aria" aria-label="Menü váltása">
                     ${ICONS.menu}
                 </button>
                 <div class="ha-brand-wrap">
                     <span class="ha-brand-logo">${ICONS.bolt}</span>
-                    <span class="ha-brand-title">Energetics monitor</span>
+                    <span class="ha-brand-title" data-i18n="layout.app_title">Energetics monitor</span>
                 </div>
-                <div id="ha-header-meta-strip" aria-label="Energetikai állapotsáv">
+                <div id="ha-header-meta-strip" data-i18n-aria-label="layout.header_meta_aria" aria-label="Energetikai állapotsáv">
                     <span id="ha-hdr-rating-pill" class="ha-hdr-pill ha-hdr-rating is-clickable" style="display:none;" role="button" tabindex="0"></span>
                     <span id="ha-hdr-usage-pill" class="ha-hdr-pill ha-hdr-usage is-clickable" style="display:none;" role="button" tabindex="0"></span>
                     <span id="ha-hdr-clock-pill" class="ha-hdr-pill ha-hdr-clock">🕒 —</span>
@@ -1104,12 +1138,12 @@ window.HaLayout = (() => {
                 <div class="ha-sidebar-footer" style="padding:0; border:none;">
                     <button type="button" class="ha-collapse-hint-btn" id="ha-sidebar-collapse-footer">
                         ${ICONS.collapse}
-                        <span>Menü elrejtése</span>
+                        <span data-i18n="layout.collapse_menu">Menü elrejtése</span>
                     </button>
                 </div>
-                <button type="button" id="ha-sidebar-logout-btn" title="Kilépés a munkamenetből" aria-label="Kilépés">
+                <button type="button" id="ha-sidebar-logout-btn" title="Kilépés a munkamenetből" data-i18n-title="layout.logout_title" data-i18n-aria-label="layout.logout" aria-label="Kilépés">
                     <span class="ha-nav-icon" style="display:inline-flex; flex-shrink:0;">${ICONS.logout}</span>
-                    <span class="ha-logout-text">Kilépés</span>
+                    <span class="ha-logout-text" data-i18n="layout.logout">Kilépés</span>
                 </button>
             </div>
         `;
@@ -1129,10 +1163,12 @@ window.HaLayout = (() => {
 
         navButtons = buttons;
         buttons.forEach((btn) => {
+            const viewKey = detectViewKeyFromButton(btn);
             const labelText = (btn.textContent || "").replace(/^[^\p{L}\p{N}]+/u, "").trim() || btn.textContent.trim();
-            const iconSvg = pickIconForLabel(labelText);
-            btn.dataset.haViewKey = detectViewKeyFromButton(btn);
-            btn.innerHTML = `<span class="ha-nav-icon">${iconSvg}</span><span>${labelText}</span>`;
+            const iconSvg = pickIconForLabel(labelText, viewKey);
+            btn.removeAttribute("data-i18n");
+            btn.dataset.haViewKey = viewKey;
+            btn.innerHTML = `<span class="ha-nav-icon">${iconSvg}</span><span class="ha-nav-label">${esc(labelText)}</span>`;
             btn.addEventListener("click", () => {
                 setTimeout(syncActiveNav, 25);
             });
@@ -1255,6 +1291,23 @@ window.HaLayout = (() => {
                 if (dictationBannerEl) dictationBannerEl.style.display = "none";
             }
         });
+
+        window.addEventListener("ea-lang-changed", () => {
+            if (window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(topHeader);
+                window.I18n.apply(sidebar);
+                window.I18n.syncSidebarLabels();
+            }
+            if (latestUpdateData) applyUpdateBadge(latestUpdateData);
+            if (latestDictationData) applyDictationBadge(latestDictationData);
+            if (latestHeaderData) renderHeaderMeta(latestHeaderData);
+        });
+
+        if (window.I18n && typeof window.I18n.apply === "function") {
+            window.I18n.apply(topHeader);
+            window.I18n.apply(sidebar);
+            window.I18n.syncSidebarLabels();
+        }
 
         updateSidebarLogoutVisibility(window.__eaAuthStatus || null);
         setTimeout(ensureAuthLogoutState, 800);

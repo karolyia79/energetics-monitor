@@ -17,6 +17,8 @@ from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
+from web_ui.i18n import get_request_lang, reset_current_lang, set_current_lang, translate
+
 logger = logging.getLogger("energy_analyzer.security")
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -62,7 +64,7 @@ PUBLIC_EXACT_PATHS = {
     "/api/auth/setup",
     "/api/auth/recover",
 }
-PUBLIC_PREFIXES = ("/static/",)
+PUBLIC_PREFIXES = ("/static/", "/api/i18n/")
 
 security_router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
@@ -611,22 +613,20 @@ def require_authenticated_admin(request: Request, action_label: str = "ez a műv
     kikapcsolt jelszóvédelem mellett blokkolja a futtatást, aktív védelemnél pedig
     érvényes hitelesítést követel meg.
     """
+    lang = get_request_lang(request)
     cfg = load_security_settings()
     if cfg.get("setup_required"):
         raise HTTPException(
             status_code=403,
-            detail="Előbb végezd el a kezdeti admin jelszó beállítását!",
+            detail=translate("api.sec.setup_first", lang),
         )
     if not _is_auth_required(cfg):
         raise HTTPException(
             status_code=403,
-            detail=(
-                f"Biztonsági okokból {action_label} kikapcsolt jelszavas beléptetés mellett le van tiltva. "
-                "Kapcsold vissza a jelszóvédelmet a Rendszerbeállítások → Általános fülön."
-            ),
+            detail=translate("api.sec.blocked_no_auth", lang, action=action_label),
         )
     if not is_request_authenticated(request, cfg):
-        raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+        raise HTTPException(status_code=401, detail=translate("api.sec.login_required", lang))
     return cfg
 
 
@@ -648,117 +648,125 @@ def _set_session_cookie(
     )
 
 
-def _is_public_path(path: str) -> bool:
+def _is_public_path(path: str, method: str = "GET") -> bool:
     if path in PUBLIC_EXACT_PATHS:
         return True
+    if path.startswith("/api/i18n/"):
+        return method.upper() in SAFE_METHODS
     return any(path.startswith(pref) for pref in PUBLIC_PREFIXES)
 
 
 def _check_csrf_headers(request: Request) -> Optional[str]:
     """Ellenőrzi az Origin, Referer és Sec-Fetch-Site fejléceket módosító kéréseknél."""
+    lang = get_request_lang(request)
     req_host = (request.headers.get("host") or "").strip().lower()
 
     sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
     if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
-        return "Idegen eredetű kérés elutasítva (Sec-Fetch-Site)."
+        return translate("api.sec.csrf_sec_fetch", lang)
 
     origin = request.headers.get("origin")
     referer = request.headers.get("referer")
 
     if origin is not None:
         if not origin or origin == "null":
-            return "Idegen eredetű kérés elutasítva."
+            return translate("api.sec.csrf_origin", lang)
         origin_host = urlparse(origin).netloc.lower()
         if not req_host or not origin_host or origin_host != req_host:
-            return "Idegen eredetű kérés elutasítva."
+            return translate("api.sec.csrf_origin", lang)
         return None
 
     if referer is not None:
         ref_host = urlparse(referer).netloc.lower()
         if not req_host or not ref_host or ref_host != req_host:
-            return "Idegen eredetű kérés elutasítva (Referer)."
+            return translate("api.sec.csrf_referer", lang)
         return None
 
     has_session_cookie = bool(request.cookies.get(SESSION_COOKIE_NAME))
     has_basic_auth = (request.headers.get("authorization") or "").lower().startswith("basic ")
     if has_session_cookie and not has_basic_auth:
-        return "Hiányzó Origin/Referer fejléc munkamenet-alapú módosító kérésnél."
+        return translate("api.sec.csrf_missing", lang)
 
     return None
 
 
-def _validate_new_credentials(username: str, password: str) -> Tuple[str, str]:
+def _validate_new_credentials(username: str, password: str, lang: str = "hu") -> Tuple[str, str]:
     clean_user = (username or "").strip()
     if len(clean_user) < 3 or len(clean_user) > 40:
-        raise HTTPException(status_code=400, detail="A felhasználónév hossza 3 és 40 karakter között legyen.")
+        raise HTTPException(status_code=400, detail=translate("api.sec.user_len", lang))
     new_pw = password or ""
     if len(new_pw) < 8:
-        raise HTTPException(status_code=400, detail="A jelszónak legalább 8 karakter hosszúnak kell lennie.")
+        raise HTTPException(status_code=400, detail=translate("api.sec.pw_len", lang))
     if new_pw == DEFAULT_PASSWORD:
         raise HTTPException(
             status_code=400,
-            detail="Az új jelszó nem lehet a gyenge alapértelmezett (admin1234) jelszó.",
+            detail=translate("api.sec.pw_default_forbidden", lang),
         )
     return clean_user, new_pw
 
 
 class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        # 1. CSRF ellenőrzés minden módosító kérésre
-        if request.method.upper() not in SAFE_METHODS:
-            csrf_err = _check_csrf_headers(request)
-            if csrf_err:
-                return JSONResponse(status_code=403, content={"detail": csrf_err})
+        lang = get_request_lang(request)
+        lang_tok = set_current_lang(lang)
+        try:
+            # 1. CSRF ellenőrzés minden módosító kérésre
+            if request.method.upper() not in SAFE_METHODS:
+                csrf_err = _check_csrf_headers(request)
+                if csrf_err:
+                    return JSONResponse(status_code=403, content={"detail": csrf_err})
 
-        # 2. Hitelesítés ellenőrzése (a felület vázát és az /api/auth/* végpontokat átengedi a login/setup overlay miatt)
-        if not _is_public_path(request.url.path):
-            cfg = load_security_settings()
-            if cfg.get("setup_required"):
-                return JSONResponse(
-                    status_code=401,
-                    content={
-                        "detail": "Kezdeti admin jelszó beállítása szükséges.",
-                        "auth_required": True,
-                        "setup_required": True,
-                        "is_default_password": True,
-                    },
-                )
-            if _is_auth_required(cfg):
-                auth_hdr = request.headers.get("authorization", "")
-                has_basic = auth_hdr.lower().startswith("basic ")
-                client_ip = _get_client_ip(request)
-
-                if has_basic:
-                    retry_after = _check_login_rate_limit(client_ip)
-                    if retry_after is not None:
-                        return JSONResponse(
-                            status_code=429,
-                            headers={"Retry-After": str(retry_after)},
-                            content={"detail": f"Túl sok sikertelen hitelesítési kísérlet. Próbáld újra {retry_after} mp múlva."},
-                        )
-
-                if not is_request_authenticated(request, cfg):
-                    if has_basic:
-                        locked = _record_failed_login(client_ip, "HTTP Basic")
-                        if locked is not None:
-                            return JSONResponse(
-                                status_code=429,
-                                headers={"Retry-After": str(locked)},
-                                content={"detail": f"Túl sok sikertelen hitelesítési kísérlet. Próbáld újra {locked} mp múlva."},
-                            )
+            # 2. Hitelesítés ellenőrzése (a felület vázát és az /api/auth/* végpontokat átengedi a login/setup overlay miatt)
+            if not _is_public_path(request.url.path, request.method):
+                cfg = load_security_settings()
+                if cfg.get("setup_required"):
                     return JSONResponse(
                         status_code=401,
                         content={
-                            "detail": "Bejelentkezés szükséges.",
+                            "detail": translate("api.sec.setup_required_msg", lang),
                             "auth_required": True,
-                            "setup_required": False,
-                            "is_default_password": cfg["is_default_password"],
+                            "setup_required": True,
+                            "is_default_password": True,
                         },
                     )
-                elif has_basic:
-                    _clear_failed_logins(client_ip)
+                if _is_auth_required(cfg):
+                    auth_hdr = request.headers.get("authorization", "")
+                    has_basic = auth_hdr.lower().startswith("basic ")
+                    client_ip = _get_client_ip(request)
 
-        return await call_next(request)
+                    if has_basic:
+                        retry_after = _check_login_rate_limit(client_ip)
+                        if retry_after is not None:
+                            return JSONResponse(
+                                status_code=429,
+                                headers={"Retry-After": str(retry_after)},
+                                content={"detail": translate("api.sec.rate_limit_auth", lang, sec=retry_after)},
+                            )
+
+                    if not is_request_authenticated(request, cfg):
+                        if has_basic:
+                            locked = _record_failed_login(client_ip, "HTTP Basic")
+                            if locked is not None:
+                                return JSONResponse(
+                                    status_code=429,
+                                    headers={"Retry-After": str(locked)},
+                                    content={"detail": translate("api.sec.rate_limit_auth", lang, sec=locked)},
+                                )
+                        return JSONResponse(
+                            status_code=401,
+                            content={
+                                "detail": translate("api.sec.login_required", lang),
+                                "auth_required": True,
+                                "setup_required": False,
+                                "is_default_password": cfg["is_default_password"],
+                            },
+                        )
+                    elif has_basic:
+                        _clear_failed_logins(client_ip)
+
+            return await call_next(request)
+        finally:
+            reset_current_lang(lang_tok)
 
 
 # --- Pydantic modellek a biztonsági végpontokhoz ---
@@ -839,16 +847,17 @@ def get_auth_status(request: Request) -> Dict[str, Any]:
 @security_router.post("/setup")
 def initial_admin_setup(payload: InitialSetupPayload, request: Request, response: Response) -> Dict[str, Any]:
     """Első indításos admin fiók létrehozása (kizárólag setup_required=True állapotban hívható)."""
+    lang = get_request_lang(request)
     conn = _get_db()
     try:
         cfg = load_security_settings(conn)
         if not cfg["setup_required"]:
             raise HTTPException(
                 status_code=403,
-                detail="A kezdeti admin beállítás már megtörtént.",
+                detail=translate("api.sec.setup_done", lang),
             )
 
-        clean_user, new_pw = _validate_new_credentials(payload.username, payload.password)
+        clean_user, new_pw = _validate_new_credentials(payload.username, payload.password, lang=lang)
         new_hash = hash_password(new_pw)
         new_secret = secrets.token_hex(32)
         recovery_plain, recovery_hash = generate_recovery_key()
@@ -883,7 +892,7 @@ def initial_admin_setup(payload: InitialSetupPayload, request: Request, response
             "has_recovery_key": True,
             "username": clean_user,
             "recovery_key": recovery_plain,
-            "message": "Admin fiók létrehozva! Mentsd el biztos helyre a helyreállító kulcsot.",
+            "message": translate("api.sec.setup_ok", lang),
         }
     finally:
         conn.close()
@@ -891,20 +900,21 @@ def initial_admin_setup(payload: InitialSetupPayload, request: Request, response
 
 @security_router.post("/login")
 def login_user(payload: LoginPayload, request: Request, response: Response) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     client_ip = _get_client_ip(request)
     retry_after = _check_login_rate_limit(client_ip)
     if retry_after is not None:
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(retry_after)},
-            detail=f"Túl sok sikertelen bejelentkezési kísérlet. Próbáld újra {retry_after} másodperc múlva.",
+            detail=translate("api.sec.rate_limit_login", lang, sec=retry_after),
         )
 
     cfg = load_security_settings()
     if cfg["setup_required"]:
         raise HTTPException(
             status_code=403,
-            detail="Kezdeti admin jelszó beállítása szükséges az első belépés előtt.",
+            detail=translate("api.sec.setup_before_login", lang),
         )
 
     got_user = (payload.username or "").strip()
@@ -926,9 +936,9 @@ def login_user(payload: LoginPayload, request: Request, response: Response) -> D
                 raise HTTPException(
                     status_code=429,
                     headers={"Retry-After": str(locked)},
-                    detail=f"Túl sok sikertelen bejelentkezési kísérlet. Próbáld újra {locked} másodperc múlva.",
+                    detail=translate("api.sec.rate_limit_login", lang, sec=locked),
                 )
-            raise HTTPException(status_code=401, detail="Hibás felhasználónév vagy jelszó.")
+            raise HTTPException(status_code=401, detail=translate("api.sec.bad_creds", lang))
 
     _clear_failed_logins(client_ip)
     _set_session_cookie(response, cfg["username"], cfg["session_secret"], request=request)
@@ -948,28 +958,23 @@ def login_user(payload: LoginPayload, request: Request, response: Response) -> D
 @security_router.post("/recover")
 def recover_password(payload: RecoverPasswordPayload, request: Request, response: Response) -> Dict[str, Any]:
     """Offline jelszó-visszaállítás egyszer használatos helyreállító kulccsal (rate-limited)."""
+    lang = get_request_lang(request)
     client_ip = _get_client_ip(request)
     retry_after = _check_login_rate_limit(client_ip)
     if retry_after is not None:
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(retry_after)},
-            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+            detail=translate("api.sec.rate_limit_generic", lang, sec=retry_after),
         )
 
     conn = _get_db()
     try:
         cfg = load_security_settings(conn)
         if cfg["setup_required"]:
-            raise HTTPException(status_code=400, detail="Még nincs létrehozott fiók — használd a kezdeti beállítást.")
+            raise HTTPException(status_code=400, detail=translate("api.sec.no_account", lang))
         if not cfg["has_recovery_key"]:
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    "Nincs beállított helyreállító kulcs ehhez a fiókhoz. "
-                    "A szerveren SSH-n keresztül futtasd: ./venv/bin/python -m web_ui.reset_password"
-                ),
-            )
+            raise HTTPException(status_code=403, detail=translate("api.sec.no_recovery_key", lang))
 
         got_user = (payload.username or "").strip()
         user_ok = secrets.compare_digest(got_user.encode("utf-8"), cfg["username"].encode("utf-8"))
@@ -981,11 +986,11 @@ def recover_password(payload: RecoverPasswordPayload, request: Request, response
                 raise HTTPException(
                     status_code=429,
                     headers={"Retry-After": str(locked)},
-                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                    detail=translate("api.sec.rate_limit_generic", lang, sec=locked),
                 )
-            raise HTTPException(status_code=403, detail="Hibás felhasználónév vagy helyreállító kulcs.")
+            raise HTTPException(status_code=403, detail=translate("api.sec.bad_recovery", lang))
 
-        _, new_pw = _validate_new_credentials(cfg["username"], payload.new_password)
+        _, new_pw = _validate_new_credentials(cfg["username"], payload.new_password, lang=lang)
         new_hash = hash_password(new_pw)
         new_secret = secrets.token_hex(32)
         next_recovery_plain, next_recovery_hash = generate_recovery_key()
@@ -1017,7 +1022,7 @@ def recover_password(payload: RecoverPasswordPayload, request: Request, response
             "authenticated": True,
             "username": cfg["username"],
             "recovery_key": next_recovery_plain,
-            "message": "Jelszó sikeresen visszaállítva! A régi kulcs érvénytelenné vált, mentsd el az újat.",
+            "message": translate("api.sec.recover_ok", lang),
         }
     finally:
         conn.close()
@@ -1026,24 +1031,25 @@ def recover_password(payload: RecoverPasswordPayload, request: Request, response
 @security_router.post("/recovery-key/regenerate")
 def regenerate_recovery_key(payload: RegenerateRecoveryKeyPayload, request: Request) -> Dict[str, Any]:
     """Új egyszer használatos helyreállító kulcs generálása a jelenlegi jelszó megerősítésével."""
+    lang = get_request_lang(request)
     client_ip = _get_client_ip(request)
     retry_after = _check_login_rate_limit(client_ip)
     if retry_after is not None:
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(retry_after)},
-            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+            detail=translate("api.sec.rate_limit_generic", lang, sec=retry_after),
         )
 
     conn = _get_db()
     try:
         cfg = load_security_settings(conn)
         if cfg["setup_required"]:
-            raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti jelszóbeállítást.")
+            raise HTTPException(status_code=403, detail=translate("api.sec.setup_first", lang))
         if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
-            raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+            raise HTTPException(status_code=401, detail=translate("api.sec.login_required", lang))
         if cfg["is_default_password"]:
-            raise HTTPException(status_code=403, detail="Előbb változtasd meg az alapértelmezett jelszót!")
+            raise HTTPException(status_code=403, detail=translate("api.sec.change_default_first", lang))
 
         if not verify_password(payload.current_password or "", cfg["password_hash"]):
             locked = _record_failed_login(client_ip, "kulcsgenerálási")
@@ -1051,9 +1057,9 @@ def regenerate_recovery_key(payload: RegenerateRecoveryKeyPayload, request: Requ
                 raise HTTPException(
                     status_code=429,
                     headers={"Retry-After": str(locked)},
-                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                    detail=translate("api.sec.rate_limit_generic", lang, sec=locked),
                 )
-            raise HTTPException(status_code=403, detail="Hibás jelszó! A kulcs generálásához add meg az aktuális jelszavad.")
+            raise HTTPException(status_code=403, detail=translate("api.sec.bad_pw_regen", lang))
 
         _clear_failed_logins(client_ip)
         recovery_plain, recovery_hash = generate_recovery_key()
@@ -1068,7 +1074,7 @@ def regenerate_recovery_key(payload: RegenerateRecoveryKeyPayload, request: Requ
             "status": "ok",
             "has_recovery_key": True,
             "recovery_key": recovery_plain,
-            "message": "Új helyreállító kulcs generálva! Mentsd el biztos helyre (többször nem jeleníthető meg).",
+            "message": translate("api.sec.regen_ok", lang),
         }
     finally:
         conn.close()
@@ -1089,22 +1095,23 @@ def logout_user(request: Request, response: Response) -> Dict[str, Any]:
 
 @security_router.post("/change-password")
 def change_password(payload: ChangePasswordPayload, request: Request, response: Response) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     client_ip = _get_client_ip(request)
     retry_after = _check_login_rate_limit(client_ip)
     if retry_after is not None:
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(retry_after)},
-            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+            detail=translate("api.sec.rate_limit_generic", lang, sec=retry_after),
         )
 
     conn = _get_db()
     try:
         cfg = load_security_settings(conn)
         if cfg["setup_required"]:
-            raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti beállítást.")
+            raise HTTPException(status_code=403, detail=translate("api.sec.setup_first", lang))
         if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
-            raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+            raise HTTPException(status_code=401, detail=translate("api.sec.login_required", lang))
 
         if not verify_password(payload.current_password or "", cfg["password_hash"]):
             locked = _record_failed_login(client_ip, "jelszócsere")
@@ -1112,14 +1119,14 @@ def change_password(payload: ChangePasswordPayload, request: Request, response: 
                 raise HTTPException(
                     status_code=429,
                     headers={"Retry-After": str(locked)},
-                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                    detail=translate("api.sec.rate_limit_generic", lang, sec=locked),
                 )
-            raise HTTPException(status_code=403, detail="A megadott jelenlegi jelszó hibás.")
+            raise HTTPException(status_code=403, detail=translate("api.sec.bad_cur_pw", lang))
 
         new_user_raw = payload.new_username if payload.new_username is not None else cfg["username"]
-        new_user, new_pw = _validate_new_credentials(new_user_raw or cfg["username"], payload.new_password)
+        new_user, new_pw = _validate_new_credentials(new_user_raw or cfg["username"], payload.new_password, lang=lang)
         if cfg["is_default_password"] and verify_password(new_pw, cfg["password_hash"]):
-            raise HTTPException(status_code=400, detail="Az új jelszónak különböznie kell az alapértelmezett jelszótól.")
+            raise HTTPException(status_code=400, detail=translate("api.sec.pw_must_differ", lang))
 
         new_hash = hash_password(new_pw)
         new_secret = secrets.token_hex(32)
@@ -1153,7 +1160,7 @@ def change_password(payload: ChangePasswordPayload, request: Request, response: 
         logger.info("Felhasználónév / belépési jelszó frissítve (%s).", new_user)
         res = {
             "status": "ok",
-            "message": "A jelszó sikeresen megváltoztatva.",
+            "message": translate("api.sec.pw_changed", lang),
             "username": new_user,
             "is_default_password": False,
             "has_recovery_key": True,
@@ -1167,28 +1174,26 @@ def change_password(payload: ChangePasswordPayload, request: Request, response: 
 
 @security_router.post("/toggle-auth")
 def toggle_auth_enabled(payload: ToggleSecurityFeaturePayload, request: Request, response: Response) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     client_ip = _get_client_ip(request)
     retry_after = _check_login_rate_limit(client_ip)
     if retry_after is not None:
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(retry_after)},
-            detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {retry_after} másodperc múlva.",
+            detail=translate("api.sec.rate_limit_generic", lang, sec=retry_after),
         )
 
     conn = _get_db()
     try:
         cfg = load_security_settings(conn)
         if cfg["setup_required"]:
-            raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti jelszóbeállítást.")
+            raise HTTPException(status_code=403, detail=translate("api.sec.setup_first", lang))
         if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
-            raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+            raise HTTPException(status_code=401, detail=translate("api.sec.login_required", lang))
 
         if cfg["is_default_password"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Alapértelmezett jelszóval (admin1234) nem módosítható a jelszavas beléptetés! Előbb változtasd meg a jelszót.",
-            )
+            raise HTTPException(status_code=403, detail=translate("api.sec.default_no_toggle_auth", lang))
 
         if not verify_password(payload.current_password or "", cfg["password_hash"]):
             locked = _record_failed_login(client_ip, "biztonsági beállítás")
@@ -1196,15 +1201,12 @@ def toggle_auth_enabled(payload: ToggleSecurityFeaturePayload, request: Request,
                 raise HTTPException(
                     status_code=429,
                     headers={"Retry-After": str(locked)},
-                    detail=f"Túl sok sikertelen próbálkozás. Próbáld újra {locked} másodperc múlva.",
+                    detail=translate("api.sec.rate_limit_generic", lang, sec=locked),
                 )
-            raise HTTPException(status_code=403, detail="Hibás jelszó! A módosításhoz add meg az aktuális jelszavad.")
+            raise HTTPException(status_code=403, detail=translate("api.sec.bad_pw_toggle", lang))
 
         if (not payload.enabled) and (not payload.risk_acknowledged):
-            raise HTTPException(
-                status_code=400,
-                detail="A jelszavas védelem kikapcsolásához el kell fogadni a biztonsági kockázatra vonatkozó figyelmeztetést.",
-            )
+            raise HTTPException(status_code=400, detail=translate("api.sec.need_risk_auth", lang))
 
         _clear_failed_logins(client_ip)
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -1227,9 +1229,9 @@ def toggle_auth_enabled(payload: ToggleSecurityFeaturePayload, request: Request,
             "status": "ok",
             "auth_enabled": bool(payload.enabled),
             "message": (
-                "Jelszavas beléptetés bekapcsolva."
+                translate("api.sec.auth_enabled_ok", lang)
                 if payload.enabled
-                else "Jelszavas beléptetés kikapcsolva (a DB reset, frissítés és terminál zárolva marad)."
+                else translate("api.sec.auth_disabled_ok", lang)
             ),
         }
     finally:
@@ -1244,11 +1246,12 @@ def toggle_terminal_enabled(payload: ToggleSecurityFeaturePayload, request: Requ
       és a jelszó újbóli megadásával (rate-limited).
     - Lezárás (enabled=False): 1 kattintással, azonnal lezárja a munkamenetet.
     """
+    lang = get_request_lang(request)
     cfg = load_security_settings()
     if cfg["setup_required"]:
-        raise HTTPException(status_code=403, detail="Előbb végezd el a kezdeti jelszóbeállítást.")
+        raise HTTPException(status_code=403, detail=translate("api.sec.setup_first", lang))
     if _is_auth_required(cfg) and not is_request_authenticated(request, cfg):
-        raise HTTPException(status_code=401, detail="Bejelentkezés szükséges.")
+        raise HTTPException(status_code=401, detail=translate("api.sec.login_required", lang))
 
     if not payload.enabled:
         lock_terminal("felhasználói lezárás")
@@ -1261,26 +1264,17 @@ def toggle_terminal_enabled(payload: ToggleSecurityFeaturePayload, request: Requ
             "terminal_timeout_sec": term_st["timeout_sec"],
             "terminal_db_enabled": False,
             "message": (
-                "Beépített terminál lezárva."
+                translate("api.sec.term_locked_ok", lang)
                 if not term_st["enabled"]
-                else "A helyi munkamenet lezárva, de az ENERGY_ENABLE_TERMINAL=1 környezeti változó még aktív."
+                else translate("api.sec.term_locked_env", lang)
             ),
         }
 
     # --- Feloldás (enabled=True) ---
     if not _is_auth_required(cfg):
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "A beépített terminál kikapcsolt jelszavas beléptetés mellett nem engedélyezhető! "
-                "Előbb kapcsold be a jelszóvédelmet."
-            ),
-        )
+        raise HTTPException(status_code=403, detail=translate("api.sec.term_needs_auth", lang))
     if cfg["is_default_password"]:
-        raise HTTPException(
-            status_code=403,
-            detail="Alapértelmezett jelszóval (admin1234) a terminál nem engedélyezhető! Előbb változtasd meg a jelszót.",
-        )
+        raise HTTPException(status_code=403, detail=translate("api.sec.default_no_term", lang))
 
     client_ip = _get_client_ip(request)
     retry_after = _check_login_rate_limit(client_ip)
@@ -1288,14 +1282,11 @@ def toggle_terminal_enabled(payload: ToggleSecurityFeaturePayload, request: Requ
         raise HTTPException(
             status_code=429,
             headers={"Retry-After": str(retry_after)},
-            detail=f"Túl sok sikertelen jelszó-megerősítés. Próbáld újra {retry_after} másodperc múlva.",
+            detail=translate("api.sec.rate_limit_term", lang, sec=retry_after),
         )
 
     if not payload.risk_acknowledged:
-        raise HTTPException(
-            status_code=400,
-            detail="A beépített terminál feloldásához el kell fogadni a biztonsági figyelmeztetést.",
-        )
+        raise HTTPException(status_code=400, detail=translate("api.sec.need_risk_term", lang))
 
     if not verify_password(payload.current_password or "", cfg["password_hash"]):
         locked = _record_failed_login(client_ip, "terminál-feloldási")
@@ -1303,12 +1294,9 @@ def toggle_terminal_enabled(payload: ToggleSecurityFeaturePayload, request: Requ
             raise HTTPException(
                 status_code=429,
                 headers={"Retry-After": str(locked)},
-                detail=f"Túl sok sikertelen jelszó-megerősítés. Próbáld újra {locked} másodperc múlva.",
+                detail=translate("api.sec.rate_limit_term", lang, sec=locked),
             )
-        raise HTTPException(
-            status_code=403,
-            detail="Hibás jelszó! A terminál feloldásához add meg újra a jelszavad.",
-        )
+        raise HTTPException(status_code=403, detail=translate("api.sec.bad_pw_term", lang))
 
     _clear_failed_logins(client_ip)
     rem_sec = unlock_terminal_for_request(request, cfg)
@@ -1320,5 +1308,5 @@ def toggle_terminal_enabled(payload: ToggleSecurityFeaturePayload, request: Requ
         "terminal_remaining_sec": rem_sec,
         "terminal_timeout_sec": rem_sec,
         "terminal_db_enabled": False,
-        "message": f"Terminál feloldva ({mins} perc tétlenség után automatikusan kikapcsol).",
+        "message": translate("api.sec.term_unlocked_ok", lang, mins=mins),
     }

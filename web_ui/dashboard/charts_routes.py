@@ -1,12 +1,13 @@
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 
 from core_engine.ha_processor import ensure_telemetry_tables
 from core_engine.param_calibrator import get_db
 from web_ui.dashboard.common import safe_float
 from web_ui.dashboard.roi_routes import ensure_roi_tables, load_roi_settings
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter()
 
@@ -158,16 +159,16 @@ def _compute_snapshot_split_for_window(
     }
 
 
-def build_charts_payload(period: str = "weekly") -> Dict[str, Any]:
+def build_charts_payload(period: str = "weekly", lang: str = "hu") -> Dict[str, Any]:
     clean_period = (period or "weekly").strip().lower()
     if clean_period not in ("daily", "weekly", "monthly", "yearly"):
         clean_period = "weekly"
 
     period_labels = {
-        "daily": "Napi bontás (utolsó 24 óra)",
-        "weekly": "Heti bontás (utolsó 7 nap)",
-        "monthly": "Havi bontás (utolsó 30 nap)",
-        "yearly": "Éves bontás (utolsó 12 hónap)",
+        "daily": translate("be.charts.period_daily", lang),
+        "weekly": translate("be.charts.period_weekly", lang),
+        "monthly": translate("be.charts.period_monthly", lang),
+        "yearly": translate("be.charts.period_yearly", lang),
     }
 
     conn = get_db()
@@ -381,7 +382,8 @@ def build_charts_payload(period: str = "weekly") -> Dict[str, Any]:
                 sm = snap_month_stats.get(ym) or {}
                 try:
                     y_num, m_num = int(ym[:4]), int(ym[5:7])
-                    label = f"{y_num}. {HU_MONTHS_SHORT.get(m_num, ym[5:7])}"
+                    m_lbl = translate(f"be.month.{m_num}", lang, default=HU_MONTHS_SHORT.get(m_num, ym[5:7]))
+                    label = f"{y_num}. {m_lbl}" if str(lang).lower().startswith("hu") else f"{m_lbl} {y_num}"
                     seasonal_plan = _seasonal_plan_for_month(annual_heat_kwh, m_num)
                 except ValueError:
                     label = ym
@@ -503,5 +505,5 @@ def build_charts_payload(period: str = "weekly") -> Dict[str, Any]:
 
 
 @router.get("/charts/telemetry")
-def get_charts_telemetry(period: str = Query("weekly")) -> Dict[str, Any]:
-    return build_charts_payload(period=period)
+def get_charts_telemetry(request: Request, period: str = Query("weekly")) -> Dict[str, Any]:
+    return build_charts_payload(period=period, lang=get_request_lang(request))

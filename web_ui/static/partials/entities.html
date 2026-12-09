@@ -1,37 +1,37 @@
 <div class="card">
-    <h2>🔌 Home Assistant Kapcsolat</h2>
+    <h2 data-i18n="entities.conn.title">🔌 Home Assistant Kapcsolat</h2>
     <div class="grid-3">
         <div class="field">
-            <label>Home Assistant URL</label>
-            <input type="text" id="ha-url" placeholder="http://homeassistant.local:8123">
+            <label data-i18n="entities.conn.url_label">Home Assistant URL</label>
+            <input type="text" id="ha-url" placeholder="http://homeassistant.local:8123" data-i18n-placeholder="entities.conn.url_placeholder">
         </div>
         <div class="field" style="grid-column: span 2;">
-            <label>Long-Lived Access Token</label>
-            <input type="password" id="ha-token" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...">
+            <label data-i18n="entities.conn.token_label">Long-Lived Access Token</label>
+            <input type="password" id="ha-token" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." data-i18n-placeholder="entities.conn.token_placeholder">
         </div>
     </div>
     <div style="margin-top: 14px; display: flex; gap: 10px; justify-content: flex-end; align-items: center;">
         <span id="ha-conn-status" style="font-size: 0.86rem; color: var(--muted); margin-right: auto;"></span>
-        <button class="btn btn-secondary" onclick="HaEntitiesModule.testConnection()">🔍 Kapcsolat tesztelése</button>
-        <button class="btn" onclick="HaEntitiesModule.saveConfig()">💾 Kapcsolat mentése és entitások betöltése</button>
+        <button class="btn btn-secondary" onclick="HaEntitiesModule.testConnection()" data-i18n="entities.conn.btn_test">🔍 Kapcsolat tesztelése</button>
+        <button class="btn" onclick="HaEntitiesModule.saveConfig()" data-i18n="entities.conn.btn_save">💾 Kapcsolat mentése és entitások betöltése</button>
     </div>
 </div>
 
 <div class="card">
     <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:14px;">
-        <h2 style="border:none; margin:0; padding:0;">📡 HA Entitások Szűrése és Szerepkör Hozzárendelése</h2>
+        <h2 style="border:none; margin:0; padding:0;" data-i18n="entities.list.title">📡 HA Entitások Szűrése és Szerepkör Hozzárendelése</h2>
         <span id="ha-monitored-count" class="badge">0 kijelölt szenzor</span>
     </div>
 
     <div class="form-row" style="margin-bottom: 14px;">
         <div class="field" style="min-width: 220px;">
-            <label>Keresés név vagy entity_id alapján</label>
-            <input type="text" id="ha-search" placeholder="pl. puffer, temp, solar, dallas..." oninput="HaEntitiesModule.renderTable()">
+            <label data-i18n="entities.list.search_label">Keresés név vagy entity_id alapján</label>
+            <input type="text" id="ha-search" placeholder="pl. puffer, temp, solar, dallas..." data-i18n-placeholder="entities.list.search_placeholder" oninput="HaEntitiesModule.renderTable()">
         </div>
         <div class="field" style="max-width: 170px;">
-            <label>Domain szűrő</label>
+            <label data-i18n="entities.list.domain_label">Domain szűrő</label>
             <select id="ha-domain-filter" onchange="HaEntitiesModule.renderTable()">
-                <option value="ALL">Összes domain</option>
+                <option value="ALL" data-i18n="entities.list.domain_all">Összes domain</option>
                 <option value="sensor">sensor</option>
                 <option value="climate">climate</option>
                 <option value="switch">switch</option>
@@ -40,29 +40,29 @@
             </select>
         </div>
         <div class="field" style="max-width: 200px;">
-            <label>Állapot szűrő</label>
+            <label data-i18n="entities.list.state_label">Állapot szűrő</label>
             <select id="ha-assigned-filter" onchange="HaEntitiesModule.renderTable()">
-                <option value="ALL">Összes entitás</option>
-                <option value="ASSIGNED">Csak kijelölt (aktív) szerepkörök</option>
-                <option value="UNASSIGNED">Csak még nem kijelöltek</option>
+                <option value="ALL" data-i18n="entities.list.state_all">Összes entitás</option>
+                <option value="ASSIGNED" data-i18n="entities.list.state_assigned">Csak kijelölt (aktív) szerepkörök</option>
+                <option value="UNASSIGNED" data-i18n="entities.list.state_unassigned">Csak még nem kijelöltek</option>
             </select>
         </div>
-        <button class="btn btn-secondary" onclick="HaEntitiesModule.loadEntities()">🔄 Frissítés HA-ból</button>
-        <button class="btn" onclick="HaEntitiesModule.saveAllChanges()">💾 Szerepkörök mentése</button>
+        <button class="btn btn-secondary" onclick="HaEntitiesModule.loadEntities()" data-i18n="entities.list.btn_refresh">🔄 Frissítés HA-ból</button>
+        <button class="btn" onclick="HaEntitiesModule.saveAllChanges()" data-i18n="entities.list.btn_save">💾 Szerepkörök mentése</button>
     </div>
 
     <div style="overflow-x: auto; max-height: 600px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px;">
         <table class="db-table" style="margin-top:0;">
             <thead style="position: sticky; top: 0; background: var(--card); z-index: 2;">
                 <tr>
-                    <th>Entitás (Entity ID & Név)</th>
-                    <th>Élő érték</th>
-                    <th style="min-width: 230px;">Energetikai szerepkör (Role)</th>
-                    <th style="min-width: 170px;">Csoport / Helyiség / Kör</th>
+                    <th data-i18n="entities.list.col_entity">Entitás (Entity ID & Név)</th>
+                    <th data-i18n="entities.list.col_state">Élő érték</th>
+                    <th style="min-width: 230px;" data-i18n="entities.list.col_role">Energetikai szerepkör (Role)</th>
+                    <th style="min-width: 170px;" data-i18n="entities.list.col_group">Csoport / Helyiség / Kör</th>
                 </tr>
             </thead>
             <tbody id="ha-entities-tbody">
-                <tr><td colspan="4" style="color:var(--muted);">Add meg a HA adatokat fent, majd kattints a betöltésre...</td></tr>
+                <tr><td colspan="4" style="color:var(--muted);" data-i18n="entities.list.initial_hint">Add meg a HA adatokat fent, majd kattints a betöltésre...</td></tr>
             </tbody>
         </table>
     </div>

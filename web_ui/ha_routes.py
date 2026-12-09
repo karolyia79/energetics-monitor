@@ -5,8 +5,10 @@ import urllib.error
 import urllib.request
 from typing import List
 from urllib.parse import urlparse
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter(prefix="/api/ha", tags=["Home Assistant"])
 
@@ -29,14 +31,14 @@ class HaConfigModel(BaseModel):
     ha_token: str = ""
 
 
-def _validate_ha_url(raw_url: str) -> str:
+def _validate_ha_url(raw_url: str, lang: str = "hu") -> str:
     """Csak http(s) sémájú, hosztot tartalmazó URL-t enged (SSRF / file:// ellen)."""
     url = (raw_url or "").strip().rstrip("/")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(
             status_code=400,
-            detail="Érvénytelen Home Assistant URL. Formátum: http(s)://host:port",
+            detail=translate("api.ha.invalid_url", lang),
         )
     return url
 
@@ -58,7 +60,7 @@ class MonitoredEntitiesSaveModel(BaseModel):
     items: List[MonitoredEntityItem]
 
 
-def _fetch_ha_states(ha_url: str, ha_token: str):
+def _fetch_ha_states(ha_url: str, ha_token: str, lang: str = "hu"):
     url = ha_url.rstrip("/") + "/api/states"
     req = urllib.request.Request(
         url,
@@ -73,9 +75,15 @@ def _fetch_ha_states(ha_url: str, ha_token: str):
             raw = resp.read().decode("utf-8")
             return json.loads(raw)
     except urllib.error.HTTPError as e:
-        raise HTTPException(status_code=e.code, detail=f"Home Assistant HTTP hiba ({e.code}): {e.reason}")
+        raise HTTPException(
+            status_code=e.code,
+            detail=translate("api.ha.http_err", lang, code=e.code, reason=e.reason),
+        )
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Nem sikerült elérni a Home Assistant szervert: {e}")
+        raise HTTPException(
+            status_code=502,
+            detail=translate("api.ha.conn_err", lang, err=e),
+        )
 
 
 @router.get("/config")
@@ -85,13 +93,13 @@ def get_ha_config():
     conn.close()
     if not row:
         return {"ha_url": "http://homeassistant.local:8123", "has_token": False}
-    # A tokent szándékosan nem adjuk vissza: aki az API-t eléri, ne tudja kiolvasni.
     return {"ha_url": row["ha_url"], "has_token": bool(row["ha_token"])}
 
 
 @router.post("/config")
-def save_ha_config(cfg: HaConfigModel):
-    url = _validate_ha_url(cfg.ha_url)
+def save_ha_config(cfg: HaConfigModel, request: Request):
+    lang = get_request_lang(request)
+    url = _validate_ha_url(cfg.ha_url, lang=lang)
     conn = get_db()
     try:
         token = cfg.ha_token.strip() or _load_stored_token(conn)
@@ -106,8 +114,9 @@ def save_ha_config(cfg: HaConfigModel):
 
 
 @router.post("/test-connection")
-def test_ha_connection(cfg: HaConfigModel):
-    url = _validate_ha_url(cfg.ha_url)
+def test_ha_connection(cfg: HaConfigModel, request: Request):
+    lang = get_request_lang(request)
+    url = _validate_ha_url(cfg.ha_url, lang=lang)
     token = cfg.ha_token.strip()
     if not token:
         conn = get_db()
@@ -116,14 +125,15 @@ def test_ha_connection(cfg: HaConfigModel):
         finally:
             conn.close()
     if not token:
-        raise HTTPException(status_code=400, detail="Add meg a Home Assistant URL-t és a Tokent!")
-    states = _fetch_ha_states(url, token)
+        raise HTTPException(status_code=400, detail=translate("api.ha.need_url_token", lang))
+    states = _fetch_ha_states(url, token, lang=lang)
     return {"status": "ok", "entity_count": len(states)}
 
 
 @router.get("/entities")
-def get_merged_entities():
+def get_merged_entities(request: Request):
     """Lekéri a HA élő entitásait és összefésüli az adatbázisban mentett szerepkörökkel."""
+    lang = get_request_lang(request)
     conn = get_db()
     cfg = conn.execute("SELECT ha_url, ha_token FROM ha_config WHERE id = 1").fetchone()
     saved_rows = conn.execute("SELECT * FROM monitored_entities").fetchall()
@@ -134,13 +144,16 @@ def get_merged_entities():
 
     if cfg and cfg["ha_url"] and cfg["ha_token"]:
         try:
-            live_states = _fetch_ha_states(cfg["ha_url"], cfg["ha_token"])
+            live_states = _fetch_ha_states(cfg["ha_url"], cfg["ha_token"], lang=lang)
         except HTTPException:
-            # Ha a HA épp nem elérhető, a már mentett entitásokat akkor is visszaadjuk
             live_states = []
 
     merged = []
     seen_ids = set()
+
+    lbl_wind = translate("api.ha.attr_wind", lang)
+    lbl_indoor = translate("api.ha.attr_indoor", lang)
+    lbl_mode = translate("api.ha.attr_mode", lang)
 
     for st in live_states:
         eid = st.get("entity_id", "")
@@ -153,9 +166,9 @@ def get_merged_entities():
         for attr_key, label, unit_suffix in [
             ("temperature", "T", "°C"),
             ("humidity", "RH", "%"),
-            ("wind_speed", "Szél", " km/h"),
-            ("current_temperature", "Belső", "°C"),
-            ("hvac_action", "Üzem", ""),
+            ("wind_speed", lbl_wind, " km/h"),
+            ("current_temperature", lbl_indoor, "°C"),
+            ("hvac_action", lbl_mode, ""),
         ]:
             val = attrs.get(attr_key)
             if val is not None and val != "":
@@ -173,7 +186,6 @@ def get_merged_entities():
             "is_online": True,
         })
 
-    # Mentett, de jelenleg nem élő entitások hozzáadása
     for eid, saved in saved_map.items():
         if eid not in seen_ids:
             merged.append({

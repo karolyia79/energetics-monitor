@@ -4,7 +4,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from core_engine.ha_lts_sync import (
@@ -28,10 +28,11 @@ from web_ui.dashboard.common import (
     normalize_volume_m3,
     safe_float,
 )
+from web_ui.i18n import get_current_lang, get_request_lang, translate
 
 router = APIRouter()
 
-_HEADER_RATING_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_HEADER_RATING_CACHE: Dict[str, Any] = {"ts": 0.0, "lang": "", "data": None}
 
 VALID_UTILITY_TYPES = ("gas", "elec", "elec_export", "water", "sewage")
 VALID_SOURCE_MODES = ("hybrid", "auto", "ha", "manual")
@@ -483,15 +484,16 @@ def set_monthly_export_claim(
     month_key: str,
     claimed: bool,
     note: str = "",
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     """Beállítja egy adott hónap (ÉÉÉÉ-HH) kimenő PV visszaigénylés állapotát."""
     mk = (month_key or "").strip()[:7]
     if len(mk) != 7 or mk[4] != "-":
-        raise HTTPException(status_code=400, detail="Érvénytelen hónap formátum (elvárt: ÉÉÉÉ-HH).")
+        raise HTTPException(status_code=400, detail=translate("be.ec.err.month_fmt", lang))
     try:
         date(int(mk[:4]), int(mk[5:7]), 1)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Érvénytelen hónap (elvárt: ÉÉÉÉ-HH).")
+        raise HTTPException(status_code=400, detail=translate("be.ec.err.month_fmt", lang))
 
     ensure_energy_cost_tables(conn)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -902,6 +904,7 @@ def compute_tiered_elec_breakdown(
     months_elapsed: float = 12.0,
     export_measured_kwh: float = 0.0,
     export_claimed_kwh: Optional[float] = None,
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     """
     Kiszámítja a villamos energia kedvezményes keretét (2 523 kWh/év) és sávos költségét,
@@ -974,7 +977,7 @@ def compute_tiered_elec_breakdown(
     return {
         "tier_active": tier_active,
         "pv_billing_mode": pv_billing_mode,
-        "pv_billing_label": "Szaldó" if pv_billing_mode == "net" else "Bruttó",
+        "pv_billing_label": translate("pdf.ec.pv_net", lang) if pv_billing_mode == "net" else translate("pdf.ec.pv_gross", lang),
         "limit_kwh": round(limit_kwh, 1),
         "pre_used_kwh": round(pre_kwh, 2),
         "measured_kwh": round(meas_kwh, 2),
@@ -1125,6 +1128,7 @@ def compute_hybrid_meter_consumption(
     ha_rollup_col: str,
     has_ha_entity: bool,
     ha_label: str,
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     """
     Hibrid mérőóra-összesítés:
@@ -1148,7 +1152,7 @@ def compute_hybrid_meter_consumption(
             "manual_part": full_manual["consumed"],
             "ha_part": 0.0,
             "ha_first_date": ha_first_date,
-            "active_source": "Manuális óraállás" if full_manual["has_consumption"] else "Nincs manuális fogyasztás",
+            "active_source": translate("be.ec.src.manual", lang) if full_manual["has_consumption"] else translate("be.ec.src.no_manual", lang),
             "manual": full_manual,
         }
 
@@ -1158,7 +1162,7 @@ def compute_hybrid_meter_consumption(
             "manual_part": 0.0,
             "ha_part": round(ha_val, 3),
             "ha_first_date": ha_first_date,
-            "active_source": ha_label if (ha_val > 0.0001 or has_ha_entity) else "Nincs HA mérés",
+            "active_source": ha_label if (ha_val > 0.0001 or has_ha_entity) else translate("be.ec.src.no_ha", lang),
             "manual": full_manual,
         }
 
@@ -1175,7 +1179,7 @@ def compute_hybrid_meter_consumption(
         manual_part = pre_ha_manual["consumed"]
         total_val = round(manual_part + ha_val, 3)
         if manual_part > 0.0001:
-            src_lbl = f"Hibrid (Kézi {ha_first_date}-ig + {ha_label})"
+            src_lbl = translate("be.ec.src.hybrid_split", lang, date=ha_first_date, ha=ha_label)
         else:
             src_lbl = ha_label
         return {
@@ -1189,9 +1193,9 @@ def compute_hybrid_meter_consumption(
 
     if full_manual["has_consumption"]:
         src_lbl = (
-            f"Hibrid (Kézi • {ha_label} készenlétben)"
+            translate("be.ec.src.hybrid_ready", lang, ha=ha_label)
             if has_ha_entity
-            else "Manuális óraállás"
+            else translate("be.ec.src.manual", lang)
         )
         return {
             "measured_total": full_manual["consumed"],
@@ -1207,7 +1211,7 @@ def compute_hybrid_meter_consumption(
         "manual_part": 0.0,
         "ha_part": 0.0,
         "ha_first_date": ha_first_date,
-        "active_source": f"{ha_label} (gyűjtés indul)" if has_ha_entity else "Nincs aktív mérés",
+        "active_source": translate("be.ec.src.ha_starting", lang, ha=ha_label) if has_ha_entity else translate("be.ec.src.none", lang),
         "manual": full_manual,
     }
 
@@ -1227,7 +1231,7 @@ def _wood_amount_to_kg(amount: float, unit: str, kg_per_m3: float) -> float:
     return amt * 100.0
 
 
-def _parse_date_to_epoch(date_str: str) -> Tuple[str, int]:
+def _parse_date_to_epoch(date_str: str, lang: str = "hu") -> Tuple[str, int]:
     cleaned = (date_str or "").strip()
     if not cleaned:
         now = datetime.now()
@@ -1239,7 +1243,7 @@ def _parse_date_to_epoch(date_str: str) -> Tuple[str, int]:
             return cleaned[:10], int(now.timestamp())
         return cleaned[:10], int(datetime(dt.year, dt.month, dt.day, 12, 0, 0).timestamp())
     except ValueError:
-        raise HTTPException(status_code=400, detail="Érvénytelen dátumformátum (elvárt: ÉÉÉÉ-HH-NN).")
+        raise HTTPException(status_code=400, detail=translate("be.ec.err.date_fmt", lang))
 
 
 def _query_ha_period_totals(
@@ -1482,6 +1486,7 @@ def compute_dictation_alerts(
     conn: sqlite3.Connection,
     cfg: Optional[Dict[str, Any]] = None,
     ref_date: Optional[date] = None,
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     """
     Kigyűjti az aktuális hónapban esedékes, manuális diktálást igénylő közműveket
@@ -1550,7 +1555,7 @@ def compute_dictation_alerts(
 
         item_info = {
             "utility_type": utype,
-            "label": meta["label"],
+            "label": translate(f"ec.util.{utype}", lang, default=meta["label"]),
             "icon": meta["icon"],
             "unit": meta["unit"],
             "enabled": enabled,
@@ -1664,6 +1669,7 @@ def _build_buckets(
     start_override: Optional[date] = None,
     end_override: Optional[date] = None,
     daily_days: Optional[int] = None,
+    lang: str = "hu",
 ) -> List[Dict[str, Any]]:
     buckets: List[Dict[str, Any]] = []
 
@@ -1764,7 +1770,7 @@ def _build_buckets(
     for yr in range(start_yr, end_yr + 1):
         buckets.append({
             "key": str(yr),
-            "label": f"{yr}. év",
+            "label": translate("be.ec.bucket.year_lbl", lang, yr=yr),
             "start_date": date(yr, 1, 1),
             "end_date": date(yr, 12, 31),
         })
@@ -1839,6 +1845,7 @@ def build_energy_costs_report(
     start_date_str: Optional[str] = None,
     end_date_str: Optional[str] = None,
     days: Optional[int] = None,
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     """
     Összeállítja az Energiaköltségek Kimutatás adatait (napi, heti, havi vagy éves bontásban),
@@ -1877,7 +1884,7 @@ def build_energy_costs_report(
         start_override = end_override - timedelta(days=6)
     is_custom_range = bool(start_override and end_override)
 
-    summary = get_energy_costs_summary()
+    summary = get_energy_costs_summary(lang=lang)
     cfg = summary["settings"]
     period = compute_billing_period(
         cfg["billing_period_start_month"],
@@ -1912,6 +1919,7 @@ def build_energy_costs_report(
             start_override=start_override,
             end_override=end_override,
             daily_days=days,
+            lang=lang,
         )
         win_start = buckets[0]["start_date"]
         win_end = buckets[-1]["end_date"]
@@ -2224,11 +2232,11 @@ def build_energy_costs_report(
             b_is_claimed = bool(b_exp_claimed_kwh > 0.001 and b_exp_unclaimed_kwh <= 0.001)
 
         if used_ha and used_manual:
-            src_tag = "Hibrid"
+            src_tag = translate("be.ec.tag.hybrid", lang)
         elif used_ha:
             src_tag = "HA"
         elif used_manual:
-            src_tag = "Kézi"
+            src_tag = translate("be.ec.tag.manual", lang)
         else:
             src_tag = "—"
 
@@ -2338,23 +2346,26 @@ def build_energy_costs_report(
         next_anchor = min(today, _shift_year_safe(anchor, 3)).isoformat()
         can_go_next = win_end.year < today.year
 
+    sep_k = " " if str(lang).lower().startswith("hu") else ","
+    fmt_i = lambda n: f"{int(round(n)):,}".replace(",", sep_k)
+
     if is_custom_range:
-        gran_label = f"Egyéni időszak ({win_start_iso} – {win_end_iso})"
+        gran_label = translate("be.ec.gran.custom", lang, start=win_start_iso, end=win_end_iso)
     else:
         gran_labels = {
-            "daily": f"Napi bontás ({len(buckets)} nap)",
-            "weekly": "Heti bontás (12 hét)",
-            "monthly": f"Havi bontás ({period['label']})",
-            "yearly": "Éves bontás",
+            "daily": translate("be.ec.gran.daily", lang, n=len(buckets)),
+            "weekly": translate("be.ec.gran.weekly", lang),
+            "monthly": translate("be.ec.gran.monthly", lang, bp=period["label"]),
+            "yearly": translate("be.ec.gran.yearly", lang),
         }
         gran_label = gran_labels[gran]
 
     cost_shares = [
-        ("Földgáz", tot_gas_ft, cfg["gas_enabled"]),
-        ("Villamos energia", tot_elec_ft, cfg["elec_enabled"]),
-        ("Tűzifa / Biomassza", tot_wood_ft, cfg["wood_enabled"]),
-        ("Víz", tot_water_ft, cfg["water_enabled"]),
-        ("Szennyvíz", tot_sewage_ft, cfg["sewage_enabled"]),
+        (translate("ec.util.gas", lang), tot_gas_ft, cfg["gas_enabled"]),
+        (translate("ec.util.elec", lang), tot_elec_ft, cfg["elec_enabled"]),
+        (translate("ec.util.wood", lang), tot_wood_ft, cfg["wood_enabled"]),
+        (translate("ec.util.water", lang), tot_water_ft, cfg["water_enabled"]),
+        (translate("ec.util.sewage", lang), tot_sewage_ft, cfg["sewage_enabled"]),
     ]
     active_shares = [x for x in cost_shares if x[2] and x[1] > 0]
     top_util = max(active_shares, key=lambda x: x[1]) if active_shares else None
@@ -2364,79 +2375,98 @@ def build_energy_costs_report(
 
     if grand_total_ft > 0:
         paragraphs.append(
-            f"A kiválasztott időszakban ({win_start_iso} – {win_end_iso}, {gran_label.lower()}) "
-            f"a teljes rezsi {grand_total_ft:,} Ft volt (ebből Fűtés–Hűtés: {tot_hvac_total_ft:,} Ft), "
-            f"aktív időegységenként átlagosan {avg_bucket_ft:,} Ft kiadással.".replace(",", " ")
+            translate(
+                "be.ec.nar.total",
+                lang,
+                start=win_start_iso,
+                end=win_end_iso,
+                gran=gran_label.lower(),
+                tot=fmt_i(grand_total_ft),
+                hvac=fmt_i(tot_hvac_total_ft),
+                avg=fmt_i(avg_bucket_ft),
+            )
         )
         if top_util:
             share_pct = round((top_util[1] / grand_total_ft) * 100.0, 1)
             paragraphs.append(
-                f"A legnagyobb költségtétel a(z) {top_util[0]} volt {top_util[1]:,} Ft összeggel "
-                f"(a teljes rezsi {share_pct:.1f}%-a).".replace(",", " ")
+                translate("be.ec.nar.top_util", lang, name=top_util[0], cost=fmt_i(top_util[1]), pct=f"{share_pct:.1f}")
             )
-            highlights.append(f"Legnagyobb tétel: {top_util[0]} ({share_pct:.1f}%)")
+            highlights.append(translate("be.ec.nar.hl_top", lang, name=top_util[0], pct=f"{share_pct:.1f}"))
         if peak_bucket and peak_bucket["total_cost_ft"] > 0:
             paragraphs.append(
-                f"A legmagasabb költségű időszak a(z) {peak_bucket['label']} volt "
-                f"({peak_bucket['total_cost_ft']:,} Ft).".replace(",", " ")
+                translate("be.ec.nar.peak", lang, label=peak_bucket["label"], cost=fmt_i(peak_bucket["total_cost_ft"]))
             )
-            highlights.append(f"Csúcsidőszak: {peak_bucket['label']} ({peak_bucket['total_cost_ft']:,} Ft)".replace(",", " "))
+            highlights.append(
+                translate("be.ec.nar.hl_peak", lang, label=peak_bucket["label"], cost=fmt_i(peak_bucket["total_cost_ft"]))
+            )
     else:
-        paragraphs.append(
-            f"A kiválasztott időszakban ({win_start_iso} – {win_end_iso}) még nincs rögzített fogyasztás vagy költség. "
-            f"A korábbi havi óraállások kézi rögzítésével vagy HA adatszinkronizálással a kimutatás azonnal feltöltődik."
-        )
+        paragraphs.append(translate("be.ec.nar.empty", lang, start=win_start_iso, end=win_end_iso))
 
     tot_elec_heat_share = round(min(100.0, (tot_elec_heat / tot_elec_total) * 100.0), 1) if tot_elec_total > 0.1 else 0.0
     tot_elec_cool_share = round(min(100.0, (tot_elec_cool / tot_elec_total) * 100.0), 1) if tot_elec_total > 0.1 else 0.0
     if cfg["elec_enabled"] and (tot_elec_heat > 0.1 or tot_elec_cool > 0.1):
         paragraphs.append(
-            f"A mért villamos energia felhasználásból ({tot_elec_total:.1f} kWh összesen) "
-            f"{tot_elec_heat:.1f} kWh fordult fűtésre ({tot_elec_heat_share:.1f}%), "
-            f"{tot_elec_cool:.1f} kWh hűtésre ({tot_elec_cool_share:.1f}%), "
-            f"HVAC gépészetre {tot_elec_mech:.1f} kWh ({tot_mech_elec_ft:,} Ft), míg az egyéb háztartási fogyasztás {tot_elec_other:.1f} kWh volt "
-            f"(teljes HVAC áramköltség: {tot_hvac_elec_ft:,} Ft).".replace(",", " ")
+            translate(
+                "be.ec.nar.elec_hvac",
+                lang,
+                tot=f"{tot_elec_total:.1f}",
+                heat=f"{tot_elec_heat:.1f}",
+                hpct=f"{tot_elec_heat_share:.1f}",
+                cool=f"{tot_elec_cool:.1f}",
+                cpct=f"{tot_elec_cool_share:.1f}",
+                mech=f"{tot_elec_mech:.1f}",
+                mechFt=fmt_i(tot_mech_elec_ft),
+                other=f"{tot_elec_other:.1f}",
+                hvacFt=fmt_i(tot_hvac_elec_ft),
+            )
         )
-        highlights.append(f"Fűtési áram: {tot_elec_heat:.1f} kWh ({tot_elec_heat_share:.1f}%)")
+        highlights.append(translate("be.ec.nar.hl_eheat", lang, kwh=f"{tot_elec_heat:.1f}", pct=f"{tot_elec_heat_share:.1f}"))
         if tot_elec_cool > 0.1:
-            highlights.append(f"Hűtési áram: {tot_elec_cool:.1f} kWh ({tot_elec_cool_share:.1f}%)")
+            highlights.append(translate("be.ec.nar.hl_ecool", lang, kwh=f"{tot_elec_cool:.1f}", pct=f"{tot_elec_cool_share:.1f}"))
 
     if cfg["elec_enabled"] and cfg["elec_export_enabled"] and tot_elec_out > 0.1:
         if pv_mode == "gross":
             paragraphs.append(
-                f"Napelemes visszatáplálás (havi bruttó elszámolás): {tot_elec_in:.1f} kWh vételezés mellett "
-                f"{tot_elec_out:.1f} kWh visszatáplálás történt — ebből visszaigényelve: "
-                f"{tot_exp_claimed_kwh:.1f} kWh ({tot_exp_claimed_ft:,} Ft), "
-                f"nem visszaigényelve: {tot_exp_unclaimed_kwh:.1f} kWh ({tot_exp_unclaimed_ft:,} Ft).".replace(",", " ")
-            )
-            highlights.append(
-                f"PV visszaigényelve: {tot_exp_claimed_kwh:.1f} kWh ({tot_exp_claimed_ft:,} Ft)".replace(",", " ")
-            )
-            if tot_exp_unclaimed_kwh > 0.1:
-                highlights.append(
-                    f"PV nem igényelve: {tot_exp_unclaimed_kwh:.1f} kWh ({tot_exp_unclaimed_ft:,} Ft)".replace(",", " ")
+                translate(
+                    "be.ec.nar.pv_gross",
+                    lang,
+                    imp=f"{tot_elec_in:.1f}",
+                    exp=f"{tot_elec_out:.1f}",
+                    ck=f"{tot_exp_claimed_kwh:.1f}",
+                    cf=fmt_i(tot_exp_claimed_ft),
+                    uk=f"{tot_exp_unclaimed_kwh:.1f}",
+                    uf=fmt_i(tot_exp_unclaimed_ft),
                 )
+            )
+            highlights.append(translate("be.ec.nar.hl_pv_cl", lang, kwh=f"{tot_exp_claimed_kwh:.1f}", ft=fmt_i(tot_exp_claimed_ft)))
+            if tot_exp_unclaimed_kwh > 0.1:
+                highlights.append(translate("be.ec.nar.hl_pv_uncl", lang, kwh=f"{tot_exp_unclaimed_kwh:.1f}", ft=fmt_i(tot_exp_unclaimed_ft)))
         else:
             paragraphs.append(
-                f"Napelemes visszatáplálás (szaldó elszámolás): {tot_elec_in:.1f} kWh vételezés mellett "
-                f"{tot_elec_out:.1f} kWh visszatáplálás történt (nettó egyenleg: {tot_elec_in - tot_elec_out:+.1f} kWh, "
-                f"jóváírás: {tot_elec_credit_ft:,} Ft).".replace(",", " ")
+                translate(
+                    "be.ec.nar.pv_net",
+                    lang,
+                    imp=f"{tot_elec_in:.1f}",
+                    exp=f"{tot_elec_out:.1f}",
+                    net=f"{tot_elec_in - tot_elec_out:+.1f}",
+                    cred=fmt_i(tot_elec_credit_ft),
+                )
             )
-            highlights.append(f"PV visszatáplálás: {tot_elec_out:.1f} kWh (jóváírás: {tot_elec_credit_ft:,} Ft)".replace(",", " "))
+            highlights.append(translate("be.ec.nar.hl_pv_net", lang, kwh=f"{tot_elec_out:.1f}", cred=fmt_i(tot_elec_credit_ft)))
 
     if cfg["gas_enabled"] and summary["gas"]["tier_active"]:
         g_sum = summary["gas"]
         highlights.append(
-            f"Gáz kedvezményes keret: {g_sum['quota_used_pct']:.1f}% ({g_sum['total_m3']:.1f} / {g_sum['limit_m3']:.0f} m³)"
+            translate("be.ec.nar.hl_gas_q", lang, pct=f"{g_sum['quota_used_pct']:.1f}", used=f"{g_sum['total_m3']:.1f}", lim=f"{g_sum['limit_m3']:.0f}")
         )
     if cfg["elec_enabled"] and summary["elec"]["tier_active"]:
         e_sum = summary["elec"]
         highlights.append(
-            f"Áram kedvezményes keret: {e_sum['quota_used_pct']:.1f}% ({e_sum['billable_kwh']:.0f} / {e_sum['limit_kwh']:.0f} kWh)"
+            translate("be.ec.nar.hl_elec_q", lang, pct=f"{e_sum['quota_used_pct']:.1f}", used=f"{e_sum['billable_kwh']:.0f}", lim=f"{e_sum['limit_kwh']:.0f}")
         )
     if cfg["sewage_enabled"]:
-        sew_mode_txt = "külön szennyvízmérő" if cfg["sewage_mode"] == "separate_meter" else "vízóra alapján"
-        highlights.append(f"Szennyvíz ({sew_mode_txt}): {tot_sewage_m3:.1f} m³ ({tot_sewage_ft:,} Ft)".replace(",", " "))
+        sew_mode_txt = translate("pdf.ec.sew_sep", lang) if cfg["sewage_mode"] == "separate_meter" else translate("pdf.ec.sew_mir", lang)
+        highlights.append(translate("be.ec.nar.hl_sew", lang, mode=sew_mode_txt, m3=f"{tot_sewage_m3:.1f}", ft=fmt_i(tot_sewage_ft)))
 
     return {
         "status": "ok",
@@ -2748,19 +2778,21 @@ def save_energy_cost_settings(payload: EnergyCostSettingsPayload) -> Dict[str, A
 
 @router.get("/energy-costs/dictation-alerts")
 def get_dictation_alerts() -> Dict[str, Any]:
+    lang = get_current_lang()
     conn = get_db()
     try:
-        return compute_dictation_alerts(conn)
+        return compute_dictation_alerts(conn, lang=lang)
     finally:
         conn.close()
 
 
 @router.get("/energy-costs/meter-config")
-def get_meter_config() -> Dict[str, Any]:
+def get_meter_config(request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     conn = get_db()
     try:
         cfg = load_energy_cost_settings(conn)
-        alerts = compute_dictation_alerts(conn, cfg=cfg)
+        alerts = compute_dictation_alerts(conn, cfg=cfg, lang=lang)
         available = _list_available_ha_meter_entities(conn)
         return {
             "status": "ok",
@@ -2775,7 +2807,8 @@ def get_meter_config() -> Dict[str, Any]:
 
 
 @router.post("/energy-costs/meter-config")
-def save_meter_config(payload: MeterConfigPayload) -> Dict[str, Any]:
+def save_meter_config(payload: MeterConfigPayload, request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     conn = get_db()
     try:
         ensure_energy_cost_tables(conn)
@@ -2845,7 +2878,7 @@ def save_meter_config(payload: MeterConfigPayload) -> Dict[str, Any]:
         sync_energy_costs_to_roi_settings(conn, new_cfg)
         conn.commit()
         _HEADER_RATING_CACHE["ts"] = 0.0
-        alerts = compute_dictation_alerts(conn, cfg=new_cfg)
+        alerts = compute_dictation_alerts(conn, cfg=new_cfg, lang=lang)
         return {
             "status": "ok",
             "settings": new_cfg,
@@ -2886,17 +2919,15 @@ def get_meter_readings(utility_type: Optional[str] = None, limit: int = 100) -> 
 
 
 @router.post("/energy-costs/readings")
-def add_meter_reading(payload: MeterReadingCreatePayload) -> Dict[str, Any]:
+def add_meter_reading(payload: MeterReadingCreatePayload, request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     utype = (payload.utility_type or "").strip().lower()
     if utype not in VALID_UTILITY_TYPES:
-        raise HTTPException(
-            status_code=400,
-            detail="Érvénytelen közműtípus (gas, elec, elec_export, water, sewage).",
-        )
+        raise HTTPException(status_code=400, detail=translate("be.ec.err.util_type", lang))
     if payload.reading_value < 0:
-        raise HTTPException(status_code=400, detail="A mérőóra állása nem lehet negatív.")
+        raise HTTPException(status_code=400, detail=translate("be.ec.err.neg_val", lang))
 
-    date_iso, ts_epoch = _parse_date_to_epoch(payload.reading_date)
+    date_iso, ts_epoch = _parse_date_to_epoch(payload.reading_date, lang=lang)
     default_unit = UTILITY_META[utype]["unit"]
     unit = (payload.unit or default_unit).strip()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2925,7 +2956,7 @@ def add_meter_reading(payload: MeterReadingCreatePayload) -> Dict[str, Any]:
             ),
         )
         if utype == "elec_export" and exp_claimed_flag:
-            set_monthly_export_claim(conn, date_iso[:7], True, note=(payload.note or "").strip())
+            set_monthly_export_claim(conn, date_iso[:7], True, note=(payload.note or "").strip(), lang=lang)
         else:
             conn.commit()
         return {"status": "ok", "id": cur.lastrowid}
@@ -2961,14 +2992,15 @@ def get_wood_logs(limit: int = 100) -> Dict[str, Any]:
 
 
 @router.post("/energy-costs/wood-logs")
-def add_wood_log(payload: WoodLogCreatePayload) -> Dict[str, Any]:
+def add_wood_log(payload: WoodLogCreatePayload, request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     if payload.amount <= 0:
-        raise HTTPException(status_code=400, detail="A tűzifa mennyiségének pozitívnak kell lennie.")
+        raise HTTPException(status_code=400, detail=translate("be.ec.err.pos_wood", lang))
     unit = (payload.unit or "q").strip().lower()
     if unit not in VALID_WOOD_UNITS:
         unit = "q"
 
-    date_iso, ts_epoch = _parse_date_to_epoch(payload.log_date)
+    date_iso, ts_epoch = _parse_date_to_epoch(payload.log_date, lang=lang)
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     conn = get_db()
@@ -3019,6 +3051,7 @@ def delete_wood_log(log_id: int) -> Dict[str, Any]:
 
 @router.get("/energy-costs/report")
 def get_energy_costs_report(
+    request: Request,
     granularity: str = Query("monthly"),
     anchor_date: Optional[str] = Query(None),
     start_date: Optional[str] = Query(None),
@@ -3031,6 +3064,7 @@ def get_energy_costs_report(
         start_date_str=start_date,
         end_date_str=end_date,
         days=days,
+        lang=get_request_lang(request),
     )
 
 
@@ -3044,10 +3078,11 @@ def get_export_claims() -> Dict[str, Any]:
 
 
 @router.post("/energy-costs/export-claims")
-def save_export_claim(payload: MonthlyExportClaimPayload) -> Dict[str, Any]:
+def save_export_claim(payload: MonthlyExportClaimPayload, request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     conn = get_db()
     try:
-        res = set_monthly_export_claim(conn, payload.month_key, payload.claimed, payload.note)
+        res = set_monthly_export_claim(conn, payload.month_key, payload.claimed, payload.note, lang=lang)
         return {"status": "ok", "claim": res, "claims": load_monthly_export_claims(conn)}
     finally:
         conn.close()
@@ -3184,6 +3219,7 @@ def _compute_current_month_usage(
     conn: sqlite3.Connection,
     cfg: Dict[str, Any],
     ref_date: Optional[date] = None,
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     """
     Kiszámítja az aktuális naptári hónap (1. napjától máig) energiafelhasználását
@@ -3271,7 +3307,7 @@ def _compute_current_month_usage(
         items.append({
             "key": "elec",
             "icon": "⚡",
-            "label": "Áram",
+            "label": translate("be.ec.hdr.elec", lang),
             "value": round(elec_total_kwh, 1),
             "unit": "kWh",
             "import_kwh": round(elec_import_kwh, 1),
@@ -3282,7 +3318,7 @@ def _compute_current_month_usage(
         items.append({
             "key": "gas",
             "icon": "🔥",
-            "label": "Gáz",
+            "label": translate("be.ec.hdr.gas", lang),
             "value": round(gas_m3, 1),
             "unit": "m³",
         })
@@ -3290,7 +3326,7 @@ def _compute_current_month_usage(
         items.append({
             "key": "wood",
             "icon": "🪵",
-            "label": "Fa",
+            "label": translate("be.ec.hdr.wood", lang),
             "value": round(wood_q, 1),
             "unit": "q",
         })
@@ -3298,7 +3334,7 @@ def _compute_current_month_usage(
         items.append({
             "key": "water",
             "icon": "💧",
-            "label": "Víz",
+            "label": translate("be.ec.hdr.water", lang),
             "value": round(water_m3, 1),
             "unit": "m³",
         })
@@ -3306,7 +3342,7 @@ def _compute_current_month_usage(
         items.append({
             "key": "sewage",
             "icon": "🚰",
-            "label": "Szennyvíz",
+            "label": translate("be.ec.hdr.sewage", lang),
             "value": round(sewage_m3, 1),
             "unit": "m³",
         })
@@ -3335,16 +3371,20 @@ def _compute_current_month_usage(
     }
 
 
-def _get_cached_energy_rating(ttl_sec: float = 60.0) -> Optional[Dict[str, Any]]:
+def _get_cached_energy_rating(ttl_sec: float = 60.0, lang: str = "hu") -> Optional[Dict[str, Any]]:
     """Könnyű, 60 másodperces gyorsítótárazott energetikai besorolás lekérés a fejléchez."""
     now = time.monotonic()
-    if _HEADER_RATING_CACHE["data"] is not None and (now - float(_HEADER_RATING_CACHE["ts"])) < ttl_sec:
+    if (
+        _HEADER_RATING_CACHE["data"] is not None
+        and _HEADER_RATING_CACHE.get("lang") == lang
+        and (now - float(_HEADER_RATING_CACHE["ts"])) < ttl_sec
+    ):
         return _HEADER_RATING_CACHE["data"]
 
     try:
         from web_ui.dashboard.analysis_routes import get_building_energy_analysis
 
-        an = get_building_energy_analysis(recalc=False)
+        an = get_building_energy_analysis(recalc=False, lang=lang)
         rat = (an or {}).get("rating") or {}
         ov = rat.get("overall") or {}
         env = rat.get("envelope_only") or {}
@@ -3357,6 +3397,7 @@ def _get_cached_energy_rating(ttl_sec: float = 60.0) -> Optional[Dict[str, Any]]
                 "envelope_code": str(env.get("code") or ""),
             }
             _HEADER_RATING_CACHE["ts"] = now
+            _HEADER_RATING_CACHE["lang"] = lang
             _HEADER_RATING_CACHE["data"] = res
             return res
     except Exception:
@@ -3372,15 +3413,16 @@ def get_header_status() -> Dict[str, Any]:
     - Aktuális havi teljes energiafelhasználás (csak a bekapcsolt/monitorozott közművekre)
     - Aktuális havi diktálási figyelmeztetések
     """
+    lang = get_current_lang()
     conn = get_db()
     try:
         cfg = load_energy_cost_settings(conn)
-        current_month = _compute_current_month_usage(conn, cfg)
-        dictation = compute_dictation_alerts(conn, cfg=cfg)
+        current_month = _compute_current_month_usage(conn, cfg, lang=lang)
+        dictation = compute_dictation_alerts(conn, cfg=cfg, lang=lang)
     finally:
         conn.close()
 
-    rating = _get_cached_energy_rating()
+    rating = _get_cached_energy_rating(lang=lang)
     return {
         "status": "ok",
         "rating": rating,
@@ -3390,11 +3432,12 @@ def get_header_status() -> Dict[str, Any]:
 
 
 @router.get("/energy-costs/summary")
-def get_energy_costs_summary() -> Dict[str, Any]:
+def get_energy_costs_summary(lang: Optional[str] = None) -> Dict[str, Any]:
     """
     Összesíti az aktuális elszámolási időszak gáz-, villany (bejövő + kimenő PV)-,
     tűzifa-, víz- és szennyvízköltségeit, hibrid mérőállásait és kedvezményes kereteit.
     """
+    lang = lang or get_current_lang()
     conn = get_db()
     try:
         ensure_energy_cost_tables(conn)
@@ -3406,7 +3449,7 @@ def get_energy_costs_summary() -> Dict[str, Any]:
         )
         ha_totals = _query_ha_period_totals(conn, period["start_date"], period["end_date"])
         ha_live = _live_ha_meter_info(cfg=cfg)
-        dictation = compute_dictation_alerts(conn, cfg=cfg)
+        dictation = compute_dictation_alerts(conn, cfg=cfg, lang=lang)
         available_entities = _list_available_ha_meter_entities(conn)
 
         # 1. Földgáz hibrid számítás
@@ -3419,14 +3462,15 @@ def get_energy_costs_summary() -> Dict[str, Any]:
             ha_period_val=ha_totals["gas_m3"],
             ha_rollup_col="gas_consumed_m3",
             has_ha_entity=bool(ha_live["gas_entities"]),
-            ha_label="HA gázóra",
+            ha_label=translate("be.ec.ha_lbl.gas", lang),
+            lang=lang,
         )
 
         # 2. Villamos energia bejövő hibrid számítás
         use_elec_meter_col = (ha_totals["elec_meter_kwh"] > 0.01) or bool(ha_live["elec_entities"])
         ha_elec_val = ha_totals["elec_meter_kwh"] if use_elec_meter_col else ha_totals["grid_import_kwh"]
         ha_elec_col = "elec_meter_kwh" if use_elec_meter_col else "grid_import_kwh"
-        ha_elec_lbl = "HA villanyóra" if use_elec_meter_col else "HA hálózati vételezés"
+        ha_elec_lbl = translate("be.ec.ha_lbl.elec_meter", lang) if use_elec_meter_col else translate("be.ec.ha_lbl.grid_import", lang)
         elec_hyb = compute_hybrid_meter_consumption(
             conn=conn,
             utility_type="elec",
@@ -3437,13 +3481,14 @@ def get_energy_costs_summary() -> Dict[str, Any]:
             ha_rollup_col=ha_elec_col,
             has_ha_entity=bool(ha_live["elec_entities"] or ha_live["grid_entities"]),
             ha_label=ha_elec_lbl,
+            lang=lang,
         )
 
         # 2b. Villamos energia kimenő (napelem visszatáplálás) hibrid számítás
         use_exp_meter_col = (ha_totals["elec_export_meter_kwh"] > 0.01) or bool(ha_live["elec_export_entities"])
         ha_exp_val = ha_totals["elec_export_meter_kwh"] if use_exp_meter_col else ha_totals["grid_export_kwh"]
         ha_exp_col = "elec_export_meter_kwh" if use_exp_meter_col else "grid_export_kwh"
-        ha_exp_lbl = "HA kimenő óra" if use_exp_meter_col else "HA visszatáplálás"
+        ha_exp_lbl = translate("be.ec.ha_lbl.export_meter", lang) if use_exp_meter_col else translate("be.ec.ha_lbl.grid_export", lang)
         elec_exp_hyb = compute_hybrid_meter_consumption(
             conn=conn,
             utility_type="elec_export",
@@ -3454,6 +3499,7 @@ def get_energy_costs_summary() -> Dict[str, Any]:
             ha_rollup_col=ha_exp_col,
             has_ha_entity=bool(ha_live["elec_export_entities"] or ha_live["grid_entities"]),
             ha_label=ha_exp_lbl,
+            lang=lang,
         )
 
         # 4. Víz hibrid számítás
@@ -3466,7 +3512,8 @@ def get_energy_costs_summary() -> Dict[str, Any]:
             ha_period_val=ha_totals["water_m3"],
             ha_rollup_col="water_consumed_m3",
             has_ha_entity=bool(ha_live["water_entities"]),
-            ha_label="HA vízóra",
+            ha_label=translate("be.ec.ha_lbl.water", lang),
+            lang=lang,
         )
 
         # 5. Szennyvíz hibrid számítás (külön mérő esetén)
@@ -3479,7 +3526,8 @@ def get_energy_costs_summary() -> Dict[str, Any]:
             ha_period_val=ha_totals["sewage_m3"],
             ha_rollup_col="sewage_consumed_m3",
             has_ha_entity=bool(ha_live["sewage_entities"]),
-            ha_label="HA szennyvízmérő",
+            ha_label=translate("be.ec.ha_lbl.sewage", lang),
+            lang=lang,
         )
 
         wood_rows = [
@@ -3548,6 +3596,7 @@ def get_energy_costs_summary() -> Dict[str, Any]:
         months_elapsed=period["months_elapsed"],
         export_measured_kwh=elec_exp_hyb["measured_total"] if cfg["elec_export_enabled"] else 0.0,
         export_claimed_kwh=period_claimed_export_kwh,
+        lang=lang,
     )
     elec_summary["enabled"] = bool(cfg["elec_enabled"])
     elec_summary["source_mode"] = cfg["elec_source_mode"]
@@ -3597,24 +3646,24 @@ def get_energy_costs_summary() -> Dict[str, Any]:
     if wood_mode == "ha":
         wood_meas_q = ha_est_wood_q
         wood_meas_cost = wood_meas_q * wood_price_q
-        wood_active_source = "HA vízköri hőből becsülve"
+        wood_active_source = translate("be.ec.wood.ha_est", lang)
     elif wood_mode in ("auto", "hybrid"):
         if manual_wood_q > 0.01:
             wood_meas_q = manual_wood_q
             wood_meas_cost = manual_wood_cost
-            wood_active_source = "Manuális tűzifa-napló"
+            wood_active_source = translate("be.ec.wood.manual_log", lang)
         elif ha_est_wood_q > 0.01:
             wood_meas_q = ha_est_wood_q
             wood_meas_cost = wood_meas_q * wood_price_q
-            wood_active_source = "HA vízköri hőből becsülve"
+            wood_active_source = translate("be.ec.wood.ha_est", lang)
         else:
             wood_meas_q = 0.0
             wood_meas_cost = 0.0
-            wood_active_source = "Nincs rögzített fogyasztás"
+            wood_active_source = translate("be.ec.wood.none", lang)
     else:
         wood_meas_q = manual_wood_q
         wood_meas_cost = manual_wood_cost
-        wood_active_source = "Manuális tűzifa-napló"
+        wood_active_source = translate("be.ec.wood.manual_log", lang)
 
     wood_pre_q = max(0.0, float(cfg["wood_pre_used_q"] or 0.0))
     wood_pre_cost = wood_pre_q * wood_price_q
@@ -3684,9 +3733,9 @@ def get_energy_costs_summary() -> Dict[str, Any]:
         sewage_manual_part = water_hyb["manual_part"]
         sewage_ha_part = water_hyb["ha_part"]
         sewage_active_source = (
-            "Bejövő vízmérő alapján"
+            translate("be.ec.sew.mirror", lang)
             if cfg["water_enabled"]
-            else "Bejövő vízmérő alapján (víz kikapcsolva — válts külön mérőre!)"
+            else translate("be.ec.sew.mirror_warn", lang)
         )
         sewage_manual_info = water_hyb["manual"]
         sewage_live_m3 = ha_live["water_live_m3"]
@@ -3709,7 +3758,7 @@ def get_energy_costs_summary() -> Dict[str, Any]:
     sewage_summary = {
         "enabled": bool(cfg["sewage_enabled"]),
         "mode": sewage_mode,
-        "mode_label": "Bejövő vízmérő alapján" if sewage_mode == "water_mirror" else "Külön szennyvízmérő",
+        "mode_label": translate("be.ec.sew.mirror", lang) if sewage_mode == "water_mirror" else translate("be.ec.sew.separate", lang),
         "source_mode": cfg["sewage_source_mode"],
         "entity_id": cfg["sewage_entity_id"],
         "dictation_day": cfg["sewage_dictation_day"],
@@ -3741,7 +3790,7 @@ def get_energy_costs_summary() -> Dict[str, Any]:
 
     _conn_cm = get_db()
     try:
-        current_month_usage = _compute_current_month_usage(_conn_cm, cfg)
+        current_month_usage = _compute_current_month_usage(_conn_cm, cfg, lang=lang)
     finally:
         _conn_cm.close()
 

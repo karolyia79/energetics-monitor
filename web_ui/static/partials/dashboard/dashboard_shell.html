@@ -1,13 +1,13 @@
 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; border-bottom:1px solid var(--border); padding-bottom:12px;">
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <button id="dash-subbtn-overview" class="btn" onclick="DashboardShell.switchTab('overview')">📊 Áttekintés</button>
-        <button id="dash-subbtn-heating" class="btn btn-secondary" onclick="DashboardShell.switchTab('heating')">🔥 Fűtés & Puffer</button>
-        <button id="dash-subbtn-rooms" class="btn btn-secondary" onclick="DashboardShell.switchTab('rooms')">🏠 Helyiségek & Hőveszteség</button>
-        <button id="dash-subbtn-solar" class="btn btn-secondary" onclick="DashboardShell.switchTab('solar')">☀️ Napelem & Energia-mérleg</button>
+        <button id="dash-subbtn-overview" class="btn" onclick="DashboardShell.switchTab('overview')" data-i18n="dash.shell.tab_overview">📊 Áttekintés</button>
+        <button id="dash-subbtn-heating" class="btn btn-secondary" onclick="DashboardShell.switchTab('heating')" data-i18n="dash.shell.tab_heating">🔥 Fűtés & Puffer</button>
+        <button id="dash-subbtn-rooms" class="btn btn-secondary" onclick="DashboardShell.switchTab('rooms')" data-i18n="dash.shell.tab_rooms">🏠 Helyiségek & Hőveszteség</button>
+        <button id="dash-subbtn-solar" class="btn btn-secondary" onclick="DashboardShell.switchTab('solar')" data-i18n="dash.shell.tab_solar">☀️ Napelem & Energia-mérleg</button>
     </div>
     <div style="display:flex; align-items:center; gap:10px; font-size:0.84rem; color:var(--muted);">
-        <span id="dash-status-indicator">⏳ Betöltés...</span>
-        <button class="btn btn-secondary" style="padding:5px 10px; font-size:0.82rem;" onclick="DashboardShell.refreshCurrentTab()">🔄 Frissítés</button>
+        <span id="dash-status-indicator" data-i18n="dash.shell.loading">⏳ Betöltés...</span>
+        <button class="btn btn-secondary" style="padding:5px 10px; font-size:0.82rem;" onclick="DashboardShell.refreshCurrentTab()" data-i18n="dash.shell.btn_refresh">🔄 Frissítés</button>
     </div>
 </div>
 

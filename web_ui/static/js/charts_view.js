@@ -6,6 +6,13 @@ window.ChartsViewModule = (() => {
 
     const ICON_CHARTS = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`;
 
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -67,6 +74,7 @@ window.ChartsViewModule = (() => {
         }
 
         viewEl.style.display = "block";
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(viewEl);
         refresh(currentPeriod);
     }
 
@@ -78,44 +86,44 @@ window.ChartsViewModule = (() => {
         return `
             <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
                 <div>
-                    <h1 style="margin:0; font-size:1.35rem; font-weight:600;">📈 Diagramok, Tartalék & Terv vs. Tény</h1>
-                    <div id="ch-subtitle" style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
+                    <h1 style="margin:0; font-size:1.35rem; font-weight:600;" data-i18n="charts.title">📈 Diagramok, Tartalék & Terv vs. Tény</h1>
+                    <div id="ch-subtitle" style="font-size:0.84rem; color:var(--muted); margin-top:3px;" data-i18n="charts.subtitle_init">
                         Mért idősorok, puffer-tartalék felhasználási ütem és előkalkuláció vs. valóság összehasonlítás.
                     </div>
                 </div>
                 <div style="display:flex; gap:7px; align-items:center; flex-wrap:wrap;">
                     <div style="display:inline-flex; gap:4px; background:var(--ha-bg-subpanel); border:1px solid var(--border); padding:3px; border-radius:8px;">
-                        <button type="button" class="btn btn-secondary" data-ch-period="daily" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('daily')">Napi</button>
-                        <button type="button" class="btn" data-ch-period="weekly" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('weekly')">Heti</button>
-                        <button type="button" class="btn btn-secondary" data-ch-period="monthly" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('monthly')">Havi</button>
-                        <button type="button" class="btn btn-secondary" data-ch-period="yearly" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('yearly')">Éves</button>
+                        <button type="button" class="btn btn-secondary" data-ch-period="daily" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('daily')" data-i18n="charts.period.daily">Napi</button>
+                        <button type="button" class="btn" data-ch-period="weekly" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('weekly')" data-i18n="charts.period.weekly">Heti</button>
+                        <button type="button" class="btn btn-secondary" data-ch-period="monthly" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('monthly')" data-i18n="charts.period.monthly">Havi</button>
+                        <button type="button" class="btn btn-secondary" data-ch-period="yearly" style="padding:5px 10px; font-size:0.8rem;" onclick="ChartsViewModule.setPeriod('yearly')" data-i18n="charts.period.yearly">Éves</button>
                     </div>
-                    <button type="button" class="btn btn-secondary" onclick="ChartsViewModule.downloadPdf()">📄 PDF Riport</button>
-                    <button type="button" id="ch-refresh-btn" class="btn" onclick="ChartsViewModule.refresh()">🔄 Frissítés</button>
+                    <button type="button" class="btn btn-secondary" onclick="ChartsViewModule.downloadPdf()" data-i18n="charts.btn.pdf">📄 PDF Riport</button>
+                    <button type="button" id="ch-refresh-btn" class="btn" onclick="ChartsViewModule.refresh()" data-i18n="charts.btn.refresh">🔄 Frissítés</button>
                 </div>
             </div>
 
             <!-- 4 KPI Kártya -->
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🎯 Terv (Modell) vs. Tény Bevitt Hő</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="charts.kpi.plan_title">🎯 Terv (Modell) vs. Tény Bevitt Hő</div>
                     <div id="ch-kpi-plan-actual" style="font-size:1.45rem; font-weight:700; margin:6px 0 4px 0;">—</div>
-                    <div id="ch-kpi-plan-delta" style="font-size:0.79rem; color:var(--muted);">Eltérés: — • Szezonális előkalkuláció: —</div>
+                    <div id="ch-kpi-plan-delta" style="font-size:0.79rem; color:var(--muted);" data-i18n="charts.kpi.plan_sub_init">Eltérés: — • Szezonális előkalkuláció: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🔋 Aktuális Puffer Tartalék & Ütem</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="charts.kpi.buf_title">🔋 Aktuális Puffer Tartalék & Ütem</div>
                     <div id="ch-kpi-buf-main" style="font-size:1.45rem; font-weight:700; margin:6px 0 4px 0;">— kWh</div>
-                    <div id="ch-kpi-buf-sub" style="font-size:0.79rem; color:var(--muted);">Ürítési ütem: — • Becsült üzemidő: —</div>
+                    <div id="ch-kpi-buf-sub" style="font-size:0.79rem; color:var(--muted);" data-i18n="charts.kpi.buf_sub_init">Ürítési ütem: — • Becsült üzemidő: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🔥 Hőforrás Mix (Fa / Klíma / Direkt)</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="charts.kpi.mix_title">🔥 Hőforrás Mix (Fa / Klíma / Direkt)</div>
                     <div id="ch-kpi-mix-main" style="font-size:1.45rem; font-weight:700; margin:6px 0 4px 0;">— kWh</div>
-                    <div id="ch-kpi-mix-sub" style="font-size:0.79rem; color:var(--muted);">Fa: — • Klíma: — • Direkt (SCOP=1): —</div>
+                    <div id="ch-kpi-mix-sub" style="font-size:0.79rem; color:var(--muted);" data-i18n="charts.kpi.mix_sub_init">Fa: — • Klíma: — • Direkt (SCOP=1): —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">☀️ PV Termelés & Önellátás</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="charts.kpi.pv_title">☀️ PV Termelés & Önellátás</div>
                     <div id="ch-kpi-pv-main" style="font-size:1.45rem; font-weight:700; margin:6px 0 4px 0;">—%</div>
-                    <div id="ch-kpi-pv-sub" style="font-size:0.79rem; color:var(--muted);">PV: — • Ház: — • Import: —</div>
+                    <div id="ch-kpi-pv-sub" style="font-size:0.79rem; color:var(--muted);" data-i18n="charts.kpi.pv_sub_init">PV: — • Ház: — • Import: —</div>
                 </div>
             </div>
 
@@ -123,11 +131,11 @@ window.ChartsViewModule = (() => {
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;">⚖️ Tervezett (Modell) vs. Tény Fűtés & Kinti °C</h2>
+                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;" data-i18n="charts.chart1.title">⚖️ Tervezett (Modell) vs. Tény Fűtés & Kinti °C</h2>
                         <div style="font-size:0.74rem; color:var(--muted);">
-                            <span style="color:#38bdf8;">■</span> Modell terv &nbsp;
-                            <span style="color:#f59e0b;">■</span> Tény bevitt hő &nbsp;
-                            <span style="color:#a855f7;">━</span> Kinti °C
+                            <span style="color:#38bdf8;">■</span> <span data-i18n="charts.chart1.leg_plan">Modell terv</span> &nbsp;
+                            <span style="color:#f59e0b;">■</span> <span data-i18n="charts.chart1.leg_actual">Tény bevitt hő</span> &nbsp;
+                            <span style="color:#a855f7;">━</span> <span data-i18n="charts.chart1.leg_out">Kinti °C</span>
                         </div>
                     </div>
                     <div id="ch-svg-plan-actual" style="width:100%; min-height:230px;"></div>
@@ -135,10 +143,10 @@ window.ChartsViewModule = (() => {
 
                 <div class="card" style="margin:0;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;">🛢️ Puffer Tartalék Hő (kWh) & Felhasználási Ütem (kW)</h2>
+                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;" data-i18n="charts.chart2.title">🛢️ Puffer Tartalék Hő (kWh) & Felhasználási Ütem (kW)</h2>
                         <div style="font-size:0.74rem; color:var(--muted);">
-                            <span style="color:#ef4444;">■</span> Tartalék (kWh) &nbsp;
-                            <span style="color:#22c55e;">━</span> Felhasználási ütem (kW)
+                            <span style="color:#ef4444;">■</span> <span data-i18n="charts.chart2.leg_buf">Tartalék (kWh)</span> &nbsp;
+                            <span style="color:#22c55e;">━</span> <span data-i18n="charts.chart2.leg_rate">Felhasználási ütem (kW)</span>
                         </div>
                     </div>
                     <div id="ch-svg-buffer" style="width:100%; min-height:230px;"></div>
@@ -146,11 +154,11 @@ window.ChartsViewModule = (() => {
 
                 <div class="card" style="margin:0;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;">🔥 Hőforrás Megoszlás (Fa / Klíma / Direkt villany)</h2>
+                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;" data-i18n="charts.chart3.title">🔥 Hőforrás Megoszlás (Fa / Klíma / Direkt villany)</h2>
                         <div style="font-size:0.74rem; color:var(--muted);">
-                            <span style="color:#f97316;">■</span> Fa/puffer &nbsp;
-                            <span style="color:#38bdf8;">■</span> Klíma (hő) &nbsp;
-                            <span style="color:#f43f5e;">■</span> Direkt (SCOP=1)
+                            <span style="color:#f97316;">■</span> <span data-i18n="charts.chart3.leg_wood">Fa/puffer</span> &nbsp;
+                            <span style="color:#38bdf8;">■</span> <span data-i18n="charts.chart3.leg_ac">Klíma (hő)</span> &nbsp;
+                            <span style="color:#f43f5e;">■</span> <span data-i18n="charts.chart3.leg_direct">Direkt (SCOP=1)</span>
                         </div>
                     </div>
                     <div id="ch-svg-mix" style="width:100%; min-height:220px;"></div>
@@ -158,12 +166,12 @@ window.ChartsViewModule = (() => {
 
                 <div class="card" style="margin:0;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;">☀️ PV Termelés, Házfogyasztás, Import & Akku SoC</h2>
+                        <h2 style="margin:0; border:none; padding:0; font-size:1rem;" data-i18n="charts.chart4.title">☀️ PV Termelés, Házfogyasztás, Import & Akku SoC</h2>
                         <div style="font-size:0.74rem; color:var(--muted);">
-                            <span style="color:#22c55e;">■</span> PV &nbsp;
-                            <span style="color:#60a5fa;">■</span> Ház &nbsp;
-                            <span style="color:#ef4444;">■</span> Import &nbsp;
-                            <span style="color:#eab308;">━</span> Akku %
+                            <span style="color:#22c55e;">■</span> <span data-i18n="charts.chart4.leg_pv">PV</span> &nbsp;
+                            <span style="color:#60a5fa;">■</span> <span data-i18n="charts.chart4.leg_house">Ház</span> &nbsp;
+                            <span style="color:#ef4444;">■</span> <span data-i18n="charts.chart4.leg_imp">Import</span> &nbsp;
+                            <span style="color:#eab308;">━</span> <span data-i18n="charts.chart4.leg_soc">Akku %</span>
                         </div>
                     </div>
                     <div id="ch-svg-solar" style="width:100%; min-height:220px;"></div>
@@ -173,22 +181,22 @@ window.ChartsViewModule = (() => {
             <!-- Részletes Terv vs. Tény táblázat -->
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                    <h2 style="margin:0; border:none; padding:0;">📋 Részletes Terv vs. Tény Idősor Táblázat</h2>
-                    <button type="button" class="btn btn-secondary" style="padding:5px 11px; font-size:0.78rem;" onclick="ChartsViewModule.downloadPdf()">📄 Aktuális nézet PDF-be</button>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="charts.table.title">📋 Részletes Terv vs. Tény Idősor Táblázat</h2>
+                    <button type="button" class="btn btn-secondary" style="padding:5px 11px; font-size:0.78rem;" onclick="ChartsViewModule.downloadPdf()" data-i18n="charts.btn.pdf_view">📄 Aktuális nézet PDF-be</button>
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.81rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:7px;">Időszak</th>
-                                <th style="padding:7px;">Szezon terv</th>
-                                <th style="padding:7px;">Modell veszteség</th>
-                                <th style="padding:7px;">Tény bevitt hő</th>
-                                <th style="padding:7px;">Eltérés</th>
-                                <th style="padding:7px;">Puffer tartalék</th>
-                                <th style="padding:7px;">Ürítési ütem</th>
-                                <th style="padding:7px;">Kinti °C</th>
-                                <th style="padding:7px;">PV / Import</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_period">Időszak</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_seasonal">Szezon terv</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_model">Modell veszteség</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_actual">Tény bevitt hő</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_delta">Eltérés</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_buf">Puffer tartalék</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_rate">Ürítési ütem</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_out">Kinti °C</th>
+                                <th style="padding:7px;" data-i18n="charts.table.col_pv_imp">PV / Import</th>
                             </tr>
                         </thead>
                         <tbody id="ch-table-tbody"></tbody>
@@ -202,7 +210,7 @@ window.ChartsViewModule = (() => {
         const el = document.getElementById(containerId);
         if (!el) return;
         if (!series || series.length === 0) {
-            el.innerHTML = `<div style="padding:36px 10px; text-align:center; color:var(--muted); font-size:0.85rem;">Nincs rögzített telemetria adat ehhez az időszakhoz.</div>`;
+            el.innerHTML = `<div style="padding:36px 10px; text-align:center; color:var(--muted); font-size:0.85rem;">${esc(tr("charts.no_telemetry", null, "Nincs rögzített telemetria adat ehhez az időszakhoz."))}</div>`;
             return;
         }
 
@@ -289,7 +297,7 @@ window.ChartsViewModule = (() => {
         const el = document.getElementById(containerId);
         if (!el) return;
         if (!series || series.length === 0) {
-            el.innerHTML = `<div style="padding:36px 10px; text-align:center; color:var(--muted); font-size:0.85rem;">Nincs adat.</div>`;
+            el.innerHTML = `<div style="padding:36px 10px; text-align:center; color:var(--muted); font-size:0.85rem;">${esc(tr("charts.no_data", null, "Nincs adat."))}</div>`;
             return;
         }
 
@@ -343,7 +351,7 @@ window.ChartsViewModule = (() => {
         const tbody = document.getElementById("ch-table-tbody");
         if (!tbody) return;
         if (!series || series.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="9" style="padding:12px; color:var(--muted);">Nincs megjeleníthető adat az időszakra.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="9" style="padding:12px; color:var(--muted);">${esc(tr("charts.table.empty", null, "Nincs megjeleníthető adat az időszakra."))}</td></tr>`;
             return;
         }
         tbody.innerHTML = series.slice().reverse().map((p) => {
@@ -392,63 +400,79 @@ window.ChartsViewModule = (() => {
             const s = d.summary || {};
             const series = d.series || [];
 
-            document.getElementById("ch-subtitle").textContent =
-                `${d.period_label || ""} • ${s.points_count || 0} adatpont • Utolsó mérés: ${s.last_ts ? s.last_ts.slice(0, 16) : "—"}`;
+            document.getElementById("ch-subtitle").textContent = tr(
+                "charts.subtitle_fmt",
+                { period: d.period_label || "", count: s.points_count || 0, ts: s.last_ts ? s.last_ts.slice(0, 16) : "—" },
+                `${d.period_label || ""} • ${s.points_count || 0} adatpont • Utolsó mérés: ${s.last_ts ? s.last_ts.slice(0, 16) : "—"}`
+            );
 
             document.getElementById("ch-kpi-plan-actual").textContent =
                 `${fmtNum(s.planned_loss_kwh, 1)} → ${fmtNum(s.actual_heat_kwh, 1, " kWh")}`;
             const dSign = (s.delta_kwh || 0) >= 0 ? "+" : "";
             const pTxt = s.delta_pct !== null && s.delta_pct !== undefined ? ` (${s.delta_pct >= 0 ? "+" : ""}${s.delta_pct}%)` : "";
-            document.getElementById("ch-kpi-plan-delta").textContent =
-                `Eltérés: ${dSign}${fmtNum(s.delta_kwh, 1, " kWh")}${pTxt} • Szezonális terv: ${fmtNum(s.seasonal_plan_kwh, 1, " kWh")}`;
+            document.getElementById("ch-kpi-plan-delta").textContent = tr(
+                "charts.kpi.plan_sub",
+                { delta: `${dSign}${fmtNum(s.delta_kwh, 1, " kWh")}`, pct: pTxt, seasonal: fmtNum(s.seasonal_plan_kwh, 1, " kWh") },
+                `Eltérés: ${dSign}${fmtNum(s.delta_kwh, 1, " kWh")}${pTxt} • Szezonális terv: ${fmtNum(s.seasonal_plan_kwh, 1, " kWh")}`
+            );
 
+            const hUnit = tr("dash.rm.kpi.tau_unit", null, " óra");
             document.getElementById("ch-kpi-buf-main").textContent =
                 `${fmtNum(s.current_buffer_kwh, 1, " kWh")}${s.current_buffer_temp !== null ? ` (${s.current_buffer_temp} °C)` : ""}`;
-            document.getElementById("ch-kpi-buf-sub").textContent =
-                `Ürítési ütem: ${fmtNum(s.current_discharge_kw, 2, " kW")} (átl. ${fmtNum(s.avg_discharge_kw, 2)}) • Üzemidő: ${fmtNum(s.autonomy_hours, 1, " óra")}`;
+            document.getElementById("ch-kpi-buf-sub").textContent = tr(
+                "charts.kpi.buf_sub",
+                { cur: fmtNum(s.current_discharge_kw, 2, " kW"), avg: fmtNum(s.avg_discharge_kw, 2), autonomy: fmtNum(s.autonomy_hours, 1, hUnit) },
+                `Ürítési ütem: ${fmtNum(s.current_discharge_kw, 2, " kW")} (átl. ${fmtNum(s.avg_discharge_kw, 2)}) • Üzemidő: ${fmtNum(s.autonomy_hours, 1, hUnit)}`
+            );
 
             document.getElementById("ch-kpi-mix-main").textContent = fmtNum(s.actual_heat_kwh, 1, " kWh");
-            document.getElementById("ch-kpi-mix-sub").textContent =
-                `Fa: ${fmtNum(s.wood_heat_kwh, 1)} • Klíma: ${fmtNum(s.ac_heat_kwh, 1)} • Direkt: ${fmtNum(s.direct_elec_kwh, 1)} kWh`;
+            document.getElementById("ch-kpi-mix-sub").textContent = tr(
+                "charts.kpi.mix_sub",
+                { wood: fmtNum(s.wood_heat_kwh, 1), ac: fmtNum(s.ac_heat_kwh, 1), direct: fmtNum(s.direct_elec_kwh, 1) },
+                `Fa: ${fmtNum(s.wood_heat_kwh, 1)} • Klíma: ${fmtNum(s.ac_heat_kwh, 1)} • Direkt: ${fmtNum(s.direct_elec_kwh, 1)} kWh`
+            );
 
             document.getElementById("ch-kpi-pv-main").textContent = fmtNum(s.self_sufficiency_pct, 1, "%");
-            document.getElementById("ch-kpi-pv-sub").textContent =
-                `PV: ${fmtNum(s.pv_kwh, 1)} • Ház: ${fmtNum(s.house_kwh, 1)} • Imp: ${fmtNum(s.grid_import_kwh, 1)} kWh`;
+            document.getElementById("ch-kpi-pv-sub").textContent = tr(
+                "charts.kpi.pv_sub",
+                { pv: fmtNum(s.pv_kwh, 1), house: fmtNum(s.house_kwh, 1), imp: fmtNum(s.grid_import_kwh, 1) },
+                `PV: ${fmtNum(s.pv_kwh, 1)} • Ház: ${fmtNum(s.house_kwh, 1)} • Imp: ${fmtNum(s.grid_import_kwh, 1)} kWh`
+            );
 
             renderGroupedBarsWithLine(
                 "ch-svg-plan-actual",
                 series,
                 [
-                    { key: "planned_loss_kwh", label: "Tervezett (Modell)", color: "#38bdf8", unit: "kWh" },
-                    { key: "actual_heat_kwh", label: "Tény bevitt hő", color: "#f59e0b", unit: "kWh" },
+                    { key: "planned_loss_kwh", label: tr("charts.chart1.leg_plan", null, "Modell terv"), color: "#38bdf8", unit: "kWh" },
+                    { key: "actual_heat_kwh", label: tr("charts.chart1.leg_actual", null, "Tény bevitt hő"), color: "#f59e0b", unit: "kWh" },
                 ],
-                { key: "outdoor_temp", label: "Kinti hőmérséklet", color: "#a855f7", unit: "°C", minZero: false }
+                { key: "outdoor_temp", label: tr("charts.chart1.leg_out", null, "Kinti °C"), color: "#a855f7", unit: "°C", minZero: false }
             );
 
             renderGroupedBarsWithLine(
                 "ch-svg-buffer",
                 series,
                 [
-                    { key: "buffer_stored_kwh", label: "Puffer tartalék", color: "#ef4444", unit: "kWh" },
+                    { key: "buffer_stored_kwh", label: tr("charts.chart2.leg_buf", null, "Tartalék (kWh)"), color: "#ef4444", unit: "kWh" },
                 ],
-                { key: "discharge_rate_kw", label: "Felhasználási ütem", color: "#22c55e", unit: "kW", minZero: true }
+                { key: "discharge_rate_kw", label: tr("charts.chart2.leg_rate", null, "Felhasználási ütem (kW)"), color: "#22c55e", unit: "kW", minZero: true }
             );
 
             renderStackedBars("ch-svg-mix", series, [
-                { key: "wood_heat_kwh", label: "Fa / puffer", color: "#f97316" },
-                { key: "ac_heat_kwh", label: "Klíma (hő)", color: "#38bdf8" },
-                { key: "direct_elec_kwh", label: "Direkt villany (SCOP=1)", color: "#f43f5e" },
+                { key: "wood_heat_kwh", label: tr("charts.chart3.leg_wood", null, "Fa/puffer"), color: "#f97316" },
+                { key: "ac_heat_kwh", label: tr("charts.chart3.leg_ac", null, "Klíma (hő)"), color: "#38bdf8" },
+                { key: "direct_elec_kwh", label: tr("charts.chart3.leg_direct", null, "Direkt (SCOP=1)"), color: "#f43f5e" },
             ]);
 
             renderGroupedBarsWithLine(
                 "ch-svg-solar",
                 series,
                 [
-                    { key: "pv_kwh", label: "PV termelés", color: "#22c55e", unit: "kWh" },
-                    { key: "house_kwh", label: "Házfogyasztás", color: "#60a5fa", unit: "kWh" },
-                    { key: "grid_import_kwh", label: "Hálózati import", color: "#ef4444", unit: "kWh" },
+                    { key: "pv_kwh", label: tr("charts.chart4.leg_pv", null, "PV"), color: "#22c55e", unit: "kWh" },
+                    { key: "house_kwh", label: tr("charts.chart4.leg_house", null, "Ház"), color: "#60a5fa", unit: "kWh" },
+                    { key: "grid_import_kwh", label: tr("charts.chart4.leg_imp", null, "Import"), color: "#ef4444", unit: "kWh" },
                 ],
-                { key: "battery_soc", label: "Akku SoC", color: "#eab308", unit: "%", minZero: true }
+                { key: "battery_soc", label: tr("charts.chart4.leg_soc", null, "Akku %"), color: "#eab308", unit: "%", minZero: true }
             );
 
             renderTable(series);
@@ -472,6 +496,7 @@ window.ChartsViewModule = (() => {
             viewEl.style.display = "none";
             viewEl.innerHTML = buildSkeletonHtml();
             workspace.appendChild(viewEl);
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(viewEl);
         }
 
         navBtnEl = document.getElementById("nav-btn-charts");
@@ -481,7 +506,7 @@ window.ChartsViewModule = (() => {
             navBtnEl.id = "nav-btn-charts";
             navBtnEl.className = "btn btn-secondary";
             navBtnEl.dataset.haViewKey = "charts";
-            navBtnEl.innerHTML = `<span class="ha-nav-icon">${ICON_CHARTS}</span><span>Diagramok</span>`;
+            navBtnEl.innerHTML = `<span class="ha-nav-icon">${ICON_CHARTS}</span><span class="ha-nav-label">${esc(tr("nav.charts", null, "Diagramok"))}</span>`;
             navBtnEl.addEventListener("click", (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -510,6 +535,19 @@ window.ChartsViewModule = (() => {
                 if (clicked && clicked !== navBtnEl) hideChartsView();
             });
         }
+
+        window.addEventListener("ea-lang-changed", () => {
+            if (navBtnEl) {
+                const lbl = navBtnEl.querySelector(".ha-nav-label");
+                if (lbl) lbl.textContent = tr("nav.charts", null, "Diagramok");
+            }
+            if (viewEl && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(viewEl);
+            }
+            if (viewEl && viewEl.style.display !== "none") {
+                refresh(currentPeriod);
+            }
+        });
     }
 
     function init() {

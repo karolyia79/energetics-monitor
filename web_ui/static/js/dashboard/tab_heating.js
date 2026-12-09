@@ -5,6 +5,13 @@ window.DashboardHeatingTab = (() => {
     let settingsObserverStarted = false;
     let settingsMountTimer = null;
 
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -24,34 +31,34 @@ window.DashboardHeatingTab = (() => {
         const totalMin = Math.max(0, Math.round(Number(hours) * 60));
         const h = Math.floor(totalMin / 60);
         const m = totalMin % 60;
-        return `${h} óra ${m} perc`;
+        return tr("dash.time.hours_mins", { h, m }, `${h} óra ${m} perc`);
     }
 
     function translateMode(mode) {
         const m = String(mode || "").toLowerCase();
-        if (m === "active_fan") return "🟢 Aktív ventilátor";
-        if (m === "passive_convection") return "🟡 Nyugalmi konvekció";
-        if (m === "radiative") return "🟢 Radiátoros üzem";
-        if (m === "off") return "⚪ Áll / Nincs keringés";
+        if (m === "active_fan") return tr("dash.ht.mode.active_fan", null, "🟢 Aktív ventilátor");
+        if (m === "passive_convection") return tr("dash.ht.mode.passive_convection", null, "🟡 Nyugalmi konvekció");
+        if (m === "radiative") return tr("dash.ht.mode.radiative", null, "🟢 Radiátoros üzem");
+        if (m === "off") return tr("dash.ht.mode.off", null, "⚪ Áll / Nincs keringés");
         return mode || "—";
     }
 
     function translateGenState(st) {
         const s = String(st || "").toLowerCase();
-        if (s === "heating" || s === "heat" || s === "on") return "🟢 Fűt";
-        if (s === "heat_cool" || s === "auto") return "🟢 Aktív (Auto)";
-        if (s === "idle" || s === "standby") return "⚪ Készenlét";
-        if (s === "cooling" || s === "cool") return "🔵 Hűt";
-        if (s === "off") return "⚪ Ki";
-        if (s === "unlinked") return "⚠️ Nincs HA entitás";
+        if (s === "heating" || s === "heat" || s === "on") return tr("dash.ht.gen_state.heating", null, "🟢 Fűt");
+        if (s === "heat_cool" || s === "auto") return tr("dash.ht.gen_state.auto", null, "🟢 Aktív (Auto)");
+        if (s === "idle" || s === "standby") return tr("dash.ht.gen_state.idle", null, "⚪ Készenlét");
+        if (s === "cooling" || s === "cool") return tr("dash.ht.gen_state.cooling", null, "🔵 Hűt");
+        if (s === "off") return tr("dash.ht.gen_state.off", null, "⚪ Ki");
+        if (s === "unlinked") return tr("dash.ht.gen_state.unlinked", null, "⚠️ Nincs HA entitás");
         return st || "—";
     }
 
     function translateGenKind(kind) {
         const k = String(kind || "").toLowerCase();
-        if (k === "electric") return "⚡ Elektromos";
-        if (k === "boiler") return "🪵 Kazán";
-        return "❄️ Klíma";
+        if (k === "electric") return tr("dash.ht.gen_kind.electric", null, "⚡ Elektromos");
+        if (k === "boiler") return tr("dash.ht.gen_kind.boiler", null, "🪵 Kazán");
+        return tr("dash.ht.gen_kind.ac", null, "❄️ Klíma");
     }
 
     function parseNumInput(elId, fallback) {
@@ -82,7 +89,10 @@ window.DashboardHeatingTab = (() => {
     function ensureLayout() {
         const host = getHostContainer();
         if (!host) return null;
-        if (host.dataset.heatingLayoutReady === "5") return host;
+        if (host.dataset.heatingLayoutReady === "5") {
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(host);
+            return host;
+        }
 
         host.dataset.heatingLayoutReady = "5";
         host.innerHTML = `
@@ -90,31 +100,31 @@ window.DashboardHeatingTab = (() => {
 
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🛢️ Puffertartály & Hasznos Tartalék</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ht.kpi.buf_title">🛢️ Puffertartály & Hasznos Tartalék</div>
                     <div id="ht-kpi-buf-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— kWh</div>
-                    <div id="ht-kpi-buf-sub" style="font-size:0.8rem; color:var(--muted);">Töltöttség: — • Készenléti veszteség: —</div>
+                    <div id="ht-kpi-buf-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.ht.kpi.buf_sub_init">Töltöttség: — • Készenléti veszteség: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">⏳ Becsült Áthidalási Idő</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ht.kpi.bridge_title">⏳ Becsült Áthidalási Idő</div>
                     <div id="ht-kpi-bridge-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">—</div>
-                    <div id="ht-kpi-bridge-sub" style="font-size:0.8rem; color:var(--muted);">Fűtőkör alapján: — • Hasznos alsó határ: —</div>
+                    <div id="ht-kpi-bridge-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.ht.kpi.bridge_sub_init">Fűtőkör alapján: — • Hasznos alsó határ: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🔥 Fűtőköri Teljesítmény vs. Hőveszteség</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ht.kpi.power_title">🔥 Fűtőköri Teljesítmény vs. Hőveszteség</div>
                     <div id="ht-kpi-power-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— kW</div>
-                    <div id="ht-kpi-power-sub" style="font-size:0.8rem; color:var(--muted);">Épület veszteség: — • Mérleg: —</div>
+                    <div id="ht-kpi-power-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.ht.kpi.power_sub_init">Épület veszteség: — • Mérleg: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">💧 Előremenő / Visszatérő & Térfogatáram</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ht.kpi.hyd_title">💧 Előremenő / Visszatérő & Térfogatáram</div>
                     <div id="ht-kpi-hyd-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— / — °C</div>
-                    <div id="ht-kpi-hyd-sub" style="font-size:0.8rem; color:var(--muted);">ΔT: — K • Térfogatáram: — L/perc</div>
+                    <div id="ht-kpi-hyd-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="dash.ht.kpi.hyd_sub_init">ΔT: — K • Térfogatáram: — L/perc</div>
                 </div>
             </div>
 
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">🎛️ Vezérlési Reteszek és Hidraulikai Állapot</h2>
-                    <span id="ht-manifold-badge" class="badge">Körök betöltése...</span>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.ht.interlocks.title">🎛️ Vezérlési Reteszek és Hidraulikai Állapot</h2>
+                    <span id="ht-manifold-badge" class="badge" data-i18n="dash.ht.interlocks.loading">Körök betöltése...</span>
                 </div>
                 <div id="ht-interlocks-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:12px; margin-bottom:12px;"></div>
                 <div id="ht-actuators-bar" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
@@ -123,20 +133,20 @@ window.DashboardHeatingTab = (() => {
             <!-- 1. TÁBLÁZAT: Vízoldali Hőleadók -->
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">🌡️ Vízoldali Hőleadók (Fancoilok és Radiátorok)</h2>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.ht.emitters.title">🌡️ Vízoldali Hőleadók (Fancoilok és Radiátorok)</h2>
                     <div id="ht-emitters-totals" style="font-size:0.85rem; color:var(--accent, #38bdf8); font-weight:600;"></div>
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.85rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:8px;">Helyiség</th>
-                                <th style="padding:8px;">Hőleadó</th>
-                                <th id="ht-em-col-circuit" style="padding:8px; display:none;">Osztó-gyűjtő kör</th>
-                                <th style="padding:8px;">Üzemmód</th>
-                                <th style="padding:8px;">Szoba / Cél</th>
-                                <th style="padding:8px;">Pillanatnyi kW</th>
-                                <th style="padding:8px;">Névleges (Aktív / Nyugalmi)</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_room">Helyiség</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_emitter">Hőleadó</th>
+                                <th id="ht-em-col-circuit" style="padding:8px; display:none;" data-i18n="dash.ht.emitters.col_circuit">Osztó-gyűjtő kör</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_mode">Üzemmód</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_temp">Szoba / Cél</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_kw">Pillanatnyi kW</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_nom">Névleges (Aktív / Nyugalmi)</th>
                             </tr>
                         </thead>
                         <tbody id="ht-emitters-tbody"></tbody>
@@ -147,22 +157,22 @@ window.DashboardHeatingTab = (() => {
             <!-- 2. TÁBLÁZAT (KÖZÉPEN): Fancoilok Elektromos Fogyasztása -->
             <div class="card" id="ht-fancoil-elec-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">🌀 Fancoilok Elektromos Fogyasztása (Ventilátorok)</h2>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.ht.fc_elec.title">🌀 Fancoilok Elektromos Fogyasztása (Ventilátorok)</h2>
                     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                         <div id="ht-fancoil-elec-totals" style="font-size:0.85rem; color:var(--accent, #38bdf8); font-weight:600;"></div>
-                        <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.openPowerConfigModal('fancoils')">⚙️ Fokozatok beállítása</button>
+                        <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.openPowerConfigModal('fancoils')" data-i18n="dash.ht.fc_elec.btn_cfg">⚙️ Fokozatok beállítása</button>
                     </div>
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.85rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:8px;">Helyiség</th>
-                                <th style="padding:8px;">Fancoil</th>
-                                <th style="padding:8px;">Aktív fokozat</th>
-                                <th style="padding:8px;">Fokozat-profil (1 / 2 / 3.)</th>
-                                <th style="padding:8px;">Pillanatnyi W</th>
-                                <th style="padding:8px;">Forrás</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_room">Helyiség</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.fc_elec.col_fc">Fancoil</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.fc_elec.col_speed">Aktív fokozat</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.fc_elec.col_profile">Fokozat-profil (1 / 2 / 3.)</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.fc_elec.col_w">Pillanatnyi W</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.fc_elec.col_source">Forrás</th>
                             </tr>
                         </thead>
                         <tbody id="ht-fancoil-elec-tbody"></tbody>
@@ -173,23 +183,23 @@ window.DashboardHeatingTab = (() => {
             <!-- 3. TÁBLÁZAT: Helyi Kiegészítő Hőtermelők (Klímák, Elektromos fűtések) -->
             <div class="card" id="ht-local-gens-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">❄️⚡ Helyi Kiegészítő Hőtermelők (Klímák, Elektromos fűtések)</h2>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.ht.local_gens.title">❄️⚡ Helyi Kiegészítő Hőtermelők (Klímák, Elektromos fűtések)</h2>
                     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                         <div id="ht-local-gens-totals" style="font-size:0.85rem; color:var(--accent, #38bdf8); font-weight:600;"></div>
-                        <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.openPowerConfigModal('electric')">⚙️ Klímák & Elektromos beállítása</button>
+                        <button type="button" class="btn btn-secondary" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.openPowerConfigModal('electric')" data-i18n="dash.ht.local_gens.btn_cfg">⚙️ Klímák & Elektromos beállítása</button>
                     </div>
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.85rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:8px;">Helyiség</th>
-                                <th style="padding:8px;">Hőtermelő</th>
-                                <th style="padding:8px;">Állapot</th>
-                                <th style="padding:8px;">Szoba / Cél</th>
-                                <th style="padding:8px;">Villamos fogyasztás</th>
-                                <th style="padding:8px;">Becsült hő / Névleges</th>
-                                <th style="padding:8px;">Forrás</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_room">Helyiség</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.local_gens.col_gen">Hőtermelő</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.local_gens.col_state">Állapot</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.emitters.col_temp">Szoba / Cél</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.local_gens.col_elec">Villamos fogyasztás</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.local_gens.col_thermal">Becsült hő / Névleges</th>
+                                <th style="padding:8px;" data-i18n="dash.ht.fc_elec.col_source">Forrás</th>
                             </tr>
                         </thead>
                         <tbody id="ht-local-gens-tbody"></tbody>
@@ -199,24 +209,25 @@ window.DashboardHeatingTab = (() => {
 
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">📈 Puffer és Fűtőköri Hőmérséklet-görbe</h2>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.ht.chart.title">📈 Puffer és Fűtőköri Hőmérséklet-görbe</h2>
                     <div style="display:flex; gap:6px;">
-                        <button type="button" class="btn btn-secondary ht-range-btn" data-hours="6" onclick="DashboardHeatingTab.setHistoryHours(6)">6 óra</button>
-                        <button type="button" class="btn ht-range-btn" data-hours="24" onclick="DashboardHeatingTab.setHistoryHours(24)">24 óra</button>
-                        <button type="button" class="btn btn-secondary ht-range-btn" data-hours="72" onclick="DashboardHeatingTab.setHistoryHours(72)">3 nap</button>
-                        <button type="button" class="btn btn-secondary ht-range-btn" data-hours="168" onclick="DashboardHeatingTab.setHistoryHours(168)">7 nap</button>
+                        <button type="button" class="btn btn-secondary ht-range-btn" data-hours="6" onclick="DashboardHeatingTab.setHistoryHours(6)" data-i18n="dash.time.range_6h">6 óra</button>
+                        <button type="button" class="btn ht-range-btn" data-hours="24" onclick="DashboardHeatingTab.setHistoryHours(24)" data-i18n="dash.time.range_24h">24 óra</button>
+                        <button type="button" class="btn btn-secondary ht-range-btn" data-hours="72" onclick="DashboardHeatingTab.setHistoryHours(72)" data-i18n="dash.time.range_3d">3 nap</button>
+                        <button type="button" class="btn btn-secondary ht-range-btn" data-hours="168" onclick="DashboardHeatingTab.setHistoryHours(168)" data-i18n="dash.time.range_7d">7 nap</button>
                     </div>
                 </div>
                 <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:0.8rem; margin-bottom:8px;">
-                    <span><strong style="color:#f97316;">━</strong> Puffer (°C)</span>
-                    <span><strong style="color:#ef4444;">━</strong> Előremenő (°C)</span>
-                    <span><strong style="color:#38bdf8;">━</strong> Visszatérő (°C)</span>
-                    <span><strong style="color:#22c55e;">━</strong> Külső (°C)</span>
+                    <span><strong style="color:#f97316;">━</strong> <span data-i18n="dash.ht.chart.leg_buf">Puffer (°C)</span></span>
+                    <span><strong style="color:#ef4444;">━</strong> <span data-i18n="dash.ht.chart.leg_sup">Előremenő (°C)</span></span>
+                    <span><strong style="color:#38bdf8;">━</strong> <span data-i18n="dash.ht.chart.leg_ret">Visszatérő (°C)</span></span>
+                    <span><strong style="color:#22c55e;">━</strong> <span data-i18n="dash.ht.chart.leg_out">Külső (°C)</span></span>
                 </div>
                 <div id="ht-history-chart" style="width:100%; min-height:220px; background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:10px;"></div>
                 <div id="ht-daily-rollup-wrap" style="margin-top:14px;"></div>
             </div>
         `;
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(host);
         return host;
     }
 
@@ -225,7 +236,7 @@ window.DashboardHeatingTab = (() => {
         if (!el) return;
         if (msg) {
             el.style.display = "block";
-            el.innerHTML = `<strong>⚠️ Adatbetöltési hiba:</strong> ${esc(msg)}`;
+            el.innerHTML = `<strong>${esc(tr("dash.ht.err_prefix", null, "⚠️ Adatbetöltési hiba:"))}</strong> ${esc(msg)}`;
         } else {
             el.style.display = "none";
             el.textContent = "";
@@ -239,17 +250,17 @@ window.DashboardHeatingTab = (() => {
         if (!Array.isArray(samples) || samples.length < 2) {
             container.innerHTML = `
                 <div style="padding:36px 16px; text-align:center; color:var(--muted); font-size:0.86rem;">
-                    ⏳ Még nincs elegendő idősoros minta a grafikonhoz (a rendszer percenként rögzíti az élő adatokat).
+                    ${esc(tr("dash.ht.chart.no_samples", null, "⏳ Még nincs elegendő idősoros minta a grafikonhoz."))}
                 </div>
             `;
             return;
         }
 
         const seriesDefs = [
-            { key: "buffer_temp", color: "#f97316", label: "Puffer" },
-            { key: "supply_temp", color: "#ef4444", label: "Előremenő" },
-            { key: "return_temp", color: "#38bdf8", label: "Visszatérő" },
-            { key: "outdoor_temp", color: "#22c55e", label: "Külső" },
+            { key: "buffer_temp", color: "#f97316" },
+            { key: "supply_temp", color: "#ef4444" },
+            { key: "return_temp", color: "#38bdf8" },
+            { key: "outdoor_temp", color: "#22c55e" },
         ];
 
         const allVals = [];
@@ -263,7 +274,7 @@ window.DashboardHeatingTab = (() => {
         });
 
         if (allVals.length === 0) {
-            container.innerHTML = `<div style="padding:32px; text-align:center; color:var(--muted);">Nincs numerikus hőmérséklet-adat a kiválasztott időszakban.</div>`;
+            container.innerHTML = `<div style="padding:32px; text-align:center; color:var(--muted);">${esc(tr("dash.ht.chart.no_numeric", null, "Nincs numerikus hőmérséklet-adat a kiválasztott időszakban."))}</div>`;
             return;
         }
 
@@ -335,21 +346,21 @@ window.DashboardHeatingTab = (() => {
                 <td style="padding:6px 8px;">${fmtNum(d.heating_delivered_kwh, 2, " kWh")}</td>
                 <td style="padding:6px 8px;">${fmtNum(d.heat_loss_kwh, 2, " kWh")}</td>
                 <td style="padding:6px 8px;">${fmtNum(d.hvac_elec_kwh, 2, " kWh")}</td>
-                <td style="padding:6px 8px; color:var(--muted);">${d.samples_count || 0} minta</td>
+                <td style="padding:6px 8px; color:var(--muted);">${esc(tr("dash.ht.daily.samples_unit", { n: d.samples_count || 0 }, `${d.samples_count || 0} minta`))}</td>
             </tr>
         `).join("");
 
         wrap.innerHTML = `
-            <div style="font-size:0.84rem; font-weight:600; margin-bottom:6px; color:var(--muted);">📅 Napi hőenergia-összesítő (elmúlt 7 nap)</div>
+            <div style="font-size:0.84rem; font-weight:600; margin-bottom:6px; color:var(--muted);">${esc(tr("dash.ht.daily.title", null, "📅 Napi hőenergia-összesítő (elmúlt 7 nap)"))}</div>
             <div style="overflow-x:auto;">
                 <table style="width:100%; border-collapse:collapse; font-size:0.82rem;">
                     <thead>
                         <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                            <th style="padding:6px 8px;">Dátum</th>
-                            <th style="padding:6px 8px;">Fűtőkör leadott hő</th>
-                            <th style="padding:6px 8px;">Épület hőveszteség</th>
-                            <th style="padding:6px 8px;">Klíma / Villamos + Fancoil</th>
-                            <th style="padding:6px 8px;">Minták</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.ht.daily.col_date", null, "Dátum"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.ht.daily.col_deliv", null, "Fűtőkör leadott hő"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.ht.daily.col_loss", null, "Épület hőveszteség"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.ht.daily.col_elec", null, "Klíma / Villamos + Fancoil"))}</th>
+                            <th style="padding:6px 8px;">${esc(tr("dash.ht.daily.col_samples", null, "Minták"))}</th>
                         </tr>
                     </thead>
                     <tbody>${rowsHtml}</tbody>
@@ -360,29 +371,30 @@ window.DashboardHeatingTab = (() => {
 
     function buildCircuitSelectOptions(circuits, selectedIdx) {
         const sel = selectedIdx ? Number(selectedIdx) : 0;
-        let html = `<option value="0" ${sel === 0 ? "selected" : ""}>— Nincs kör —</option>`;
+        const unitShort = tr("dash.ht.unit.lpm_short", null, "L/p");
+        let html = `<option value="0" ${sel === 0 ? "selected" : ""}>${esc(tr("dash.ht.circuit.none", null, "— Nincs kör —"))}</option>`;
         (circuits || []).forEach(c => {
             const idx = Number(c.circuit_index);
-            const flow = c.flow_lpm !== null && c.flow_lpm !== undefined ? ` (${Number(c.flow_lpm).toFixed(1)} L/p)` : "";
-            html += `<option value="${idx}" ${sel === idx ? "selected" : ""}>${idx}. kör${flow}</option>`;
+            const flow = c.flow_lpm !== null && c.flow_lpm !== undefined ? ` (${Number(c.flow_lpm).toFixed(1)} ${unitShort})` : "";
+            html += `<option value="${idx}" ${sel === idx ? "selected" : ""}>${esc(tr("dash.ht.circuit.item", { idx, flow }, `${idx}. kör${flow}`))}</option>`;
         });
         return html;
     }
 
     function buildLevelEntityOptions(candidates, selectedEid) {
         const cur = String(selectedEid || "").trim();
-        let html = `<option value="" ${!cur ? "selected" : ""}>— Automatikus (párosított / termosztát) —</option>`;
+        let html = `<option value="" ${!cur ? "selected" : ""}>${esc(tr("dash.ht.pcfg.level_auto", null, "— Automatikus (párosított / termosztát) —"))}</option>`;
         let found = !cur;
         (candidates || []).forEach(c => {
             const eid = String(c.entity_id || "");
             const isSel = eid === cur;
             if (isSel) found = true;
             const optsTxt = Array.isArray(c.options) && c.options.length > 0 ? ` [${c.options.join("/")}]` : "";
-            const stTxt = c.state ? ` • akt: ${c.state}` : "";
+            const stTxt = c.state ? ` • ${c.state}` : "";
             html += `<option value="${esc(eid)}" ${isSel ? "selected" : ""}>${esc(c.friendly_name)}${esc(optsTxt)}${esc(stTxt)}</option>`;
         });
         if (cur && !found) {
-            html += `<option value="${esc(cur)}" selected>${esc(cur)} (mentett)</option>`;
+            html += `<option value="${esc(cur)}" selected>${esc(tr("dash.ht.pcfg.level_saved", { eid: cur }, `${cur} (mentett)`))}</option>`;
         }
         return html;
     }
@@ -414,6 +426,7 @@ window.DashboardHeatingTab = (() => {
         const baseMode = String(est.base_load_mode || baseStatus.mode || "auto").toLowerCase();
         const baseNeeded = Boolean(baseStatus.base_load_needed);
         const manualDisabled = !baseNeeded || baseMode === "auto";
+        const saveBtnLbl = esc(tr("dash.ht.pcfg.btn_save", null, "💾 Mentés"));
 
         const fcRows = fancoils.length > 0
             ? fancoils.map(fc => `
@@ -433,36 +446,36 @@ window.DashboardHeatingTab = (() => {
                     </td>
                     <td style="padding:7px;">
                         <select id="${prefix}-fc-${fc.emitter_id}-def" style="padding:5px 8px;">
-                            <option value="1" ${Number(fc.default_speed) === 1 ? "selected" : ""}>1. fokozat</option>
-                            <option value="2" ${Number(fc.default_speed) === 2 ? "selected" : ""}>2. fokozat</option>
-                            <option value="3" ${Number(fc.default_speed) === 3 ? "selected" : ""}>3. fokozat</option>
+                            <option value="1" ${Number(fc.default_speed) === 1 ? "selected" : ""}>${esc(tr("dash.ht.pcfg.speed_opt", { n: 1 }, "1. fokozat"))}</option>
+                            <option value="2" ${Number(fc.default_speed) === 2 ? "selected" : ""}>${esc(tr("dash.ht.pcfg.speed_opt", { n: 2 }, "2. fokozat"))}</option>
+                            <option value="3" ${Number(fc.default_speed) === 3 ? "selected" : ""}>${esc(tr("dash.ht.pcfg.speed_opt", { n: 3 }, "3. fokozat"))}</option>
                         </select>
                     </td>
                     <td style="padding:7px; text-align:right;">
-                        <button type="button" class="btn" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.saveFancoilFromUi('${prefix}', ${fc.emitter_id})">💾 Mentés</button>
+                        <button type="button" class="btn" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.saveFancoilFromUi('${prefix}', ${fc.emitter_id})">${saveBtnLbl}</button>
                     </td>
                 </tr>
             `).join("")
-            : `<tr><td colspan="6" style="padding:10px; color:var(--muted);">Nincs még fancoil típusú hőleadó rögzítve.</td></tr>`;
+            : `<tr><td colspan="6" style="padding:10px; color:var(--muted);">${esc(tr("dash.ht.pcfg.fc_empty", null, "Nincs még fancoil típusú hőleadó rögzítve."))}</td></tr>`;
 
         const acRows = acUnits.length > 0
             ? acUnits.map(ac => {
                 const ratioPct = Math.round(Number(ac.load_ratio || 0.6) * 100);
                 const meterList = Array.isArray(ac.measured_entity_ids) ? ac.measured_entity_ids.join(", ") : "";
                 const meterNotice = ac.has_power_meter
-                    ? `<div style="margin-top:4px;"><span class="badge badge-central" style="font-size:0.71rem;" title="${esc(meterList)}">🟢 Valós HA mérő aktív (felülírja)</span></div>`
+                    ? `<div style="margin-top:4px;"><span class="badge badge-central" style="font-size:0.71rem;" title="${esc(meterList)}">${esc(tr("dash.ht.pcfg.meter_active", null, "🟢 Valós HA mérő aktív (felülírja)"))}</span></div>`
                     : "";
                 return `
                     <tr style="border-bottom:1px solid rgba(148,163,184,0.15);">
                         <td style="padding:7px; font-weight:600;">
                             ${esc(ac.room_name)} — ${esc(ac.name)}
-                            <div style="font-size:0.74rem; color:var(--muted);">Egység #${ac.link_id} • ${fmtNum(ac.nominal_kw, 2, " kW")}</div>
+                            <div style="font-size:0.74rem; color:var(--muted);">${esc(tr("dash.ht.pcfg.ac_unit_meta", { id: ac.link_id, kw: fmtNum(ac.nominal_kw, 2, " kW") }, `Egység #${ac.link_id} • ${fmtNum(ac.nominal_kw, 2, " kW")}`))}</div>
                             ${meterNotice}
                         </td>
                         <td style="padding:7px;">
                             <select id="${prefix}-ac-${ac.link_id}-mode" style="padding:5px 8px; max-width:230px;">
-                                <option value="scop_house_cap" ${ac.calc_mode === "scop_house_cap" ? "selected" : ""}>SCOP + Házfogyasztás korlát</option>
-                                <option value="fixed_ratio" ${ac.calc_mode === "fixed_ratio" ? "selected" : ""}>Fix SCOP + Terhelési arány</option>
+                                <option value="scop_house_cap" ${ac.calc_mode === "scop_house_cap" ? "selected" : ""}>${esc(tr("dash.ht.pcfg.ac_mode_cap", null, "SCOP + Házfogyasztás korlát"))}</option>
+                                <option value="fixed_ratio" ${ac.calc_mode === "fixed_ratio" ? "selected" : ""}>${esc(tr("dash.ht.pcfg.ac_mode_fixed", null, "Fix SCOP + Terhelési arány"))}</option>
                             </select>
                         </td>
                         <td style="padding:7px;">
@@ -472,28 +485,30 @@ window.DashboardHeatingTab = (() => {
                             <input id="${prefix}-ac-${ac.link_id}-ratio" type="number" step="5" min="10" max="100" value="${ratioPct}" style="width:68px; padding:5px 7px;" />
                         </td>
                         <td style="padding:7px; text-align:right;">
-                            <button type="button" class="btn" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.saveAcUnitFromUi('${prefix}', ${ac.link_id})">💾 Mentés</button>
+                            <button type="button" class="btn" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.saveAcUnitFromUi('${prefix}', ${ac.link_id})">${saveBtnLbl}</button>
                         </td>
                     </tr>
                 `;
             }).join("")
-            : `<tr><td colspan="5" style="padding:10px; color:var(--muted);">Nincs még helyiséghez rendelt klímaegység.</td></tr>`;
+            : `<tr><td colspan="5" style="padding:10px; color:var(--muted);">${esc(tr("dash.ht.pcfg.ac_empty", null, "Nincs még helyiséghez rendelt klímaegység."))}</td></tr>`;
 
         const elecRows = elecUnits.length > 0
             ? elecUnits.map(el => {
                 const meterList = Array.isArray(el.measured_entity_ids) ? el.measured_entity_ids.join(", ") : "";
                 let statusBadge = "";
                 if (el.has_power_meter) {
-                    statusBadge = `<div style="margin-top:4px;"><span class="badge badge-central" style="font-size:0.71rem;" title="${esc(meterList)}">🟢 Valós HA mérő aktív (felülírja)</span></div>`;
+                    statusBadge = `<div style="margin-top:4px;"><span class="badge badge-central" style="font-size:0.71rem;" title="${esc(meterList)}">${esc(tr("dash.ht.pcfg.meter_active", null, "🟢 Valós HA mérő aktív (felülírja)"))}</span></div>`;
                 } else if (el.detected_level !== null && el.detected_level !== undefined) {
-                    const srcTxt = el.detected_level_source === "ha_level_entity" ? "HA segédentitás" : "Termosztát fan_mode";
-                    statusBadge = `<div style="margin-top:4px;"><span class="badge" style="font-size:0.71rem;" title="${esc(el.detected_level_entity_id || "")}">🎚️ Élő fokozat: ${el.detected_level}. (${srcTxt})</span></div>`;
+                    const srcTxt = el.detected_level_source === "ha_level_entity"
+                        ? tr("dash.ht.pcfg.el_src_ha", null, "HA segédentitás")
+                        : tr("dash.ht.pcfg.el_src_fan", null, "Termosztát fan_mode");
+                    statusBadge = `<div style="margin-top:4px;"><span class="badge" style="font-size:0.71rem;" title="${esc(el.detected_level_entity_id || "")}">${esc(tr("dash.ht.pcfg.el_live_lvl", { lvl: el.detected_level, src: srcTxt }, `🎚️ Élő fokozat: ${el.detected_level}. (${srcTxt})`))}</span></div>`;
                 }
                 return `
                     <tr style="border-bottom:1px solid rgba(148,163,184,0.15);">
                         <td style="padding:7px; font-weight:600; min-width:140px;">
                             ${esc(el.room_name)} — ${esc(el.name)}
-                            <div style="font-size:0.74rem; color:var(--muted);">Egység #${el.link_id} • névl. ${fmtNum(el.nominal_kw, 2, " kW")}</div>
+                            <div style="font-size:0.74rem; color:var(--muted);">${esc(tr("dash.ht.pcfg.el_unit_meta", { id: el.link_id, kw: fmtNum(el.nominal_kw, 2, " kW") }, `Egység #${el.link_id} • névl. ${fmtNum(el.nominal_kw, 2, " kW")}`))}</div>
                             ${statusBadge}
                         </td>
                         <td style="padding:7px;">
@@ -502,70 +517,72 @@ window.DashboardHeatingTab = (() => {
                             </select>
                         </td>
                         <td style="padding:7px;">
-                            <input id="${prefix}-el-${el.link_id}-l1" type="number" step="50" min="0" max="20000" value="${el.level1_w || 0}" placeholder="1000" style="width:70px; padding:5px 6px;" title="1. fokozat teljesítménye (W)" />
+                            <input id="${prefix}-el-${el.link_id}-l1" type="number" step="50" min="0" max="20000" value="${el.level1_w || 0}" placeholder="1000" style="width:70px; padding:5px 6px;" />
                         </td>
                         <td style="padding:7px;">
-                            <input id="${prefix}-el-${el.link_id}-l2" type="number" step="50" min="0" max="20000" value="${el.level2_w || 0}" placeholder="2000" style="width:70px; padding:5px 6px;" title="2. fokozat teljesítménye (W)" />
+                            <input id="${prefix}-el-${el.link_id}-l2" type="number" step="50" min="0" max="20000" value="${el.level2_w || 0}" placeholder="2000" style="width:70px; padding:5px 6px;" />
                         </td>
                         <td style="padding:7px;">
-                            <input id="${prefix}-el-${el.link_id}-l3" type="number" step="50" min="0" max="20000" value="${el.level3_w || 0}" placeholder="0" style="width:66px; padding:5px 6px;" title="3. fokozat teljesítménye (W, opcionális)" />
+                            <input id="${prefix}-el-${el.link_id}-l3" type="number" step="50" min="0" max="20000" value="${el.level3_w || 0}" placeholder="0" style="width:66px; padding:5px 6px;" />
                         </td>
                         <td style="padding:7px;">
-                            <input id="${prefix}-el-${el.link_id}-man" type="number" step="50" min="0" max="20000" value="${el.manual_w || 0}" placeholder="0" style="width:70px; padding:5px 6px;" title="Manuális fix W (tartalék, 0 = névleges kW; élő fokozat felülírja)" />
+                            <input id="${prefix}-el-${el.link_id}-man" type="number" step="50" min="0" max="20000" value="${el.manual_w || 0}" placeholder="0" style="width:70px; padding:5px 6px;" />
                         </td>
                         <td style="padding:7px; text-align:right;">
-                            <button type="button" class="btn" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.saveElectricUnitFromUi('${prefix}', ${el.link_id})">💾 Mentés</button>
+                            <button type="button" class="btn" style="padding:5px 10px; font-size:0.78rem;" onclick="DashboardHeatingTab.saveElectricUnitFromUi('${prefix}', ${el.link_id})">${saveBtnLbl}</button>
                         </td>
                     </tr>
                 `;
             }).join("")
-            : `<tr><td colspan="7" style="padding:10px; color:var(--muted);">Nincs még helyiséghez rendelt direkt elektromos fűtés (befújó, infrapanel, konvektor).</td></tr>`;
+            : `<tr><td colspan="7" style="padding:10px; color:var(--muted);">${esc(tr("dash.ht.pcfg.el_empty", null, "Nincs még helyiséghez rendelt direkt elektromos fűtés."))}</td></tr>`;
 
         let baseInfoHtml = "";
         if (!baseNeeded) {
             baseInfoHtml = `
                 <div style="margin-bottom:10px; padding:9px 11px; border-radius:6px; border:1px solid rgba(148,163,184,0.28); background:rgba(148,163,184,0.08); font-size:0.8rem; color:var(--muted);">
-                    🔒 <strong>Jelenleg letiltva:</strong> ${esc(baseStatus.disabled_reason || "Nincs szükség ház-korlát levonásra.")}
+                    ${tr("dash.ht.pcfg.base_disabled_html", { reason: esc(baseStatus.disabled_reason || tr("dash.ht.pcfg.base_disabled_def", null, "Nincs szükség ház-korlát levonásra.")) }, `🔒 <strong>Jelenleg letiltva:</strong> ${esc(baseStatus.disabled_reason || "")}`)}
                 </div>
             `;
         } else if (baseMode === "auto") {
             const liveHouseTxt = baseStatus.live_house_load_w !== null && baseStatus.live_house_load_w !== undefined
-                ? ` • Élő házmérő: ${Math.round(baseStatus.live_house_load_w)} W`
+                ? tr("dash.ht.pcfg.base_live_house", { w: Math.round(baseStatus.live_house_load_w) }, ` • Élő házmérő: ${Math.round(baseStatus.live_house_load_w)} W`)
                 : "";
             baseInfoHtml = `
                 <div id="${prefix}-est-baseinfo" style="margin-bottom:10px; padding:9px 11px; border-radius:6px; border:1px solid rgba(56,189,248,0.35); background:rgba(56,189,248,0.08); font-size:0.8rem;">
-                    🤖 <strong>Aktív automatikus háttérfogyasztás: ${Math.round(baseStatus.effective_w || 0)} W</strong>${liveHouseTxt}
-                    <div style="font-size:0.75rem; color:var(--muted); margin-top:2px;">${esc(autoInfo.method_label || "Nyugalmi minták 25. percentilise (akkutöltés levonása nélkül)")}</div>
+                    ${tr("dash.ht.pcfg.base_auto_active", { w: Math.round(baseStatus.effective_w || 0), live: esc(liveHouseTxt) }, `🤖 <strong>Aktív automatikus háttérfogyasztás: ${Math.round(baseStatus.effective_w || 0)} W</strong>${esc(liveHouseTxt)}`)}
+                    <div style="font-size:0.75rem; color:var(--muted); margin-top:2px;">${esc(autoInfo.method_label || tr("dash.ht.pcfg.base_auto_method_def", null, "Nyugalmi minták 25. percentilise"))}</div>
                 </div>
             `;
         } else {
             const liveHouseTxt = baseStatus.live_house_load_w !== null && baseStatus.live_house_load_w !== undefined
-                ? ` • Élő házmérő: ${Math.round(baseStatus.live_house_load_w)} W`
+                ? tr("dash.ht.pcfg.base_live_house", { w: Math.round(baseStatus.live_house_load_w) }, ` • Élő házmérő: ${Math.round(baseStatus.live_house_load_w)} W`)
                 : "";
-            const autoHint = autoInfo.computed_w ? ` (automatikus becslés: ${Math.round(autoInfo.computed_w)} W)` : "";
+            const autoHint = autoInfo.computed_w
+                ? tr("dash.ht.pcfg.base_auto_hint", { w: Math.round(autoInfo.computed_w) }, ` (automatikus becslés: ${Math.round(autoInfo.computed_w)} W)`)
+                : "";
             baseInfoHtml = `
                 <div id="${prefix}-est-baseinfo" style="margin-bottom:10px; padding:9px 11px; border-radius:6px; border:1px solid rgba(34,197,94,0.35); background:rgba(34,197,94,0.08); font-size:0.8rem;">
-                    ✏️ <strong>Aktív kézi háttérfogyasztás: ${Math.round(est.house_base_load_w || 0)} W</strong>${liveHouseTxt}${autoHint}
+                    ${tr("dash.ht.pcfg.base_man_active", { w: Math.round(est.house_base_load_w || 0), live: esc(liveHouseTxt), hint: esc(autoHint) }, `✏️ <strong>Aktív kézi háttérfogyasztás: ${Math.round(est.house_base_load_w || 0)} W</strong>${esc(liveHouseTxt)}${esc(autoHint)}`)}
                 </div>
             `;
         }
 
         return `
             <div style="margin-bottom:18px;">
-                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">🌀 Fancoil Ventilátor Fokozatok (W)</h3>
+                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">${esc(tr("dash.ht.pcfg.fc_title", null, "🌀 Fancoil Ventilátor Fokozatok (W)"))}</h3>
                 <div style="font-size:0.78rem; color:var(--muted); margin-bottom:10px;">
-                    Prioritás: <strong>1. Valós HA fogyasztásmérő</strong> → <strong>2. HA fokozat-kapcsoló / fan_mode</strong> → <strong>3. Alapértelmezett fokozat</strong> (alapból 1. fokozat).
+                    ${tr("dash.ht.pcfg.fc_desc_html", null, "Prioritás: <strong>1. Valós HA fogyasztásmérő</strong> → <strong>2. HA fokozat-kapcsoló / fan_mode</strong> → <strong>3. Alapértelmezett fokozat</strong>.")}
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:7px;">Fancoil típus</th>
-                                <th style="padding:7px;">1. fok. (W)</th>
-                                <th style="padding:7px;">2. fok. (W)</th>
-                                <th style="padding:7px;">3. fok. (W)</th>
-                                <th style="padding:7px;">Alapértelmezett</th>
-                                <th style="padding:7px; text-align:right;">Művelet</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_type", null, "Fancoil típus"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_s1", null, "1. fok. (W)"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_s2", null, "2. fok. (W)"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_s3", null, "3. fok. (W)"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_def", null, "Alapértelmezett"))}</th>
+                                <th style="padding:7px; text-align:right;">${esc(tr("dash.ht.pcfg.col_action", null, "Művelet"))}</th>
                             </tr>
                         </thead>
                         <tbody>${fcRows}</tbody>
@@ -574,19 +591,19 @@ window.DashboardHeatingTab = (() => {
             </div>
 
             <div style="padding-top:14px; margin-bottom:18px; border-top:1px solid var(--border);">
-                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">❄️ Klímák Fogyasztás-számítása (Egységenként)</h3>
+                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">${esc(tr("dash.ht.pcfg.ac_title", null, "❄️ Klímák Fogyasztás-számítása (Egységenként)"))}</h3>
                 <div style="font-size:0.78rem; color:var(--muted); margin-bottom:10px;">
-                    Ha egy klímához valódi HA fogyasztásmérő entitás van rendelve, az <strong>automatikusan felülírja</strong> a manuális becslést. Mérő hiányában a kiválasztott számítási alap lép érvénybe (a terhelési aránynál 60% = 3/5).
+                    ${tr("dash.ht.pcfg.ac_desc_html", null, "Ha egy klímához valódi HA fogyasztásmérő entitás van rendelve, az <strong>automatikusan felülírja</strong> a manuális becslést.")}
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:7px;">Helyiség / Klíma</th>
-                                <th style="padding:7px;">Számítási alap (mérő nélkül)</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.ac_col_unit", null, "Helyiség / Klíma"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.ac_col_mode", null, "Számítási alap (mérő nélkül)"))}</th>
                                 <th style="padding:7px;">SCOP</th>
-                                <th style="padding:7px;">Terhelés (%)</th>
-                                <th style="padding:7px; text-align:right;">Művelet</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.ac_col_load", null, "Terhelés (%)"))}</th>
+                                <th style="padding:7px; text-align:right;">${esc(tr("dash.ht.pcfg.col_action", null, "Művelet"))}</th>
                             </tr>
                         </thead>
                         <tbody>${acRows}</tbody>
@@ -595,21 +612,21 @@ window.DashboardHeatingTab = (() => {
             </div>
 
             <div style="padding-top:14px; margin-bottom:18px; border-top:1px solid var(--border);">
-                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">⚡ Elektromos Fűtések – Fokozatok & Segédentitás (Befújók, Konvektorok)</h3>
+                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">${esc(tr("dash.ht.pcfg.el_title", null, "⚡ Elektromos Fűtések – Fokozatok & Segédentitás"))}</h3>
                 <div style="font-size:0.78rem; color:var(--muted); margin-bottom:10px;">
-                    Prioritás bekapcsolt/fűtő termosztátnál: <strong>1. Valós HA wattmérő</strong> → <strong>2. Fokozat segédentitás (pl. <code>select.*</code>) + megadott fokozat W</strong> (automatikusan felülírja a manuális/névleges értéket!) → <strong>3. Manuális W</strong> → <strong>4. Névleges kW (100%)</strong>.
+                    ${tr("dash.ht.pcfg.el_desc_html", null, "Prioritás: <strong>1. Valós HA wattmérő</strong> → <strong>2. Fokozat segédentitás</strong> → <strong>3. Manuális W</strong> → <strong>4. Névleges kW</strong>.")}
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:7px;">Helyiség / Eszköz</th>
-                                <th style="padding:7px;">Fokozat segédentitás</th>
-                                <th style="padding:7px;">1. fok. (W)</th>
-                                <th style="padding:7px;">2. fok. (W)</th>
-                                <th style="padding:7px;">3. fok. (W)</th>
-                                <th style="padding:7px;">Manuális (W)</th>
-                                <th style="padding:7px; text-align:right;">Művelet</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.el_col_unit", null, "Helyiség / Eszköz"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.el_col_eid", null, "Fokozat segédentitás"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_s1", null, "1. fok. (W)"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_s2", null, "2. fok. (W)"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.fc_col_s3", null, "3. fok. (W)"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.pcfg.el_col_man", null, "Manuális (W)"))}</th>
+                                <th style="padding:7px; text-align:right;">${esc(tr("dash.ht.pcfg.col_action", null, "Művelet"))}</th>
                             </tr>
                         </thead>
                         <tbody>${elecRows}</tbody>
@@ -618,26 +635,26 @@ window.DashboardHeatingTab = (() => {
             </div>
 
             <div style="padding-top:14px; border-top:1px solid var(--border); ${baseNeeded ? "" : "opacity:0.65;"}">
-                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">🏠 Nem fűtési háttérfogyasztás (levonás a házmérőből)</h3>
+                <h3 style="margin:0 0 6px 0; font-size:0.98rem;">${esc(tr("dash.ht.pcfg.base_title", null, "🏠 Nem fűtési háttérfogyasztás (levonás a házmérőből)"))}</h3>
                 <div style="font-size:0.78rem; color:var(--muted); margin-bottom:10px;">
-                    A <strong>SCOP + Házfogyasztás korlát</strong> módhoz a rendszer levonja a házmérőből a fűtésmentes háttérterhelést (hűtő, router, készenlét) és az ismert fűtéseket.
+                    ${tr("dash.ht.pcfg.base_desc_html", null, "A <strong>SCOP + Házfogyasztás korlát</strong> módhoz a rendszer levonja a házmérőből a fűtésmentes háttérterhelést.")}
                 </div>
                 ${baseInfoHtml}
                 <div style="display:flex; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; gap:12px;">
                     <div style="min-width:230px; flex:1; max-width:300px;">
-                        <label style="display:block; font-size:0.78rem; color:var(--muted); margin-bottom:4px;">Háttérfogyasztás forrása</label>
+                        <label style="display:block; font-size:0.78rem; color:var(--muted); margin-bottom:4px;">${esc(tr("dash.ht.pcfg.base_src_lbl", null, "Háttérfogyasztás forrása"))}</label>
                         <select id="${prefix}-est-basemode" ${baseNeeded ? "" : "disabled"} onchange="DashboardHeatingTab.onBaseModeChange('${prefix}')" style="width:100%; padding:7px 9px; box-sizing:border-box;">
-                            <option value="auto" ${baseMode === "auto" ? "selected" : ""}>🤖 Automatikus (nyugalmi mintákból)</option>
-                            <option value="manual" ${baseMode === "manual" ? "selected" : ""}>✏️ Kézi megadás (W)</option>
+                            <option value="auto" ${baseMode === "auto" ? "selected" : ""}>${esc(tr("dash.ht.pcfg.base_opt_auto", null, "🤖 Automatikus (nyugalmi mintákból)"))}</option>
+                            <option value="manual" ${baseMode === "manual" ? "selected" : ""}>${esc(tr("dash.ht.pcfg.base_opt_manual", null, "✏️ Kézi megadás (W)"))}</option>
                         </select>
                     </div>
                     <div style="min-width:190px; flex:1; max-width:240px;">
                         <label id="${prefix}-est-basew-lbl" style="display:block; font-size:0.78rem; color:var(--muted); margin-bottom:4px;">
-                            ${baseMode === "auto" ? "Tartalék kézi érték (W)" : "Kézi háttérfogyasztás (W)"}
+                            ${esc(baseMode === "auto" ? tr("dash.ht.pcfg.base_fallback_lbl", null, "Tartalék kézi érték (W)") : tr("dash.ht.pcfg.base_manual_lbl", null, "Kézi háttérfogyasztás (W)"))}
                         </label>
                         <input id="${prefix}-est-basew" type="number" step="10" min="0" max="5000" value="${est.house_base_load_w}" ${manualDisabled ? "disabled" : ""} style="width:100%; padding:7px 9px; box-sizing:border-box; ${manualDisabled ? "opacity:0.55;" : ""}" />
                     </div>
-                    <button type="button" class="btn" ${baseNeeded ? "" : "disabled"} onclick="DashboardHeatingTab.saveEstimationFromUi('${prefix}')">💾 Mentés</button>
+                    <button type="button" class="btn" ${baseNeeded ? "" : "disabled"} onclick="DashboardHeatingTab.saveEstimationFromUi('${prefix}')">${saveBtnLbl}</button>
                 </div>
             </div>
         `;
@@ -654,7 +671,9 @@ window.DashboardHeatingTab = (() => {
         inpEl.disabled = isDisabled;
         inpEl.style.opacity = isDisabled ? "0.55" : "1";
         if (lblEl) {
-            lblEl.textContent = isAuto ? "Tartalék kézi érték (W)" : "Kézi háttérfogyasztás (W)";
+            lblEl.textContent = isAuto
+                ? tr("dash.ht.pcfg.base_fallback_lbl", null, "Tartalék kézi érték (W)")
+                : tr("dash.ht.pcfg.base_manual_lbl", null, "Kézi háttérfogyasztás (W)");
         }
     }
 
@@ -681,7 +700,10 @@ window.DashboardHeatingTab = (() => {
 
     function ensurePowerConfigModal() {
         let modal = document.getElementById("ht-power-config-modal");
-        if (modal) return modal;
+        if (modal) {
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(modal);
+            return modal;
+        }
 
         modal = document.createElement("div");
         modal.id = "ht-power-config-modal";
@@ -694,13 +716,14 @@ window.DashboardHeatingTab = (() => {
         modal.innerHTML = `
             <div class="card" style="width:100%; max-width:980px; max-height:90vh; overflow-y:auto; margin:0; padding:20px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px; padding-bottom:10px; border-bottom:1px solid var(--border);">
-                    <h2 style="margin:0; border:none; padding:0;">⚙️ Fancoil, Klíma & Elektromos Fűtés Fogyasztás-beállítások</h2>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="dash.ht.pcfg.modal_title">⚙️ Fancoil, Klíma & Elektromos Fűtés Fogyasztás-beállítások</h2>
                     <button type="button" class="btn btn-secondary" style="padding:4px 10px;" onclick="DashboardHeatingTab.closePowerConfigModal()">✕</button>
                 </div>
-                <div id="ht-power-config-modal-body">⏳ Betöltés...</div>
+                <div id="ht-power-config-modal-body">${esc(tr("dash.ht.pcfg.loading", null, "⏳ Beállítások betöltése..."))}</div>
             </div>
         `;
         document.body.appendChild(modal);
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(modal);
         return modal;
     }
 
@@ -708,7 +731,7 @@ window.DashboardHeatingTab = (() => {
         const modal = ensurePowerConfigModal();
         const body = document.getElementById("ht-power-config-modal-body");
         modal.style.display = "flex";
-        if (body) body.innerHTML = `<div style="padding:18px; color:var(--muted);">⏳ Beállítások betöltése...</div>`;
+        if (body) body.innerHTML = `<div style="padding:18px; color:var(--muted);">${esc(tr("dash.ht.pcfg.loading", null, "⏳ Beállítások betöltése..."))}</div>`;
 
         try {
             const cfg = await fetchPowerConfig();
@@ -724,7 +747,7 @@ window.DashboardHeatingTab = (() => {
             }
         } catch (err) {
             if (body) {
-                body.innerHTML = `<div style="color:#f87171;">Nem sikerült betölteni a beállításokat: ${esc(err.message)}</div>`;
+                body.innerHTML = `<div style="color:#f87171;">${esc(tr("dash.ht.pcfg.load_err", { msg: err.message }, `Nem sikerült betölteni a beállításokat: ${err.message}`))}</div>`;
             }
         }
     }
@@ -748,10 +771,10 @@ window.DashboardHeatingTab = (() => {
             body: JSON.stringify(payload),
         });
         if (!res.ok) {
-            notify("❌ Hiba a fancoil fokozatok mentésekor!");
+            notify(tr("dash.ht.pcfg.toast_fc_err", null, "❌ Hiba a fancoil fokozatok mentésekor!"));
             return;
         }
-        notify(`✅ Fancoil (#${emitterId}) fokozatok mentve (alap: ${payload.default_speed}. fokozat).`);
+        notify(tr("dash.ht.pcfg.toast_fc_ok", { id: emitterId, spd: payload.default_speed }, `✅ Fancoil (#${emitterId}) fokozatok mentve (alap: ${payload.default_speed}. fokozat).`));
         await syncAllPowerConfigViews();
         await refresh();
     }
@@ -774,11 +797,13 @@ window.DashboardHeatingTab = (() => {
             body: JSON.stringify(payload),
         });
         if (!res.ok) {
-            notify("❌ Hiba a klíma beállításainak mentésekor!");
+            notify(tr("dash.ht.pcfg.toast_ac_err", null, "❌ Hiba a klíma beállításainak mentésekor!"));
             return;
         }
-        const modeLbl = calcMode === "fixed_ratio" ? "Fix SCOP + arány" : "SCOP + Ház korlát";
-        notify(`✅ Klíma (#${linkId}) mentve: ${modeLbl} (SCOP ${payload.scop}, ${ratioPct}%).`);
+        const modeLbl = calcMode === "fixed_ratio"
+            ? tr("dash.ht.pcfg.ac_mode_fixed", null, "Fix SCOP + Terhelési arány")
+            : tr("dash.ht.pcfg.ac_mode_cap", null, "SCOP + Házfogyasztás korlát");
+        notify(tr("dash.ht.pcfg.toast_ac_ok", { id: linkId, mode: modeLbl, scop: payload.scop, pct: ratioPct }, `✅ Klíma (#${linkId}) mentve: ${modeLbl} (SCOP ${payload.scop}, ${ratioPct}%).`));
         await syncAllPowerConfigViews();
         await refresh();
     }
@@ -799,10 +824,10 @@ window.DashboardHeatingTab = (() => {
             body: JSON.stringify(payload),
         });
         if (!res.ok) {
-            notify("❌ Hiba az elektromos fűtés fokozatainak mentésekor!");
+            notify(tr("dash.ht.pcfg.toast_el_err", null, "❌ Hiba az elektromos fűtés fokozatainak mentésekor!"));
             return;
         }
-        notify(`✅ Elektromos fűtés (#${linkId}) mentve (1.: ${payload.level1_w} W, 2.: ${payload.level2_w} W).`);
+        notify(tr("dash.ht.pcfg.toast_el_ok", { id: linkId, l1: payload.level1_w, l2: payload.level2_w }, `✅ Elektromos fűtés (#${linkId}) mentve (1.: ${payload.level1_w} W, 2.: ${payload.level2_w} W).`));
         await syncAllPowerConfigViews();
         await refresh();
     }
@@ -828,12 +853,12 @@ window.DashboardHeatingTab = (() => {
             body: JSON.stringify(payload),
         });
         if (!res.ok) {
-            notify("❌ Hiba a háttérfogyasztás mentésekor!");
+            notify(tr("dash.ht.pcfg.toast_est_err", null, "❌ Hiba a háttérfogyasztás mentésekor!"));
             return;
         }
         const msg = baseMode === "auto"
-            ? "✅ Háttérfogyasztás módja mentve: Automatikus (nyugalmi mintákból)."
-            : `✅ Kézi háttérfogyasztás mentve (${Math.round(baseW)} W).`;
+            ? tr("dash.ht.pcfg.toast_est_auto", null, "✅ Háttérfogyasztás módja mentve: Automatikus (nyugalmi mintákból).")
+            : tr("dash.ht.pcfg.toast_est_man", { w: Math.round(baseW) }, `✅ Kézi háttérfogyasztás mentve (${Math.round(baseW)} W).`);
         notify(msg);
         await syncAllPowerConfigViews();
         await refresh();
@@ -849,10 +874,14 @@ window.DashboardHeatingTab = (() => {
             body: JSON.stringify({ circuit_index: circuitIndex }),
         });
         if (!res.ok) {
-            notify("❌ Hiba az osztó-gyűjtő kör mentésekor!");
+            notify(tr("dash.ht.pcfg.toast_man_err", null, "❌ Hiba az osztó-gyűjtő kör mentésekor!"));
             return;
         }
-        notify(circuitIndex ? `✅ Hőleadó hozzárendelve: ${circuitIndex}. kör.` : "✅ Osztó-gyűjtő kör-hozzárendelés törölve.");
+        notify(
+            circuitIndex
+                ? tr("dash.ht.pcfg.toast_man_set", { idx: circuitIndex }, `✅ Hőleadó hozzárendelve: ${circuitIndex}. kör.`)
+                : tr("dash.ht.pcfg.toast_man_clr", null, "✅ Osztó-gyűjtő kör-hozzárendelés törölve.")
+        );
 
         document.querySelectorAll(`.ht-manifold-select[data-room-emitter-id="${roomEmitterId}"]`).forEach(sel => {
             sel.value = circuitIndex ? String(circuitIndex) : "0";
@@ -872,6 +901,10 @@ window.DashboardHeatingTab = (() => {
             if (modal && modal.style.display === "flex" && modalBody) {
                 modalBody.innerHTML = buildPowerConfigFormHtml(cfg, "htmodal");
             }
+            const settingsCard = document.getElementById("ht-settings-power-card");
+            if (settingsCard && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(settingsCard);
+            }
             const settingsBody = document.getElementById("ht-settings-power-body");
             if (settingsBody) {
                 settingsBody.innerHTML = buildPowerConfigFormHtml(cfg, "htset");
@@ -879,18 +912,25 @@ window.DashboardHeatingTab = (() => {
         } catch (_) {}
     }
 
-    // 1) Beépítés a Beállítások → Épületgépészet (HVAC) → Üzemi küszöbök & Parametrizálás alá
+    // 1) Beépítés a Beállítások → Épületgépészet (HVAC) → Üzemi küszöbök & Parametrizálás alá (nyelvfüggetlen ID-vel!)
     async function mountIntoHvacSettingsTab(forceReload = false) {
         const settingsView = document.getElementById("view-settings");
         if (!settingsView) return;
 
-        let anchorCard = null;
-        const headings = Array.from(settingsView.querySelectorAll("h1, h2, h3, h4"));
-        for (const h of headings) {
-            const txt = (h.textContent || "").toLowerCase();
-            if (txt.includes("üzemi küszöbök") || txt.includes("rendszer-parametrizálás")) {
-                anchorCard = h.closest(".card") || h.parentElement;
-                break;
+        let anchorCard = document.getElementById("hvac-math-params-card");
+        if (!anchorCard) {
+            const headings = Array.from(settingsView.querySelectorAll("h1, h2, h3, h4"));
+            for (const h of headings) {
+                const txt = (h.textContent || "").toLowerCase();
+                if (
+                    txt.includes("üzemi küszöbök") ||
+                    txt.includes("rendszer-parametrizálás") ||
+                    txt.includes("operating thresholds") ||
+                    txt.includes("system calibration")
+                ) {
+                    anchorCard = h.closest(".card") || h.parentElement;
+                    break;
+                }
             }
         }
         if (!anchorCard) return;
@@ -903,10 +943,11 @@ window.DashboardHeatingTab = (() => {
             card.className = "card";
             card.style.marginTop = "16px";
             card.innerHTML = `
-                <h2 style="margin:0 0 12px 0; border:none; padding:0;">⚡ Fancoil, Klíma & Elektromos Fűtés Fogyasztás-számítása</h2>
-                <div id="ht-settings-power-body">⏳ Beállítások betöltése...</div>
+                <h2 style="margin:0 0 12px 0; border:none; padding:0;" data-i18n="dash.ht.pcfg.settings_title">⚡ Fancoil, Klíma & Elektromos Fűtés Fogyasztás-számítása</h2>
+                <div id="ht-settings-power-body">${esc(tr("dash.ht.pcfg.loading", null, "⏳ Beállítások betöltése..."))}</div>
             `;
             anchorCard.insertAdjacentElement("afterend", card);
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(card);
         }
 
         if (!alreadyMounted || forceReload) {
@@ -919,26 +960,16 @@ window.DashboardHeatingTab = (() => {
             } catch (err) {
                 const body = document.getElementById("ht-settings-power-body");
                 if (body) {
-                    body.innerHTML = `<div style="color:#f87171; font-size:0.84rem;">Hiba a betöltéskor: ${esc(err.message)}</div>`;
+                    body.innerHTML = `<div style="color:#f87171; font-size:0.84rem;">${esc(tr("dash.ht.pcfg.load_err", { msg: err.message }, `Hiba a betöltéskor: ${err.message}`))}</div>`;
                 }
             }
         }
     }
 
-    // 2) Osztó-gyűjtő kör-választó beépítése a Beállítások → Helyiségek definiálása → Hőleadók kártyákba
+    // 2) Osztó-gyűjtő kör-választó beépítése a Beállítások → Helyiségek definiálása → Hőleadók kártyákba (nyelvfüggetlen DOM alapján!)
     async function mountManifoldIntoRoomSettings(forceReload = false) {
-        const settingsView = document.getElementById("view-settings");
-        if (!settingsView) return;
-
-        let roomsSectionCard = null;
-        const headings = Array.from(settingsView.querySelectorAll("h1, h2, h3, h4"));
-        for (const h of headings) {
-            const txt = (h.textContent || "").toLowerCase();
-            if (txt.includes("helyiségek definiálása")) {
-                roomsSectionCard = h.closest(".card") || h.parentElement;
-                break;
-            }
-        }
+        const roomsContainer = document.getElementById("rooms-container");
+        const roomsSectionCard = roomsContainer ? roomsContainer.closest(".card") : null;
         if (!roomsSectionCard) return;
 
         let mData;
@@ -970,36 +1001,21 @@ window.DashboardHeatingTab = (() => {
         });
 
         const matchedIds = new Set();
-
-        const allCandidates = Array.from(roomsSectionCard.querySelectorAll("div, section"));
-        const roomCards = allCandidates.filter(el => {
-            if (el === roomsSectionCard) return false;
-            const txt = el.textContent || "";
-            if (!txt.includes("Alapterület:") || !txt.toUpperCase().includes("HŐLEADÓK")) return false;
-            return !Array.from(el.children).some(ch => {
-                const ct = ch.textContent || "";
-                return ct.includes("Alapterület:") && ct.toUpperCase().includes("HŐLEADÓK");
-            });
-        });
+        const roomCards = Array.from(roomsContainer.querySelectorAll(".room-box"));
 
         roomCards.forEach(rCard => {
-            const firstTextNodeEl = Array.from(rCard.querySelectorAll("h2, h3, h4, strong, div")).find(el => {
-                const t = (el.textContent || "").trim().toLowerCase();
-                return t && emittersByRoom.has(t);
-            });
-            if (!firstTextNodeEl) return;
-
-            const rKey = firstTextNodeEl.textContent.trim().toLowerCase();
+            // Helyiség név kikeresése a badge-ek nélküli szövegből (vagy a h3 szövegéből)
+            const h3 = rCard.querySelector(".room-header h3");
+            if (!h3) return;
+            const h3Clone = h3.cloneNode(true);
+            h3Clone.querySelectorAll(".badge").forEach(b => b.remove());
+            const rKey = (h3Clone.textContent || "").trim().toLowerCase();
             const roomEms = emittersByRoom.get(rKey) || [];
             if (roomEms.length === 0) return;
 
-            const headerEl = Array.from(rCard.querySelectorAll("*")).find(el => {
-                if (el.children.length > 2) return false;
-                const t = (el.textContent || "").trim().toUpperCase();
-                return t.includes("HŐLEADÓK") && (t.includes("RADIÁTOR") || t.includes("FANCOIL"));
-            });
-            const emCol = headerEl ? headerEl.parentElement : rCard;
-            if (!emCol) return;
+            // A 3 oszlopos .room-grid-3 második oszlopa a Hőleadók oszlop
+            const gridCols = rCard.querySelectorAll(".room-grid-3 > div");
+            const emCol = gridCols[1] || rCard;
 
             const usedRows = new Set();
             roomEms.forEach(em => {
@@ -1012,13 +1028,9 @@ window.DashboardHeatingTab = (() => {
                 }
 
                 const emNameLow = String(em.name || "").trim().toLowerCase();
-                const rowCandidates = Array.from(emCol.querySelectorAll("div, li")).filter(el => {
+                const rowCandidates = Array.from(emCol.querySelectorAll(".list-item")).filter(el => {
                     if (usedRows.has(el)) return false;
-                    const t = (el.textContent || "").toLowerCase();
-                    if (!t.includes(emNameLow)) return false;
-                    const delBtn = Array.from(el.querySelectorAll("button")).find(b => (b.textContent || "").trim().toLowerCase() === "törlés");
-                    if (!delBtn) return false;
-                    return !Array.from(el.children).some(ch => (ch.textContent || "").toLowerCase().includes(emNameLow) && ch.querySelector("button"));
+                    return (el.textContent || "").toLowerCase().includes(emNameLow);
                 });
 
                 const targetRow = rowCandidates[0];
@@ -1032,7 +1044,7 @@ window.DashboardHeatingTab = (() => {
                 wrap.style.cssText = "display:inline-flex; align-items:center; gap:4px; margin-left:auto; margin-right:6px;";
                 wrap.innerHTML = `
                     <select class="ht-manifold-select" data-room-emitter-id="${emId}"
-                        title="Osztó-gyűjtő fűtőkör hozzárendelése"
+                        title="${esc(tr("dash.ht.manifold_fb.select_title", null, "Osztó-gyűjtő fűtőkör hozzárendelése"))}"
                         style="padding:3px 6px; font-size:0.75rem; border-radius:5px; max-width:138px;"
                         onchange="DashboardHeatingTab.saveManifoldLink(${emId}, this.value)">
                         ${buildCircuitSelectOptions(circuits, em.circuit_index)}
@@ -1075,17 +1087,17 @@ window.DashboardHeatingTab = (() => {
             `).join("");
 
             fbCard.innerHTML = `
-                <h2 style="margin:0 0 8px 0; border:none; padding:0;">🔀 Vízoldali Hőleadók – Osztó-gyűjtő Körök Hozzárendelése</h2>
+                <h2 style="margin:0 0 8px 0; border:none; padding:0;">${esc(tr("dash.ht.manifold_fb.title", null, "🔀 Vízoldali Hőleadók – Osztó-gyűjtő Körök Hozzárendelése"))}</h2>
                 <div style="font-size:0.78rem; color:var(--muted); margin-bottom:10px;">
-                    A rendszerben aktív osztó-gyűjtő található (${circuits.length} kör). Itt adhatod meg, melyik fancoil vagy radiátor melyik körre van kötve.
+                    ${esc(tr("dash.ht.manifold_fb.desc", { cnt: circuits.length }, `A rendszerben aktív osztó-gyűjtő található (${circuits.length} kör).`))}
                 </div>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.84rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:7px;">Helyiség</th>
-                                <th style="padding:7px;">Vízoldali hőleadó</th>
-                                <th style="padding:7px; text-align:right;">Osztó-gyűjtő kör</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.emitters.col_room", null, "Helyiség"))}</th>
+                                <th style="padding:7px;">${esc(tr("dash.ht.manifold_fb.col_em", null, "Vízoldali hőleadó"))}</th>
+                                <th style="padding:7px; text-align:right;">${esc(tr("dash.ht.emitters.col_circuit", null, "Osztó-gyűjtő kör"))}</th>
                             </tr>
                         </thead>
                         <tbody>${rowsHtml}</tbody>
@@ -1108,21 +1120,21 @@ window.DashboardHeatingTab = (() => {
     function initSettingsBridge() {
         scheduleSettingsMounts(false);
 
+        window.addEventListener("ea-lang-changed", () => {
+            syncAllPowerConfigViews();
+            scheduleSettingsMounts(false);
+        });
+
         document.addEventListener("click", (e) => {
             const btn = e.target && e.target.closest ? e.target.closest("button") : null;
             if (!btn) return;
-            const txt = (btn.textContent || "").toLowerCase();
+            const id = String(btn.id || "").toLowerCase();
             if (
-                txt.includes("beállítások") ||
-                txt.includes("gépészet") ||
-                txt.includes("hvac") ||
-                txt.includes("küszöb") ||
-                txt.includes("parametriz") ||
-                txt.includes("épület") ||
-                txt.includes("helyiség") ||
-                txt === "+" ||
-                txt.includes("törlés") ||
-                txt.includes("mentés")
+                id.startsWith("top-btn-settings") ||
+                id.startsWith("main-tab-") ||
+                id.startsWith("sub-btn-") ||
+                id === "mep-subbtn-thresholds" ||
+                btn.closest("#view-settings")
             ) {
                 scheduleSettingsMounts(true);
             }
@@ -1171,7 +1183,7 @@ window.DashboardHeatingTab = (() => {
                 cache: "no-store",
             });
         } catch (err) {
-            showErrorBanner(`Hálózati hiba a /api/dashboard/heating hívásakor: ${err.message}`);
+            showErrorBanner(tr("dash.ht.err_network", { msg: err.message }, `Hálózati hiba a /api/dashboard/heating hívásakor: ${err.message}`));
             return;
         }
 
@@ -1180,7 +1192,7 @@ window.DashboardHeatingTab = (() => {
             try {
                 errBody = await res.text();
             } catch (_) {}
-            showErrorBanner(`HTTP ${res.status} a /api/dashboard/heating végpontról. ${errBody.slice(0, 220)}`);
+            showErrorBanner(tr("dash.ht.err_http", { status: res.status, body: errBody.slice(0, 220) }, `HTTP ${res.status} a /api/dashboard/heating végpontról. ${errBody.slice(0, 220)}`));
             return;
         }
 
@@ -1190,8 +1202,8 @@ window.DashboardHeatingTab = (() => {
         if (window.DashboardShell && typeof window.DashboardShell.setStatusText === "function") {
             window.DashboardShell.setStatusText(
                 d.ha_online
-                    ? `🟢 HA Élő (${d.monitored_count} szenzor) • ${d.timestamp}`
-                    : `🟠 HA Offline / Nincs élő adat • ${d.timestamp}`,
+                    ? tr("dash.status.online", { count: d.monitored_count, ts: d.timestamp }, `🟢 HA Élő (${d.monitored_count} szenzor) • ${d.timestamp}`)
+                    : tr("dash.status.offline", { ts: d.timestamp }, `🟠 HA Offline / Nincs élő adat • ${d.timestamp}`),
                 d.ha_online
             );
         }
@@ -1201,51 +1213,65 @@ window.DashboardHeatingTab = (() => {
         const em = d.emitters || {};
         const th = d.thermal || {};
 
-        // 1. KPI kártyák feltöltése
         const storedStr = buf.stored_kwh !== null && buf.stored_kwh !== undefined
             ? `${fmtNum(buf.stored_kwh, 2, " kWh")}${buf.max_capacity_kwh ? ` / ${fmtNum(buf.max_capacity_kwh, 2, " kWh")}` : ""}`
             : "— kWh";
         document.getElementById("ht-kpi-buf-main").textContent = storedStr;
 
         const deficitTxt = (buf.deficit_to_start_kwh && buf.deficit_to_start_kwh > 0)
-            ? ` • Küszöbig hiány: ${fmtNum(buf.deficit_to_start_kwh, 2, " kWh")}`
+            ? tr("dash.ht.kpi.buf_deficit", { val: fmtNum(buf.deficit_to_start_kwh, 2, " kWh") }, ` • Küszöbig hiány: ${fmtNum(buf.deficit_to_start_kwh, 2, " kWh")}`)
             : "";
         const totalAboveTxt = (buf.total_above_ambient_kwh !== null && buf.total_above_ambient_kwh !== undefined)
-            ? ` • Összhő (>20°C): ${fmtNum(buf.total_above_ambient_kwh, 2, " kWh")}`
+            ? tr("dash.ht.kpi.buf_above20", { val: fmtNum(buf.total_above_ambient_kwh, 2, " kWh") }, ` • Összhő (>20°C): ${fmtNum(buf.total_above_ambient_kwh, 2, " kWh")}`)
             : "";
-        document.getElementById("ht-kpi-buf-sub").textContent =
-            `Puffer: ${fmtNum(buf.buffer_temp, 1, " °C")} (${buf.volume_l || 0} L, ${buf.charge_pct ?? 0}%)${totalAboveTxt}${deficitTxt} • Veszteség: ${buf.standby_loss_w || 0} W`;
+        document.getElementById("ht-kpi-buf-sub").textContent = tr(
+            "dash.ht.kpi.buf_sub",
+            { temp: fmtNum(buf.buffer_temp, 1, " °C"), vol: buf.volume_l || 0, pct: buf.charge_pct ?? 0, total_above: totalAboveTxt, deficit: deficitTxt, loss: buf.standby_loss_w || 0 },
+            `Puffer: ${fmtNum(buf.buffer_temp, 1, " °C")} (${buf.volume_l || 0} L, ${buf.charge_pct ?? 0}%)${totalAboveTxt}${deficitTxt} • Veszteség: ${buf.standby_loss_w || 0} W`
+        );
 
         const bridgeMainEl = document.getElementById("ht-kpi-bridge-main");
         const bridgeSubEl = document.getElementById("ht-kpi-bridge-sub");
         const usableFloor = buf.usable_floor_c ?? buf.pump_start_temp ?? buf.min_usable_temp;
 
         if (buf.is_charging && (buf.stored_kwh || 0) <= 0 && buf.eta_to_usable_min !== null && buf.eta_to_usable_min !== undefined) {
-            bridgeMainEl.textContent = `🔥 ~${buf.eta_to_usable_min} perc`;
-            bridgeSubEl.textContent =
-                `Kazán felfűtés (+${fmtNum(buf.charge_power_kw, 2, " kW")}) • Hasznos alsó határ: ${fmtNum(usableFloor, 1, " °C")} (visszatérő: ${fmtNum(buf.min_usable_temp, 1, " °C")})`;
+            bridgeMainEl.textContent = tr("dash.ht.kpi.bridge_eta", { min: buf.eta_to_usable_min }, `🔥 ~${buf.eta_to_usable_min} perc`);
+            bridgeSubEl.textContent = tr(
+                "dash.ht.kpi.bridge_eta_sub",
+                { kw: fmtNum(buf.charge_power_kw, 2, " kW"), floor: fmtNum(usableFloor, 1, " °C"), ret: fmtNum(buf.min_usable_temp, 1, " °C") },
+                `Kazán felfűtés (+${fmtNum(buf.charge_power_kw, 2, " kW")}) • Hasznos alsó határ: ${fmtNum(usableFloor, 1, " °C")} (visszatérő: ${fmtNum(buf.min_usable_temp, 1, " °C")})`
+            );
         } else {
             bridgeMainEl.textContent = fmtHours(buf.bridge_hours_building);
             const chargeNote = buf.is_charging && buf.charge_power_kw > 0
-                ? ` • Töltés: +${fmtNum(buf.charge_power_kw, 2, " kW")}`
+                ? tr("dash.ht.kpi.bridge_charge", { kw: fmtNum(buf.charge_power_kw, 2, " kW") }, ` • Töltés: +${fmtNum(buf.charge_power_kw, 2, " kW")}`)
                 : "";
-            bridgeSubEl.textContent =
-                `Körterhelés alapján: ${fmtHours(buf.bridge_hours_circuit)} • Hasznos alsó határ: ${fmtNum(usableFloor, 1, " °C")} (visszatérő: ${fmtNum(buf.min_usable_temp, 1, " °C")})${chargeNote}`;
+            bridgeSubEl.textContent = tr(
+                "dash.ht.kpi.bridge_sub",
+                { circuit: fmtHours(buf.bridge_hours_circuit), floor: fmtNum(usableFloor, 1, " °C"), ret: fmtNum(buf.min_usable_temp, 1, " °C"), charge: chargeNote },
+                `Körterhelés alapján: ${fmtHours(buf.bridge_hours_circuit)} • Hasznos alsó határ: ${fmtNum(usableFloor, 1, " °C")} (visszatérő: ${fmtNum(buf.min_usable_temp, 1, " °C")})${chargeNote}`
+            );
         }
 
         document.getElementById("ht-kpi-power-main").textContent = `${fmtNum(hyd.circuit_thermal_kw, 2, " kW")}`;
         const balStr = em.thermal_balance_kw !== null && em.thermal_balance_kw !== undefined
             ? `${em.thermal_balance_kw >= 0 ? "+" : ""}${em.thermal_balance_kw} kW`
             : "—";
-        document.getElementById("ht-kpi-power-sub").textContent =
-            `Épület veszteség: ${fmtNum(th.building_loss_kw, 2, " kW")} • Vizes: ${fmtNum(em.combined_total_kw, 2, " kW")} • Klíma/Vill. hő: ${fmtNum(em.ac_thermal_est_kw, 2, " kW")} • Mérleg: ${balStr}`;
+        document.getElementById("ht-kpi-power-sub").textContent = tr(
+            "dash.ht.kpi.power_sub",
+            { loss: fmtNum(th.building_loss_kw, 2, " kW"), water: fmtNum(em.combined_total_kw, 2, " kW"), ac: fmtNum(em.ac_thermal_est_kw, 2, " kW"), bal: balStr },
+            `Épület veszteség: ${fmtNum(th.building_loss_kw, 2, " kW")} • Vizes: ${fmtNum(em.combined_total_kw, 2, " kW")} • Klíma/Vill. hő: ${fmtNum(em.ac_thermal_est_kw, 2, " kW")} • Mérleg: ${balStr}`
+        );
 
+        const lpmSuffix = tr("dash.ht.unit.lpm", null, " L/perc");
         document.getElementById("ht-kpi-hyd-main").textContent =
             `${fmtNum(hyd.supply_temp, 1, " °C")} / ${fmtNum(hyd.return_temp, 1, " °C")}`;
-        document.getElementById("ht-kpi-hyd-sub").textContent =
-            `ΔT: ${fmtNum(hyd.delta_t_water, 1, " K")} • Térfogatáram: ${fmtNum(hyd.active_flow_lpm, 2, " L/perc")} (${hyd.active_circuits || 1} kör, HX: ${buf.hx_efficiency_pct || 92}%)`;
+        document.getElementById("ht-kpi-hyd-sub").textContent = tr(
+            "dash.ht.kpi.hyd_sub",
+            { dt: fmtNum(hyd.delta_t_water, 1, " K"), flow: fmtNum(hyd.active_flow_lpm, 2, lpmSuffix), circuits: hyd.active_circuits || 1, hx: buf.hx_efficiency_pct || 92 },
+            `ΔT: ${fmtNum(hyd.delta_t_water, 1, " K")} • Térfogatáram: ${fmtNum(hyd.active_flow_lpm, 2, lpmSuffix)} (${hyd.active_circuits || 1} kör, HX: ${buf.hx_efficiency_pct || 92}%)`
+        );
 
-        // 2. Reteszek és osztó-gyűjtő
         const loops = Array.isArray(hyd.manifold_loops) ? hyd.manifold_loops : [];
         const hasManifold = Boolean(hyd.has_manifold) && loops.length > 0;
         const circuits = loops.map((fl, idx) => ({ circuit_index: idx + 1, flow_lpm: fl }));
@@ -1253,18 +1279,19 @@ window.DashboardHeatingTab = (() => {
         const manBadge = document.getElementById("ht-manifold-badge");
         if (manBadge) {
             manBadge.textContent = hyd.flow_source === "manifold"
-                ? `🔒 Osztó-gyűjtő: ${hyd.active_circuits} kör (${loops.join(" + ")} L/perc)`
-                : `✏️ Kézi térfogatáram: ${hyd.active_flow_lpm} L/perc`;
+                ? tr("dash.ht.interlocks.manifold_badge", { circuits: hyd.active_circuits, loops: loops.join(" + ") }, `🔒 Osztó-gyűjtő: ${hyd.active_circuits} kör (${loops.join(" + ")} L/perc)`)
+                : tr("dash.ht.interlocks.manual_badge", { flow: hyd.active_flow_lpm }, `✏️ Kézi térfogatáram: ${hyd.active_flow_lpm} L/perc`);
         }
 
         const ilGrid = document.getElementById("ht-interlocks-grid");
         if (ilGrid) {
+            const srcLabel = esc(tr("dash.ht.interlocks.source_lbl", null, "Forrás:"));
             ilGrid.innerHTML = (d.interlocks || []).map(il => {
                 const borderCol = il.active ? "rgba(34,197,94,0.45)" : "rgba(148,163,184,0.25)";
                 const bgCol = il.active ? "rgba(34,197,94,0.10)" : "rgba(15,23,42,0.45)";
-                let srcTag = "✏️ Statikus küszöb";
-                if (il.mode === "thermostat") srcTag = "🎛️ HA Termosztát";
-                else if (il.mode === "trend") srcTag = "📈 Puffer trend";
+                let srcTag = tr("dash.ht.interlocks.src_static", null, "✏️ Statikus küszöb");
+                if (il.mode === "thermostat") srcTag = tr("dash.ht.interlocks.src_thermostat", null, "🎛️ HA Termosztát");
+                else if (il.mode === "trend") srcTag = tr("dash.ht.interlocks.src_trend", null, "📈 Puffer trend");
 
                 return `
                     <div style="background:${bgCol}; border:1px solid ${borderCol}; border-radius:8px; padding:12px;">
@@ -1273,7 +1300,7 @@ window.DashboardHeatingTab = (() => {
                             <span class="badge ${il.active ? "badge-central" : ""}">${il.active ? "🟢" : "⚪"} ${esc(il.status_text)}</span>
                         </div>
                         <div style="font-size:0.8rem; color:var(--muted);">${esc(il.detail)}</div>
-                        <div style="font-size:0.74rem; color:var(--accent, #38bdf8); margin-top:4px;">Forrás: ${srcTag}</div>
+                        <div style="font-size:0.74rem; color:var(--accent, #38bdf8); margin-top:4px;">${srcLabel} ${esc(srcTag)}</div>
                     </div>
                 `;
             }).join("");
@@ -1284,13 +1311,16 @@ window.DashboardHeatingTab = (() => {
             const acts = d.actuators || [];
             actBar.innerHTML = acts.length > 0
                 ? acts.map(a => `<span class="badge" style="padding:5px 9px;">${esc(a.icon)} ${esc(a.name)}: <strong>${esc(a.state)}</strong></span>`).join("")
-                : `<span style="font-size:0.82rem; color:var(--muted);">Nincs külön kazán/szivattyú/relé entitás hozzárendelve.</span>`;
+                : `<span style="font-size:0.82rem; color:var(--muted);">${esc(tr("dash.ht.interlocks.no_actuators", null, "Nincs külön kazán/szivattyú/relé entitás hozzárendelve."))}</span>`;
         }
 
-        // 3. TÁBLÁZAT 1: Vízoldali hőleadók
         const totEl = document.getElementById("ht-emitters-totals");
         if (totEl) {
-            totEl.textContent = `Aktív: ${fmtNum(em.active_total_kw, 2, " kW")} • Nyugalmi: ${fmtNum(em.passive_total_kw, 2, " kW")} • Összesen: ${fmtNum(em.combined_total_kw, 2, " kW")}`;
+            totEl.textContent = tr(
+                "dash.ht.emitters.totals",
+                { active: fmtNum(em.active_total_kw, 2, " kW"), passive: fmtNum(em.passive_total_kw, 2, " kW"), total: fmtNum(em.combined_total_kw, 2, " kW") },
+                `Aktív: ${fmtNum(em.active_total_kw, 2, " kW")} • Nyugalmi: ${fmtNum(em.passive_total_kw, 2, " kW")} • Összesen: ${fmtNum(em.combined_total_kw, 2, " kW")}`
+            );
         }
 
         const circuitTh = document.getElementById("ht-em-col-circuit");
@@ -1303,11 +1333,13 @@ window.DashboardHeatingTab = (() => {
             const items = em.items || [];
             const colSpan = hasManifold ? 7 : 6;
             if (items.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="${colSpan}" style="padding:12px; color:var(--muted);">Még nincs helyiséghez rendelt hőleadó a Beállítások → Épület & Helyiségek fülön.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="${colSpan}" style="padding:12px; color:var(--muted);">${esc(tr("dash.ht.emitters.empty", null, "Még nincs helyiséghez rendelt hőleadó."))}</td></tr>`;
             } else {
                 tbody.innerHTML = items.map(it => {
                     const roomTempTxt = it.room_temp !== null && it.room_temp !== undefined ? `${it.room_temp} °C` : "—";
-                    const tgtTxt = it.target_temp !== null && it.target_temp !== undefined ? ` / cél: ${it.target_temp} °C` : "";
+                    const tgtTxt = it.target_temp !== null && it.target_temp !== undefined
+                        ? ` / ${esc(tr("dash.target_prefix", { temp: it.target_temp }, `cél: ${it.target_temp} °C`))}`
+                        : "";
                     const kwHighlight = it.current_kw > 0 ? "color:var(--accent, #38bdf8); font-weight:700;" : "color:var(--muted);";
 
                     const circuitTd = hasManifold
@@ -1335,14 +1367,13 @@ window.DashboardHeatingTab = (() => {
             }
         }
 
-        // 4. TÁBLÁZAT 2 (KÖZÉPEN): Fancoilok elektromos fogyasztása
         const fcCard = document.getElementById("ht-fancoil-elec-card");
         const fcTotEl = document.getElementById("ht-fancoil-elec-totals");
         const fcTbody = document.getElementById("ht-fancoil-elec-tbody");
         const fcItems = em.fancoil_electric_items || [];
 
         if (fcTotEl) {
-            fcTotEl.textContent = `Össz ventilátor: ${fmtNum(em.fancoil_fan_power_w || 0, 1, " W")}`;
+            fcTotEl.textContent = tr("dash.ht.fc_elec.totals", { w: fmtNum(em.fancoil_fan_power_w || 0, 1, " W") }, `Össz ventilátor: ${fmtNum(em.fancoil_fan_power_w || 0, 1, " W")}`);
         }
         if (fcTbody) {
             if (fcItems.length === 0) {
@@ -1352,8 +1383,8 @@ window.DashboardHeatingTab = (() => {
                 fcTbody.innerHTML = fcItems.map(fc => {
                     const isRun = Number(fc.fan_power_w || 0) > 0;
                     const spdText = Number(fc.active_speed || 0) > 0
-                        ? `🟢 ${fc.active_speed}. fokozat <span style="color:var(--muted);">(alap: ${fc.default_speed}.)</span>`
-                        : `⚪ Áll <span style="color:var(--muted);">(alap: ${fc.default_speed}.)</span>`;
+                        ? tr("dash.ht.fc_elec.speed_on_html", { spd: fc.active_speed, def: fc.default_speed }, `🟢 ${fc.active_speed}. fokozat <span style="color:var(--muted);">(alap: ${fc.default_speed}.)</span>`)
+                        : tr("dash.ht.fc_elec.speed_off_html", { def: fc.default_speed }, `⚪ Áll <span style="color:var(--muted);">(alap: ${fc.default_speed}.)</span>`);
                     const wStyle = isRun ? "color:var(--accent, #38bdf8); font-weight:700;" : "color:var(--muted);";
                     const srcBadgeCls = fc.source === "measured_sensor" ? "badge badge-central" : "badge";
 
@@ -1371,15 +1402,17 @@ window.DashboardHeatingTab = (() => {
             }
         }
 
-        // 5. TÁBLÁZAT 3: Helyi kiegészítő hőtermelők (Klímák, Elektromos fűtések)
         const gensCard = document.getElementById("ht-local-gens-card");
         const gensTotEl = document.getElementById("ht-local-gens-totals");
         const gensTbody = document.getElementById("ht-local-gens-tbody");
         const localGens = em.local_generators || [];
 
         if (gensTotEl) {
-            gensTotEl.textContent =
-                `Villamos: ${fmtNum(em.hvac_gen_power_w || 0, 0, " W")} (${fmtNum(em.electric_heating_kw || 0, 2, " kW")}) • Becsült hő: ${fmtNum(em.ac_thermal_est_kw || 0, 2, " kW")}`;
+            gensTotEl.textContent = tr(
+                "dash.ht.local_gens.totals",
+                { w: fmtNum(em.hvac_gen_power_w || 0, 0, " W"), kw: fmtNum(em.electric_heating_kw || 0, 2, " kW"), th: fmtNum(em.ac_thermal_est_kw || 0, 2, " kW") },
+                `Villamos: ${fmtNum(em.hvac_gen_power_w || 0, 0, " W")} (${fmtNum(em.electric_heating_kw || 0, 2, " kW")}) • Becsült hő: ${fmtNum(em.ac_thermal_est_kw || 0, 2, " kW")}`
+            );
         }
         if (gensTbody) {
             if (localGens.length === 0) {
@@ -1388,7 +1421,9 @@ window.DashboardHeatingTab = (() => {
                 if (gensCard) gensCard.style.display = "block";
                 gensTbody.innerHTML = localGens.map(g => {
                     const roomTempTxt = g.room_temp !== null && g.room_temp !== undefined ? `${g.room_temp} °C` : "—";
-                    const tgtTxt = g.target_temp !== null && g.target_temp !== undefined ? ` / cél: ${g.target_temp} °C` : "";
+                    const tgtTxt = g.target_temp !== null && g.target_temp !== undefined
+                        ? ` / ${esc(tr("dash.target_prefix", { temp: g.target_temp }, `cél: ${g.target_temp} °C`))}`
+                        : "";
                     const elecW = Number(g.estimated_elec_w || 0);
                     const elecKw = Number(g.estimated_elec_kw || 0);
                     const elecHighlight = elecW > 0 ? "color:var(--accent, #38bdf8); font-weight:700;" : "color:var(--muted);";
@@ -1397,7 +1432,7 @@ window.DashboardHeatingTab = (() => {
                         : "0 W";
                     const srcCls = g.has_power_meter || g.is_heating ? "badge badge-central" : "badge";
                     const lvlHint = (g.kind === "electric" && g.active_level)
-                        ? ` <span style="font-size:0.75rem; color:var(--muted);">(${g.active_level}. fok.)</span>`
+                        ? ` <span style="font-size:0.75rem; color:var(--muted);">${esc(tr("dash.ht.local_gens.level_short", { lvl: g.active_level }, `(${g.active_level}. fok.)`))}</span>`
                         : "";
 
                     return `
@@ -1418,7 +1453,6 @@ window.DashboardHeatingTab = (() => {
             }
         }
 
-        // 6. Grafikon és napi összesítő
         const hist = d.history || {};
         renderSvgChart(hist.samples || []);
         renderDailySummary(hist.daily_summary || []);

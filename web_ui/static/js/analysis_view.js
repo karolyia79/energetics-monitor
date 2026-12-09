@@ -5,6 +5,20 @@ window.AnalysisViewModule = (() => {
 
     const ICON_ANALYSIS = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>`;
 
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
+    function getUiLocale() {
+        if (window.I18n && typeof window.I18n.getLocale === "function") {
+            return window.I18n.getLocale();
+        }
+        return "hu-HU";
+    }
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -19,25 +33,38 @@ window.AnalysisViewModule = (() => {
         return `${Number(val).toFixed(digits)}${suffix}`;
     }
 
-    function fmtFt(val) {
-        if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
-        return `${Math.round(Number(val)).toLocaleString("hu-HU")} Ft`;
+    function getUiCur() {
+        return (window.I18n && typeof window.I18n.getCurrency === "function")
+            ? window.I18n.getCurrency()
+            : "Ft";
     }
 
-    const BOUNDARY_LABELS = {
-        ground: "Talaj",
-        unheated: "Fűtetlen tér",
-        heated: "Fűtött tér",
-        exterior: "Külső tér",
-        auto: "Automatikus",
-    };
+    function curUnitDigits(defaultForFt = 1) {
+        const c = getUiCur().toLowerCase();
+        return (c === "ft" || c === "huf" || c === "jpy" || c === "krw") ? defaultForFt : 2;
+    }
+
+    function fmtFt(val) {
+        if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+        return `${Math.round(Number(val)).toLocaleString(getUiLocale())} ${getUiCur()}`;
+    }
+
+    function getBoundaryLabel(b) {
+        const k = String(b || "").toLowerCase();
+        if (k === "ground") return tr("analysis.rooms.bnd_ground", null, "Talaj");
+        if (k === "unheated") return tr("analysis.rooms.bnd_unheated", null, "Fűtetlen tér");
+        if (k === "heated") return tr("analysis.rooms.bnd_heated", null, "Fűtött tér");
+        if (k === "exterior") return tr("analysis.rooms.bnd_exterior", null, "Külső tér");
+        if (k === "auto") return tr("analysis.rooms.bnd_auto", null, "Automatikus");
+        return b || "—";
+    }
 
     function fmtFloorBadge(lvl) {
         const n = Number(lvl);
-        if (!Number.isFinite(n) || n === 0) return "Fsz";
-        if (n === -1) return "Pince";
-        if (n < -1) return `${n}. szint`;
-        return `${n}. em.`;
+        if (!Number.isFinite(n) || n === 0) return tr("analysis.rooms.floor_gf", null, "Fsz");
+        if (n === -1) return tr("analysis.rooms.floor_bsmt", null, "Pince");
+        if (n < -1) return tr("settings.floor.badge_neg", { n }, `${n}. szint`);
+        return tr("analysis.rooms.floor_pos", { n }, `${n}. em.`);
     }
 
     function getAllTopViews() {
@@ -91,6 +118,7 @@ window.AnalysisViewModule = (() => {
         }
 
         viewEl.style.display = "block";
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(viewEl);
         refresh();
     }
 
@@ -98,13 +126,13 @@ window.AnalysisViewModule = (() => {
         return `
             <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
                 <div style="flex:1; min-width:280px;">
-                    <h1 style="margin:0; font-size:1.35rem; font-weight:600;">📊 Épületenergetikai Elemzés & Diagnosztika</h1>
-                    <div id="an-confidence-sub" style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
+                    <h1 style="margin:0; font-size:1.35rem; font-weight:600;" data-i18n="analysis.title">📊 Épületenergetikai Elemzés & Diagnosztika</h1>
+                    <div id="an-confidence-sub" style="font-size:0.84rem; color:var(--muted); margin-top:3px;" data-i18n="analysis.subtitle_init">
                         Mintavételezési és épületfizikai adatok kiértékelése...
                     </div>
                     <div id="an-24h-progress-wrap" style="margin-top:8px; max-width:520px;">
                         <div style="display:flex; justify-content:space-between; font-size:0.76rem; color:var(--muted); margin-bottom:3px;">
-                            <span id="an-24h-progress-label">24 órás bázis: 0,0 / 24,0 óra</span>
+                            <span id="an-24h-progress-label">—</span>
                             <span id="an-24h-progress-pct">0%</span>
                         </div>
                         <div style="width:100%; height:7px; background:rgba(148,163,184,0.18); border-radius:999px; overflow:hidden;">
@@ -113,35 +141,35 @@ window.AnalysisViewModule = (() => {
                     </div>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <span id="an-sample-badge" class="badge" style="padding:6px 12px;">⏳ Betöltés...</span>
-                    <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule && EnergyCostsViewModule.showEnergyCostsView()">🧾 Energiaköltségek</button>
-                    <button type="button" class="btn btn-secondary" onclick="RoiViewModule && RoiViewModule.showRoiView()">💰 Megtérülés</button>
-                    <button type="button" class="btn btn-secondary" onclick="window.open('/api/reports/analysis.pdf', '_blank')">📄 PDF Riport</button>
-                    <button type="button" id="an-recalc-btn" class="btn" onclick="AnalysisViewModule.refresh(true)">🔄 Újraszámítás</button>
+                    <span id="an-sample-badge" class="badge" style="padding:6px 12px;" data-i18n="dash.shell.loading">⏳ Betöltés...</span>
+                    <button type="button" class="btn btn-secondary" onclick="EnergyCostsViewModule && EnergyCostsViewModule.showEnergyCostsView()" data-i18n="analysis.btn.costs">🧾 Energiaköltségek</button>
+                    <button type="button" class="btn btn-secondary" onclick="RoiViewModule && RoiViewModule.showRoiView()" data-i18n="analysis.btn.roi">💰 Megtérülés</button>
+                    <button type="button" class="btn btn-secondary" onclick="window.open('/api/reports/analysis.pdf', '_blank')" data-i18n="analysis.btn.pdf">📄 PDF Riport</button>
+                    <button type="button" id="an-recalc-btn" class="btn" onclick="AnalysisViewModule.refresh(true)" data-i18n="analysis.btn.recalc">🔄 Újraszámítás</button>
                 </div>
             </div>
 
             <!-- 4 Összesítő KPI Kártya -->
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🏅 Energetikai Besorolás</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="analysis.kpi.rating_title">🏅 Energetikai Besorolás</div>
                     <div id="an-kpi-rating-main" style="font-size:1.65rem; font-weight:700; margin:6px 0 4px 0;">—</div>
-                    <div id="an-kpi-rating-sub" style="font-size:0.8rem; color:var(--muted);">Primer energia: — • Burok: —</div>
+                    <div id="an-kpi-rating-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="analysis.kpi.rating_sub_init">Primer energia: — • Burok: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🧱 Modell vs. Mért Hőveszteség</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="analysis.kpi.hwk_title">🧱 Modell vs. Mért Hőveszteség</div>
                     <div id="an-kpi-hwk-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— W/K</div>
-                    <div id="an-kpi-hwk-sub" style="font-size:0.8rem; color:var(--muted);">Mért minta: — • Eltérés: —</div>
+                    <div id="an-kpi-hwk-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="analysis.kpi.hwk_sub_init">Mért minta: — • Eltérés: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">🔥 Éves Fűtési Hőigény & Költség</div>
-                    <div id="an-kpi-heat-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— kWh/év</div>
-                    <div id="an-kpi-heat-sub" style="font-size:0.8rem; color:var(--muted);">Fajlagos: — • -15 °C csúcs: —</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="analysis.kpi.heat_title">🔥 Éves Fűtési Hőigény & Költség</div>
+                    <div id="an-kpi-heat-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— kWh</div>
+                    <div id="an-kpi-heat-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="analysis.kpi.heat_sub_init">Fajlagos: — • -15 °C csúcs: —</div>
                 </div>
                 <div class="card" style="margin:0;">
-                    <div style="font-size:0.82rem; color:var(--muted);">☀️ Téli PV & Időállandó (τ)</div>
-                    <div id="an-kpi-pv-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">— óra</div>
-                    <div id="an-kpi-pv-sub" style="font-size:0.8rem; color:var(--muted);">PV fűtési fedezet: — • Mért önellátás: —</div>
+                    <div style="font-size:0.82rem; color:var(--muted);" data-i18n="analysis.kpi.pv_title">☀️ Téli PV & Időállandó (τ)</div>
+                    <div id="an-kpi-pv-main" style="font-size:1.55rem; font-weight:700; margin:6px 0 4px 0;">—</div>
+                    <div id="an-kpi-pv-sub" style="font-size:0.8rem; color:var(--muted);" data-i18n="analysis.kpi.pv_sub_init">PV fűtési fedezet: — • Mért önellátás: —</div>
                 </div>
             </div>
 
@@ -149,7 +177,7 @@ window.AnalysisViewModule = (() => {
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
-                        <h2 style="margin:0; border:none; padding:0;">🏷️ Energetikai Minősítési Skála (A+++ – I)</h2>
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="analysis.scale.title">🏷️ Energetikai Minősítési Skála (A+++ – I)</h2>
                         <span id="an-heating-mix-badge" class="badge badge-central" style="font-size:0.75rem;">—</span>
                     </div>
                     <div id="an-rating-scale-bar" style="display:flex; flex-direction:column; gap:5px;"></div>
@@ -157,7 +185,7 @@ window.AnalysisViewModule = (() => {
 
                 <div class="card" style="margin:0;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                        <h2 style="margin:0; border:none; padding:0;">📡 Eddigi Mintavételezések Összesítése</h2>
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="analysis.sampling.title">📡 Eddigi Mintavételezések Összesítése</h2>
                         <span id="an-sampling-window" style="font-size:0.78rem; color:var(--muted);">—</span>
                     </div>
                     <div id="an-sampling-summary-grid"></div>
@@ -165,18 +193,18 @@ window.AnalysisViewModule = (() => {
             </div>
 
             <div class="card" style="margin-bottom:16px;">
-                <h2 style="margin:0 0 10px 0; border:none; padding:0;">🔥 Fűtési Rendszerek Szerinti Energia- és Költségbontás</h2>
+                <h2 style="margin:0 0 10px 0; border:none; padding:0;" data-i18n="analysis.breakdown.title">🔥 Fűtési Rendszerek Szerinti Energia- és Költségbontás</h2>
                 <div style="overflow-x:auto;">
                     <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
                         <thead>
                             <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                <th style="padding:7px;">Fűtési rendszer</th>
-                                <th style="padding:7px;">Arány</th>
-                                <th style="padding:7px;">Hasznos hő</th>
-                                <th style="padding:7px;">Tüzelő / Villamos igény</th>
-                                <th style="padding:7px;">Primer energia</th>
-                                <th style="padding:7px;">Hőár</th>
-                                <th style="padding:7px;">Éves költség</th>
+                                <th style="padding:7px;" data-i18n="analysis.breakdown.col_sys">Fűtési rendszer</th>
+                                <th style="padding:7px;" data-i18n="analysis.breakdown.col_share">Arány</th>
+                                <th style="padding:7px;" data-i18n="analysis.breakdown.col_heat">Hasznos hő</th>
+                                <th style="padding:7px;" data-i18n="analysis.breakdown.col_input">Tüzelő / Villamos igény</th>
+                                <th style="padding:7px;" data-i18n="analysis.breakdown.col_prim">Primer energia</th>
+                                <th style="padding:7px;" data-i18n="analysis.breakdown.col_price">Hőár</th>
+                                <th style="padding:7px;" data-i18n="analysis.breakdown.col_cost">Éves költség</th>
                             </tr>
                         </thead>
                         <tbody id="an-system-breakdown-tbody"></tbody>
@@ -187,16 +215,16 @@ window.AnalysisViewModule = (() => {
             <!-- Szerkezeti U-érték Audit + Helyiségek Hőveszteségi Rangsora -->
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap:14px; margin-bottom:16px;">
                 <div class="card" style="margin:0;">
-                    <h2 style="margin:0 0 10px 0; border:none; padding:0;">📐 Épületszerkezeti Audit (KNE Referencia)</h2>
+                    <h2 style="margin:0 0 10px 0; border:none; padding:0;" data-i18n="analysis.audit.title">📐 Épületszerkezeti Audit (KNE Referencia)</h2>
                     <div style="overflow-x:auto;">
                         <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
                             <thead>
                                 <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                    <th style="padding:7px;">Szerkezet</th>
-                                    <th style="padding:7px;">Jelenlegi U</th>
-                                    <th style="padding:7px;">KNE Cél U</th>
-                                    <th style="padding:7px;">Hőveszteség</th>
-                                    <th style="padding:7px;">Állapot</th>
+                                    <th style="padding:7px;" data-i18n="analysis.audit.col_struct">Szerkezet</th>
+                                    <th style="padding:7px;" data-i18n="analysis.audit.col_cur">Jelenlegi U</th>
+                                    <th style="padding:7px;" data-i18n="analysis.audit.col_target">KNE Cél U</th>
+                                    <th style="padding:7px;" data-i18n="analysis.audit.col_loss">Hőveszteség</th>
+                                    <th style="padding:7px;" data-i18n="analysis.audit.col_status">Állapot</th>
                                 </tr>
                             </thead>
                             <tbody id="an-envelope-tbody"></tbody>
@@ -205,17 +233,17 @@ window.AnalysisViewModule = (() => {
                 </div>
 
                 <div class="card" style="margin:0;">
-                    <h2 style="margin:0 0 10px 0; border:none; padding:0;">🏠 Helyiségek Hőveszteségi Rangsora</h2>
+                    <h2 style="margin:0 0 10px 0; border:none; padding:0;" data-i18n="analysis.rooms.title">🏠 Helyiségek Hőveszteségi Rangsora</h2>
                     <div id="an-rooms-estimate-note" style="display:none; font-size:0.78rem; padding:7px 10px; border-radius:6px; margin-bottom:10px;"></div>
                     <div style="overflow-x:auto;">
                         <table style="width:100%; border-collapse:collapse; font-size:0.83rem;">
                             <thead>
                                 <tr style="border-bottom:1px solid var(--border); text-align:left; color:var(--muted);">
-                                    <th style="padding:7px;">Helyiség</th>
-                                    <th style="padding:7px;">Fajlagos</th>
-                                    <th style="padding:7px;">Össz W/K</th>
-                                    <th style="padding:7px;">Arány</th>
-                                    <th style="padding:7px;">Fő veszteség</th>
+                                    <th style="padding:7px;" data-i18n="analysis.rooms.col_room">Helyiség</th>
+                                    <th style="padding:7px;" data-i18n="analysis.rooms.col_spec">Fajlagos</th>
+                                    <th style="padding:7px;" data-i18n="analysis.rooms.col_tot">Össz W/K</th>
+                                    <th style="padding:7px;" data-i18n="analysis.rooms.col_share">Arány</th>
+                                    <th style="padding:7px;" data-i18n="analysis.rooms.col_dom">Fő veszteség</th>
                                 </tr>
                             </thead>
                             <tbody id="an-rooms-rank-tbody"></tbody>
@@ -227,8 +255,8 @@ window.AnalysisViewModule = (() => {
             <!-- Konkrét Fejlesztési és Optimalizálási Javaslatok -->
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-                    <h2 style="margin:0; border:none; padding:0;">💡 Konkrét Energetikai Javítási és Optimalizálási Javaslatok</h2>
-                    <span id="an-rec-count-badge" class="badge">0 javaslat</span>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="analysis.recs.title">💡 Konkrét Energetikai Javítási és Optimalizálási Javaslatok</h2>
+                    <span id="an-rec-count-badge" class="badge">0</span>
                 </div>
                 <div id="an-recommendations-list" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap:12px;"></div>
             </div>
@@ -250,10 +278,10 @@ window.AnalysisViewModule = (() => {
 
             let markers = "";
             if (isOverall) {
-                markers += `<span class="badge" style="background:#ffffff; color:#0f172a; font-weight:700; font-size:0.72rem; margin-left:8px;">◀ Összesített (${rating.specific_primary_kwh_m2y} kWh/m²év)</span>`;
+                markers += `<span class="badge" style="background:#ffffff; color:#0f172a; font-weight:700; font-size:0.72rem; margin-left:8px;">${esc(tr("analysis.scale.marker_overall", { val: rating.specific_primary_kwh_m2y }, `◀ Összesített (${rating.specific_primary_kwh_m2y} kWh/m²év)`))}</span>`;
             }
             if (isEnv && !isOverall) {
-                markers += `<span class="badge" style="font-size:0.7rem; margin-left:6px;">◀ Csak burok (${rating.envelope_only_kwh_m2y} kWh/m²év)</span>`;
+                markers += `<span class="badge" style="font-size:0.7rem; margin-left:6px;">${esc(tr("analysis.scale.marker_env", { val: rating.envelope_only_kwh_m2y }, `◀ Csak burok (${rating.envelope_only_kwh_m2y} kWh/m²év)`))}</span>`;
             }
 
             return `
@@ -276,62 +304,65 @@ window.AnalysisViewModule = (() => {
         if (winEl) {
             winEl.textContent = sampling.first_ts && sampling.last_ts
                 ? `${sampling.first_ts.slice(0, 16)} → ${sampling.last_ts.slice(0, 16)}`
-                : "Még nincs rögzített idősor";
+                : tr("analysis.sampling.no_series", null, "Még nincs rögzített idősor");
         }
 
         const avg = sampling.averages || {};
         const cum = sampling.cumulative_kwh || {};
+        const srcSuffix = sampling.thermal_source_label
+            ? tr("analysis.sampling.src_suffix", { src: sampling.thermal_source_label }, ` • Forrás: ${sampling.thermal_source_label}`)
+            : "";
 
         grid.innerHTML = `
             <div style="display:grid; grid-template-columns: repeat(2, 1fr); gap:8px; margin-bottom:10px;">
                 <div style="background:var(--ha-bg-subpanel); border:1px solid var(--ha-border); border-radius:8px; padding:9px;">
-                    <div style="font-size:0.74rem; color:var(--muted);">Átlag kinti / benti hőm.</div>
+                    <div style="font-size:0.74rem; color:var(--muted);">${esc(tr("analysis.sampling.avg_temps", null, "Átlag kinti / benti hőm."))}</div>
                     <div style="font-size:1.02rem; font-weight:700; margin-top:2px;">
                         ${avg.outdoor_temp !== null && avg.outdoor_temp !== undefined ? avg.outdoor_temp + " °C" : "—"} / ${avg.indoor_temp !== null && avg.indoor_temp !== undefined ? avg.indoor_temp + " °C" : "—"}
                     </div>
-                    <div style="font-size:0.72rem; color:var(--muted);">Kinti min/max: ${avg.min_outdoor_temp ?? "—"} / ${avg.max_outdoor_temp ?? "—"} °C</div>
+                    <div style="font-size:0.72rem; color:var(--muted);">${esc(tr("analysis.sampling.out_minmax", { min: avg.min_outdoor_temp ?? "—", max: avg.max_outdoor_temp ?? "—" }, `Kinti min/max: ${avg.min_outdoor_temp ?? "—"} / ${avg.max_outdoor_temp ?? "—"} °C`))}</div>
                 </div>
                 <div style="background:var(--ha-bg-subpanel); border:1px solid var(--ha-border); border-radius:8px; padding:9px;">
-                    <div style="font-size:0.74rem; color:var(--muted);">Átlag puffer / előremenő</div>
+                    <div style="font-size:0.74rem; color:var(--muted);">${esc(tr("analysis.sampling.avg_buf", null, "Átlag puffer / előremenő"))}</div>
                     <div style="font-size:1.02rem; font-weight:700; margin-top:2px;">
                         ${avg.buffer_temp !== null && avg.buffer_temp !== undefined ? avg.buffer_temp + " °C" : "—"} / ${avg.supply_temp !== null && avg.supply_temp !== undefined ? avg.supply_temp + " °C" : "—"}
                     </div>
-                    <div style="font-size:0.72rem; color:var(--muted);">Aktív fűtési ΔT: ${avg.active_water_dt !== null && avg.active_water_dt !== undefined ? avg.active_water_dt + " K" : "—"}</div>
+                    <div style="font-size:0.72rem; color:var(--muted);">${esc(tr("analysis.sampling.active_dt", { val: avg.active_water_dt !== null && avg.active_water_dt !== undefined ? avg.active_water_dt + " K" : "—" }, `Aktív fűtési ΔT: ${avg.active_water_dt ?? "—"}`))}</div>
                 </div>
                 <div style="background:var(--ha-bg-subpanel); border:1px solid var(--ha-border); border-radius:8px; padding:9px;">
-                    <div style="font-size:0.74rem; color:var(--muted);">Halmozott hőveszteség / fűtés</div>
+                    <div style="font-size:0.74rem; color:var(--muted);">${esc(tr("analysis.sampling.cum_heat", null, "Halmozott hőveszteség / fűtés"))}</div>
                     <div style="font-size:1.02rem; font-weight:700; margin-top:2px;">
                         ${fmtNum(cum.heat_loss_kwh, 1, " kWh")} / ${fmtNum(cum.heating_delivered_kwh, 1, " kWh")}
                     </div>
-                    <div style="font-size:0.72rem; color:var(--muted);">Átlag veszteség: ${avg.building_loss_kw !== null && avg.building_loss_kw !== undefined ? avg.building_loss_kw + " kW" : "—"}</div>
+                    <div style="font-size:0.72rem; color:var(--muted);">${esc(tr("analysis.sampling.avg_loss", { val: avg.building_loss_kw !== null && avg.building_loss_kw !== undefined ? avg.building_loss_kw + " kW" : "—" }, `Átlag veszteség: ${avg.building_loss_kw ?? "—"}`))}</div>
                 </div>
                 <div style="background:var(--ha-bg-subpanel); border:1px solid var(--ha-border); border-radius:8px; padding:9px;">
-                    <div style="font-size:0.74rem; color:var(--muted);">Halmozott PV / Hálózat vételezés</div>
+                    <div style="font-size:0.74rem; color:var(--muted);">${esc(tr("analysis.sampling.cum_pv", null, "Halmozott PV / Hálózat vételezés"))}</div>
                     <div style="font-size:1.02rem; font-weight:700; margin-top:2px;">
                         ${fmtNum(cum.pv_generated_kwh, 1, " kWh")} / ${fmtNum(cum.grid_import_kwh, 1, " kWh")}
                     </div>
-                    <div style="font-size:0.72rem; color:var(--muted);">Átlag akku SoC: ${avg.battery_soc !== null && avg.battery_soc !== undefined ? avg.battery_soc + "%" : "—"}</div>
+                    <div style="font-size:0.72rem; color:var(--muted);">${esc(tr("analysis.sampling.avg_soc", { val: avg.battery_soc !== null && avg.battery_soc !== undefined ? avg.battery_soc + "%" : "—" }, `Átlag akku SoC: ${avg.battery_soc ?? "—"}`))}</div>
                 </div>
             </div>
             ${(Number(cum.gas_consumed_m3 || 0) > 0 || sampling.gas_meter_used) ? `
                 <div style="background:var(--ha-bg-subpanel); border:1px solid var(--ha-border); border-radius:8px; padding:9px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                     <div>
-                        <div style="font-size:0.74rem; color:var(--muted);">🔥 Halmozott gázfogyasztás / gázfűtési hő</div>
+                        <div style="font-size:0.74rem; color:var(--muted);">${esc(tr("analysis.sampling.gas_title", null, "🔥 Halmozott gázfogyasztás / gázfűtési hő"))}</div>
                         <div style="font-size:0.98rem; font-weight:700; margin-top:2px;">
                             ${fmtNum(cum.gas_consumed_m3, 2, " m³")} / ${fmtNum(cum.gas_thermal_kwh, 1, " kWh")}
                         </div>
                     </div>
                     <div style="font-size:0.72rem; color:var(--muted); text-align:right;">
-                        ${sampling.gas_dedup_applied ? "✅ Vízkör + gázóra duplaszámolás kizárva" : "Gázóra integrálva a hőmérlegbe"}
+                        ${esc(sampling.gas_dedup_applied ? tr("analysis.sampling.gas_dedup", null, "✅ Vízkör + gázóra duplaszámolás kizárva") : tr("analysis.sampling.gas_integrated", null, "Gázóra integrálva a hőmérlegbe"))}
                     </div>
                 </div>
             ` : ""}
             <div style="font-size:0.78rem; color:var(--muted);">
-                ${esc(sampling.confidence_label || "")} (${sampling.samples_count || 0} minta, ${sampling.days_count || 0} nap)${sampling.thermal_source_label ? ` • Forrás: ${esc(sampling.thermal_source_label)}` : ""}.
+                ${esc(tr("analysis.sampling.meta_fmt", { conf: sampling.confidence_label || "", cnt: sampling.samples_count || 0, days: sampling.days_count || 0, src: srcSuffix }, `${sampling.confidence_label || ""} (${sampling.samples_count || 0} minta, ${sampling.days_count || 0} nap)${srcSuffix}.`))}
             </div>
             ${sampling.measurement_incomplete ? `
                 <div style="margin-top:7px; padding:7px 9px; border-radius:6px; font-size:0.76rem; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.38); color:#fbbf24;">
-                    ⚠️ <strong>Hiányos hőmérés:</strong> ${esc((sampling.measurement_incomplete_reasons || ["nem mért hőforrás"]).join("; "))}. A mért W/K nincs beépítve a tényleges hőveszteségbe.
+                    ${tr("analysis.sampling.incomplete_html", { reasons: esc((sampling.measurement_incomplete_reasons || ["—"]).join("; ")) }, `⚠️ <strong>Hiányos hőmérés:</strong> ${esc((sampling.measurement_incomplete_reasons || []).join("; "))}`)}
                 </div>
             ` : ""}
             ${sampling.gains_note ? `
@@ -346,34 +377,35 @@ window.AnalysisViewModule = (() => {
         const bdTbody = document.getElementById("an-system-breakdown-tbody");
         if (!bdTbody) return;
 
+        const loc = getUiLocale();
         const rows = (econ && econ.system_breakdown) || [];
-        const totalHeatKwh = Math.round(Number((rat && rat.annual_net_heat_kwh) || 0)).toLocaleString("hu-HU");
-        const pvUsedKwh = Math.round(Number((econ && econ.pv_used_heating_elec_kwh) || 0)).toLocaleString("hu-HU");
-        const heatingPrimaryKwh = Math.round(Number((econ && econ.heating_primary_kwh) || 0)).toLocaleString("hu-HU");
+        const totalHeatKwh = Math.round(Number((rat && rat.annual_net_heat_kwh) || 0)).toLocaleString(loc);
+        const pvUsedKwh = Math.round(Number((econ && econ.pv_used_heating_elec_kwh) || 0)).toLocaleString(loc);
+        const heatingPrimaryKwh = Math.round(Number((econ && econ.heating_primary_kwh) || 0)).toLocaleString(loc);
         const gasM3 = Number((econ && econ.gas_heating_m3) || 0);
         const footerInputParts = [];
-        if (gasM3 > 0.1) footerInputParts.push(`Gáz: ~${fmtNum(gasM3, 1, " m³")}`);
-        footerInputParts.push(`PV fedezet: ${pvUsedKwh} kWh vill.`);
+        if (gasM3 > 0.1) footerInputParts.push(`${tr("roi.lbl.gas", null, "Gáz")}: ~${fmtNum(gasM3, 1, " m³")}`);
+        footerInputParts.push(tr("analysis.breakdown.pv_cover", { kwh: pvUsedKwh }, `PV fedezet: ${pvUsedKwh} kWh vill.`));
         const footerInputText = footerInputParts.join(" • ");
 
         bdTbody.innerHTML = rows.map((it) => `
             <tr style="border-bottom:1px solid rgba(148,163,184,0.15);">
                 <td style="padding:7px; font-weight:600;">${esc(it.name)}</td>
                 <td style="padding:7px; font-weight:700;">${fmtNum(it.share_pct, 1, "%")}</td>
-                <td style="padding:7px;">${Math.round(it.heat_kwh || 0).toLocaleString("hu-HU")} kWh/év</td>
+                <td style="padding:7px;">${Math.round(it.heat_kwh || 0).toLocaleString(loc)} kWh</td>
                 <td style="padding:7px; color:var(--muted);">${esc(it.input_detail)}</td>
-                <td style="padding:7px;">${Math.round(it.primary_kwh || 0).toLocaleString("hu-HU")} kWh</td>
-                <td style="padding:7px;">${fmtNum(it.unit_price_ft_kwh, 1, " Ft/kWh")}</td>
+                <td style="padding:7px;">${Math.round(it.primary_kwh || 0).toLocaleString(loc)} kWh</td>
+                <td style="padding:7px;">${fmtNum(it.unit_price_ft_kwh, curUnitDigits(1), ` ${getUiCur()}/kWh`)}</td>
                 <td style="padding:7px; font-weight:700;">${fmtFt(it.annual_cost_ft)}</td>
             </tr>
         `).join("") + `
             <tr style="background:rgba(148,163,184,0.1); font-weight:700;">
-                <td style="padding:7px;">ÖSSZESEN (Fűtés)</td>
+                <td style="padding:7px;">${esc(tr("analysis.breakdown.total_row", null, "ÖSSZESEN (Fűtés)"))}</td>
                 <td style="padding:7px;">100%</td>
-                <td style="padding:7px;">${totalHeatKwh} kWh/év</td>
-                <td style="padding:7px;">${footerInputText}</td>
+                <td style="padding:7px;">${totalHeatKwh} kWh</td>
+                <td style="padding:7px;">${esc(footerInputText)}</td>
                 <td style="padding:7px;">${heatingPrimaryKwh} kWh</td>
-                <td style="padding:7px;">${fmtNum(econ && econ.blended_ft_per_kwh, 1, " Ft/kWh")}</td>
+                <td style="padding:7px;">${fmtNum(econ && econ.blended_ft_per_kwh, curUnitDigits(1), ` ${getUiCur()}/kWh`)}</td>
                 <td style="padding:7px;">${fmtFt(econ && econ.annual_heating_cost_ft)}</td>
             </tr>
         `;
@@ -384,13 +416,13 @@ window.AnalysisViewModule = (() => {
         if (!tbody) return;
 
         tbody.innerHTML = (rows || []).map((r) => {
-            let badgeHtml = `<span class="badge">Nincs adat</span>`;
+            let badgeHtml = `<span class="badge">${esc(tr("analysis.audit.st_nodata", null, "Nincs adat"))}</span>`;
             if (r.status === "good") {
-                badgeHtml = `<span class="badge" style="background:rgba(34,197,94,0.18); border-color:rgba(34,197,94,0.5); color:#4ade80;">✅ Megfelelő</span>`;
+                badgeHtml = `<span class="badge" style="background:rgba(34,197,94,0.18); border-color:rgba(34,197,94,0.5); color:#4ade80;">${esc(tr("analysis.audit.st_good", null, "✅ Megfelelő"))}</span>`;
             } else if (r.status === "moderate") {
-                badgeHtml = `<span class="badge" style="background:rgba(245,158,11,0.18); border-color:rgba(245,158,11,0.5); color:#fbbf24;">⚠️ Javítható</span>`;
+                badgeHtml = `<span class="badge" style="background:rgba(245,158,11,0.18); border-color:rgba(245,158,11,0.5); color:#fbbf24;">${esc(tr("analysis.audit.st_mod", null, "⚠️ Javítható"))}</span>`;
             } else if (r.status === "poor") {
-                badgeHtml = `<span class="badge" style="background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.5); color:#f87171;">🔴 Gyenge pont</span>`;
+                badgeHtml = `<span class="badge" style="background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.5); color:#f87171;">${esc(tr("analysis.audit.st_poor", null, "🔴 Gyenge pont"))}</span>`;
             }
 
             return `
@@ -412,7 +444,7 @@ window.AnalysisViewModule = (() => {
 
         if (!rooms || rooms.length === 0) {
             if (noteEl) noteEl.style.display = "none";
-            tbody.innerHTML = `<tr><td colspan="5" style="padding:10px; color:var(--muted);">Nincs fűtött helyiség rögzítve.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="5" style="padding:10px; color:var(--muted);">${esc(tr("analysis.rooms.empty", null, "Nincs fűtött helyiség rögzítve."))}</td></tr>`;
             return;
         }
 
@@ -425,15 +457,17 @@ window.AnalysisViewModule = (() => {
                 noteEl.style.background = "rgba(245, 158, 11, 0.12)";
                 noteEl.style.border = "1px solid rgba(245, 158, 11, 0.35)";
                 noteEl.style.color = "#fbbf24";
-                noteEl.textContent = `⚠️ Becsült helyiségenkénti értékek (${estCount}/${rooms.length} fűtött helyiségnél hiányzik a pontos külső fal- vagy lábazathossz — a Beállítások → Épület & Helyiségek fülön pontosítható).`;
+                noteEl.textContent = tr("analysis.rooms.est_warn", { est: estCount, tot: rooms.length }, `⚠️ Becsült helyiségenkénti értékek (${estCount}/${rooms.length}).`);
             } else {
                 noteEl.style.display = "block";
                 noteEl.style.background = "rgba(34, 197, 94, 0.10)";
                 noteEl.style.border = "1px solid rgba(34, 197, 94, 0.32)";
                 noteEl.style.color = "#4ade80";
-                noteEl.textContent = "✅ Pontos helyiséggeometria: minden fűtött helyiség külső fal- és lábazathossza rögzítve.";
+                noteEl.textContent = tr("analysis.rooms.est_ok", null, "✅ Pontos helyiséggeometria.");
             }
         }
+
+        const estLbl = esc(tr("analysis.rooms.est_badge", null, "Becsült"));
 
         tbody.innerHTML = rooms.map((r, idx) => {
             const isTop = idx === 0 && r.specific_wk_m2 > 0;
@@ -441,18 +475,13 @@ window.AnalysisViewModule = (() => {
                 ? `<span class="badge" style="font-size:0.68rem; padding:1px 6px; margin-right:5px;">${esc(fmtFloorBadge(r.floor_level))}</span>`
                 : "";
 
-            let estBadge = "";
-            if (r.is_estimated) {
-                const estParts = [];
-                if (r.ext_wall_estimated) estParts.push("külső falhossz");
-                if (r.plinth_estimated) estParts.push("lábazathossz");
-                const estTip = `Becsült: ${estParts.join(" és ") || "geometria"}`;
-                estBadge = ` <span class="badge" title="${esc(estTip)}" style="font-size:0.68rem; padding:1px 6px; margin-left:4px; background:rgba(245,158,11,0.16); border-color:rgba(245,158,11,0.45); color:#fbbf24;">Becsült</span>`;
-            }
+            const estBadge = r.is_estimated
+                ? ` <span class="badge" style="font-size:0.68rem; padding:1px 6px; margin-left:4px; background:rgba(245,158,11,0.16); border-color:rgba(245,158,11,0.45); color:#fbbf24;">${estLbl}</span>`
+                : "";
 
-            const bBelow = BOUNDARY_LABELS[r.below_boundary] || r.below_boundary || "—";
-            const bAbove = BOUNDARY_LABELS[r.above_boundary] || r.above_boundary || "—";
-            const breakdownTip = `Alul: ${bBelow} • Felül: ${bAbove} • Fal: ${fmtNum(r.h_wall_wk, 1)} W/K, Födém: ${fmtNum(r.h_roof_wk, 1)} W/K, Padló: ${fmtNum(r.h_floor_wk, 1)} W/K, Lábazat: ${fmtNum(r.h_plinth_wk, 1)} W/K`;
+            const bBelow = getBoundaryLabel(r.below_boundary);
+            const bAbove = getBoundaryLabel(r.above_boundary);
+            const breakdownTip = `${bBelow} / ${bAbove} • ${fmtNum(r.h_wall_wk, 1)} / ${fmtNum(r.h_roof_wk, 1)} / ${fmtNum(r.h_floor_wk, 1)} / ${fmtNum(r.h_plinth_wk, 1)} W/K`;
 
             return `
                 <tr title="${esc(breakdownTip)}" style="border-bottom:1px solid rgba(148,163,184,0.15);">
@@ -495,7 +524,7 @@ window.AnalysisViewModule = (() => {
         });
         if (res.ok) {
             if (typeof showToast === "function") {
-                showToast("✅ Beruházási költség elmentve, megtérülés frissítve.");
+                showToast(tr("analysis.toast.roi_saved", null, "✅ Beruházási költség elmentve, megtérülés frissítve."));
             }
             await refresh(false);
         }
@@ -507,22 +536,31 @@ window.AnalysisViewModule = (() => {
         if (!listEl) return;
 
         if (countBadge) {
-            countBadge.textContent = `${(recs || []).length} fejlesztési javaslat`;
+            countBadge.textContent = tr("analysis.recs.count", { n: (recs || []).length }, `${(recs || []).length} fejlesztési javaslat`);
         }
 
         if (!recs || recs.length === 0) {
-            listEl.innerHTML = `<div style="color:var(--muted); font-size:0.86rem;">Az épület minden fő energetikai mutatója kiváló tartományban van.</div>`;
+            listEl.innerHTML = `<div style="color:var(--muted); font-size:0.86rem;">${esc(tr("analysis.recs.empty", null, "Az épület minden fő energetikai mutatója kiváló tartományban van."))}</div>`;
             return;
         }
 
+        const actionLbl = esc(tr("analysis.recs.action_lbl", null, "Javasolt lépés:"));
+        const btnEditPrice = esc(tr("analysis.recs.btn_edit_price", null, "✏️ Ár módosítása"));
+        const btnAddPrice = esc(tr("analysis.recs.btn_add_price", null, "✏️ Beruházási ár megadása"));
+        const btnRoiPage = esc(tr("analysis.recs.btn_roi_page", null, "💰 Megtérülés oldal"));
+        const btnSaveRoi = esc(tr("analysis.recs.btn_save_roi", null, "💾 Mentés & Megtérülés"));
+        const lblMat = esc(tr("roi.inv.col_mat", null, "Anyagár (Ft)"));
+        const lblLab = esc(tr("roi.inv.col_lab", null, "Munkadíj (Ft)"));
+        const lblSub = esc(tr("roi.inv.col_sub", null, "Támogatás (Ft)"));
+
         listEl.innerHTML = recs.map((rec) => {
-            let prioBadge = `<span class="badge">Alacsony prioritás</span>`;
+            let prioBadge = `<span class="badge">${esc(tr("analysis.recs.prio_low", null, "Alacsony prioritás"))}</span>`;
             let borderCol = "var(--border)";
             if (rec.priority === "high") {
-                prioBadge = `<span class="badge" style="background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.55); color:#f87171;">🔴 Magas hatás</span>`;
+                prioBadge = `<span class="badge" style="background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.55); color:#f87171;">${esc(tr("analysis.recs.prio_high", null, "🔴 Magas hatás"))}</span>`;
                 borderCol = "rgba(239,68,68,0.4)";
             } else if (rec.priority === "medium") {
-                prioBadge = `<span class="badge" style="background:rgba(245,158,11,0.18); border-color:rgba(245,158,11,0.55); color:#fbbf24;">🟠 Közepes hatás</span>`;
+                prioBadge = `<span class="badge" style="background:rgba(245,158,11,0.18); border-color:rgba(245,158,11,0.55); color:#fbbf24;">${esc(tr("analysis.recs.prio_med", null, "🟠 Közepes hatás"))}</span>`;
                 borderCol = "rgba(245,158,11,0.35)";
             }
 
@@ -538,43 +576,40 @@ window.AnalysisViewModule = (() => {
                 let roiSummary = "";
                 if (netCost > 0 && payback !== null && payback !== undefined) {
                     const pCol = payback <= 5 ? "#4ade80" : (payback <= 10 ? "#fbbf24" : "#f87171");
-                    roiSummary = `
-                        <div style="font-size:0.78rem; margin-top:4px; color:var(--text);">
-                            Beruházás: <strong>${fmtFt(netCost)}</strong>
-                            • Megtérülés: <strong style="color:${pCol};">${Number(payback).toFixed(1)} év</strong>
-                            ${tenY !== null && tenY !== undefined ? `• 10 év nettó: <strong>${tenY >= 0 ? "+" : ""}${fmtFt(tenY)}</strong>` : ""}
-                        </div>
-                    `;
+                    const tenYPart = tenY !== null && tenY !== undefined
+                        ? tr("analysis.recs.roi_teny_html", { sign: tenY >= 0 ? "+" : "", val: fmtFt(tenY) }, ` • 10 év nettó: <strong>${tenY >= 0 ? "+" : ""}${fmtFt(tenY)}</strong>`)
+                        : "";
+                    roiSummary = `<div style="font-size:0.78rem; margin-top:4px; color:var(--text);">${tr("analysis.recs.roi_summary_html", { net: fmtFt(netCost), col: pCol, yrs: Number(payback).toFixed(1), tenY: tenYPart }, `Beruházás: <strong>${fmtFt(netCost)}</strong>`)}</div>`;
                 } else {
-                    roiSummary = `<div style="font-size:0.75rem; margin-top:3px; color:var(--muted);">Megtérüléshez add meg a várható anyag/munkadíjat.</div>`;
+                    roiSummary = `<div style="font-size:0.75rem; margin-top:3px; color:var(--muted);">${esc(tr("analysis.recs.roi_hint", null, "Megtérüléshez add meg a várható anyag/munkadíjat."))}</div>`;
                 }
 
                 roiBlockHtml = `
                     ${roiSummary}
                     <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:7px;">
                         <button type="button" class="btn btn-secondary" style="padding:4px 9px; font-size:0.74rem;" onclick="AnalysisViewModule.toggleCardRoiForm('${safeKey}')">
-                            ✏️ ${netCost > 0 ? "Ár módosítása" : "Beruházási ár megadása"}
+                            ${netCost > 0 ? btnEditPrice : btnAddPrice}
                         </button>
                         <button type="button" class="btn btn-secondary" style="padding:4px 9px; font-size:0.74rem;" onclick="RoiViewModule && RoiViewModule.showRoiView('${safeKey}')">
-                            💰 Megtérülés oldal
+                            ${btnRoiPage}
                         </button>
                     </div>
                     <div id="an-roi-form-${safeKey}" data-rec-label="${esc(rec.title)}" style="display:none; margin-top:8px; padding:9px; border-radius:8px; background:rgba(15,23,42,0.45); border:1px solid var(--border);">
                         <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; margin-bottom:7px;">
                             <div>
-                                <label style="font-size:0.7rem; color:var(--muted);">Anyagár (Ft)</label>
+                                <label style="font-size:0.7rem; color:var(--muted);">${lblMat}</label>
                                 <input type="number" min="0" step="5000" data-field="material" value="${roi.material_cost_ft || 0}" style="width:100%; padding:4px 6px; font-size:0.78rem;">
                             </div>
                             <div>
-                                <label style="font-size:0.7rem; color:var(--muted);">Munkadíj (Ft)</label>
+                                <label style="font-size:0.7rem; color:var(--muted);">${lblLab}</label>
                                 <input type="number" min="0" step="5000" data-field="labor" value="${roi.labor_cost_ft || 0}" style="width:100%; padding:4px 6px; font-size:0.78rem;">
                             </div>
                             <div>
-                                <label style="font-size:0.7rem; color:var(--muted);">Támogatás (Ft)</label>
+                                <label style="font-size:0.7rem; color:var(--muted);">${lblSub}</label>
                                 <input type="number" min="0" step="5000" data-field="subsidy" value="${roi.subsidy_ft || 0}" style="width:100%; padding:4px 6px; font-size:0.78rem;">
                             </div>
                         </div>
-                        <button type="button" class="btn" style="padding:4px 10px; font-size:0.75rem;" onclick="AnalysisViewModule.saveCardRoi('${safeKey}')">💾 Mentés & Megtérülés</button>
+                        <button type="button" class="btn" style="padding:4px 10px; font-size:0.75rem;" onclick="AnalysisViewModule.saveCardRoi('${safeKey}')">${btnSaveRoi}</button>
                     </div>
                 `;
             }
@@ -588,11 +623,11 @@ window.AnalysisViewModule = (() => {
                         </div>
                         <div style="font-size:0.98rem; font-weight:700; margin-bottom:5px;">${esc(rec.title)}</div>
                         <div style="font-size:0.81rem; color:var(--muted); margin-bottom:6px;">${esc(rec.problem)}</div>
-                        <div style="font-size:0.82rem;"><strong>Javasolt lépés:</strong> ${esc(rec.action)}</div>
+                        <div style="font-size:0.82rem;"><strong>${actionLbl}</strong> ${esc(rec.action)}</div>
                     </div>
                     <div style="padding-top:7px; border-top:1px dashed var(--border);">
                         <div style="font-size:0.8rem; font-weight:600; color:#4ade80;">
-                            💰 ${esc(rec.saving_label)}${annualFt > 0 ? ` • ~${fmtFt(annualFt)}/év` : ""}
+                            💰 ${esc(rec.saving_label)}${annualFt > 0 ? ` • ~${fmtFt(annualFt)}` : ""}
                         </div>
                         ${roiBlockHtml}
                     </div>
@@ -608,7 +643,7 @@ window.AnalysisViewModule = (() => {
         const btn = document.getElementById("an-recalc-btn");
         if (btn) {
             btn.disabled = true;
-            btn.textContent = "⏳ Számítás...";
+            btn.textContent = tr("analysis.btn.calculating", null, "⏳ Számítás...");
         }
 
         try {
@@ -617,6 +652,7 @@ window.AnalysisViewModule = (() => {
             });
             if (!res.ok) return;
             const d = await res.json();
+            const loc = getUiLocale();
 
             const rat = d.rating || {};
             const econ = d.economics || rat.economics || {};
@@ -626,13 +662,16 @@ window.AnalysisViewModule = (() => {
             const smp = d.sampling || {};
             const cum = smp.cumulative_kwh || {};
 
-            const floorsLabel = bm.heated_floors ? ` • ${bm.heated_floors} fűtött szint` : "";
-            document.getElementById("an-confidence-sub").textContent =
-                `${smp.confidence_label || ""} • Fűtött terület: ${bm.heated_area_m2 || 0} m² (${bm.heated_volume_m3 || 0} m³)${floorsLabel}`;
+            const floorsLabel = bm.heated_floors ? tr("analysis.floors_suffix", { n: bm.heated_floors }, ` • ${bm.heated_floors} fűtött szint`) : "";
+            document.getElementById("an-confidence-sub").textContent = tr(
+                "analysis.subtitle_fmt",
+                { conf: smp.confidence_label || "", area: bm.heated_area_m2 || 0, vol: bm.heated_volume_m3 || 0, floors: floorsLabel },
+                `${smp.confidence_label || ""} • ${bm.heated_area_m2 || 0} m² (${bm.heated_volume_m3 || 0} m³)${floorsLabel}`
+            );
 
             const sampleBadge = document.getElementById("an-sample-badge");
             if (sampleBadge) {
-                sampleBadge.textContent = `📡 ${smp.samples_count || 0} minta (${smp.days_count || 0} nap)`;
+                sampleBadge.textContent = tr("analysis.sample_badge", { cnt: smp.samples_count || 0, days: smp.days_count || 0 }, `📡 ${smp.samples_count || 0} minta (${smp.days_count || 0} nap)`);
             }
 
             const hrsSampled = Number(smp.hours_sampled || 0);
@@ -644,8 +683,8 @@ window.AnalysisViewModule = (() => {
             const progBar = document.getElementById("an-24h-progress-bar");
             if (progLabel) {
                 progLabel.textContent = met24
-                    ? `24 órás minimum teljesítve (${hrsSampled.toFixed(1)} / ${minHrs.toFixed(1)} óra)`
-                    : `24 órás bázis: ${hrsSampled.toFixed(1)} / ${minHrs.toFixed(1)} óra (még ~${Number(smp.hours_remaining_24h || 24).toFixed(1)} óra)`;
+                    ? tr("analysis.prog.met", { cur: hrsSampled.toFixed(1), min: minHrs.toFixed(1) }, `24 órás minimum teljesítve (${hrsSampled.toFixed(1)} / ${minHrs.toFixed(1)} óra)`)
+                    : tr("analysis.prog.pending", { cur: hrsSampled.toFixed(1), min: minHrs.toFixed(1), rem: Number(smp.hours_remaining_24h || 24).toFixed(1) }, `24 órás bázis: ${hrsSampled.toFixed(1)} / ${minHrs.toFixed(1)} óra`);
             }
             if (progPct) progPct.textContent = `${pct24}%`;
             if (progBar) {
@@ -657,39 +696,51 @@ window.AnalysisViewModule = (() => {
             if (rMain) {
                 rMain.innerHTML = `<span style="display:inline-block; padding:2px 12px; border-radius:6px; background:${ov.color || "#03a9f4"}; color:#ffffff;">${esc(ov.code || "—")}</span> <span style="font-size:0.95rem; font-weight:500;">${esc(ov.label || "")}</span>`;
             }
-            document.getElementById("an-kpi-rating-sub").textContent =
-                `Primer: ${rat.specific_primary_kwh_m2y ?? "—"} kWh/m²év • Csak burok: ${env.code || "—"} (${rat.envelope_only_kwh_m2y ?? "—"} kWh/m²év)`;
+            document.getElementById("an-kpi-rating-sub").textContent = tr(
+                "analysis.kpi.rating_sub",
+                { prim: rat.specific_primary_kwh_m2y ?? "—", env: env.code || "—", envVal: rat.envelope_only_kwh_m2y ?? "—" },
+                `Primer: ${rat.specific_primary_kwh_m2y ?? "—"} • Burok: ${env.code || "—"}`
+            );
 
             const devStr = smp.model_deviation_pct !== null && smp.model_deviation_pct !== undefined
                 ? `${smp.model_deviation_pct >= 0 ? "+" : ""}${smp.model_deviation_pct}%`
                 : "—";
-            let measStr = "24h összefüggő gyűjtés alatt";
+            let measStr = tr("analysis.kpi.hwk_collecting", null, "24h összefüggő gyűjtés alatt");
             if (smp.measurement_incomplete) {
-                measStr = "Hiányos mérés (nem beépítve)";
+                measStr = tr("analysis.kpi.hwk_incomplete", null, "Hiányos mérés (nem beépítve)");
             } else if (smp.measured_h_wk !== null && smp.measured_h_wk !== undefined) {
-                const srcTag = smp.thermal_estimated ? " (becsült COP)" : (smp.gas_meter_used ? " (gázóra)" : "");
+                const srcTag = smp.thermal_estimated
+                    ? tr("analysis.kpi.hwk_est_cop", null, " (becsült COP)")
+                    : (smp.gas_meter_used ? tr("analysis.kpi.hwk_gas_meter", null, " (gázóra)") : "");
                 measStr = `${smp.measured_h_wk} W/K${srcTag}`;
             }
             document.getElementById("an-kpi-hwk-main").textContent = `${fmtNum(bm.h_effective_wk, 1, " W/K")} (${fmtNum(bm.specific_wk_m2, 2, " W/m²K")})`;
             document.getElementById("an-kpi-hwk-sub").textContent = smp.measurement_incomplete
-                ? `Modell: ${bm.h_model_wk ?? "—"} W/K • Mért: ${measStr}`
-                : `Modell: ${bm.h_model_wk ?? "—"} W/K • Mért: ${measStr} (eltérés: ${devStr})`;
+                ? tr("analysis.kpi.hwk_sub_inc", { model: bm.h_model_wk ?? "—", meas: measStr }, `Modell: ${bm.h_model_wk ?? "—"} W/K • Mért: ${measStr}`)
+                : tr("analysis.kpi.hwk_sub_ok", { model: bm.h_model_wk ?? "—", meas: measStr, dev: devStr }, `Modell: ${bm.h_model_wk ?? "—"} W/K • Mért: ${measStr} (${devStr})`);
 
-            document.getElementById("an-kpi-heat-main").textContent = `${Math.round(rat.annual_net_heat_kwh || 0).toLocaleString("hu-HU")} kWh/év`;
-            const costStr = econ.annual_heating_cost_ft ? ` • ~${fmtFt(econ.annual_heating_cost_ft)}/év` : "";
-            document.getElementById("an-kpi-heat-sub").textContent =
-                `Fajlagos: ${rat.specific_net_heat_kwh_m2y ?? "—"} kWh/m²év • -15 °C: ${fmtNum(bm.design_loss_kw, 2, " kW")}${costStr}`;
+            document.getElementById("an-kpi-heat-main").textContent = `${Math.round(rat.annual_net_heat_kwh || 0).toLocaleString(loc)} kWh`;
+            const costStr = econ.annual_heating_cost_ft ? ` • ~${fmtFt(econ.annual_heating_cost_ft)}` : "";
+            document.getElementById("an-kpi-heat-sub").textContent = tr(
+                "analysis.kpi.heat_sub",
+                { spec: rat.specific_net_heat_kwh_m2y ?? "—", design: fmtNum(bm.design_loss_kw, 2, " kW"), cost: costStr },
+                `Fajlagos: ${rat.specific_net_heat_kwh_m2y ?? "—"} • -15 °C: ${fmtNum(bm.design_loss_kw, 2, " kW")}${costStr}`
+            );
 
-            document.getElementById("an-kpi-pv-main").textContent = `${fmtNum(bm.building_time_constant_h, 1, " óra")} (τ)`;
+            const tauUnit = tr("dash.rm.kpi.tau_unit", null, " óra");
+            document.getElementById("an-kpi-pv-main").textContent = `${fmtNum(bm.building_time_constant_h, 1, tauUnit)} (τ)`;
             const selfStr = cum.self_sufficiency_pct !== null && cum.self_sufficiency_pct !== undefined
                 ? `${cum.self_sufficiency_pct}%`
                 : "—";
-            document.getElementById("an-kpi-pv-sub").textContent =
-                `PV fűtési fedezet (${econ.pv_mode_label || "Bruttó"}): ${Math.round(econ.pv_used_heating_elec_kwh || 0).toLocaleString("hu-HU")} kWh vill. • Önellátás: ${selfStr}`;
+            document.getElementById("an-kpi-pv-sub").textContent = tr(
+                "analysis.kpi.pv_sub",
+                { mode: econ.pv_mode_label || "—", pv: Math.round(econ.pv_used_heating_elec_kwh || 0).toLocaleString(loc), self: selfStr },
+                `PV (${econ.pv_mode_label || "—"}): ${Math.round(econ.pv_used_heating_elec_kwh || 0).toLocaleString(loc)} kWh • ${selfStr}`
+            );
 
             const mixBadge = document.getElementById("an-heating-mix-badge");
             if (mixBadge) {
-                mixBadge.textContent = rat.heating_mix_label || "Fűtési rendszer";
+                mixBadge.textContent = rat.heating_mix_label || "—";
             }
 
             renderRatingScale(rat);
@@ -700,12 +751,12 @@ window.AnalysisViewModule = (() => {
             renderRecommendations(d.recommendations || []);
 
             if (manualClick && typeof showToast === "function") {
-                showToast("✅ Elemzés újraszámítva a legfrissebb épület- és áradatokból.");
+                showToast(tr("analysis.toast.recalc_ok", null, "✅ Elemzés újraszámítva a legfrissebb épület- és áradatokból."));
             }
         } finally {
             if (btn) {
                 btn.disabled = false;
-                btn.textContent = "🔄 Újraszámítás";
+                btn.textContent = tr("analysis.btn.recalc", null, "🔄 Újraszámítás");
             }
         }
     }
@@ -726,6 +777,7 @@ window.AnalysisViewModule = (() => {
             viewEl.style.display = "none";
             viewEl.innerHTML = buildSkeletonHtml();
             workspace.appendChild(viewEl);
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(viewEl);
         }
 
         navBtnEl = document.getElementById("nav-btn-analysis");
@@ -735,7 +787,7 @@ window.AnalysisViewModule = (() => {
             navBtnEl.id = "nav-btn-analysis";
             navBtnEl.className = "btn btn-secondary";
             navBtnEl.dataset.haViewKey = "analysis";
-            navBtnEl.innerHTML = `<span class="ha-nav-icon">${ICON_ANALYSIS}</span><span>Elemzés</span>`;
+            navBtnEl.innerHTML = `<span class="ha-nav-icon">${ICON_ANALYSIS}</span><span class="ha-nav-label">${esc(tr("nav.analysis", null, "Elemzés"))}</span>`;
             navBtnEl.addEventListener("click", (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -757,6 +809,19 @@ window.AnalysisViewModule = (() => {
                 }
             });
         }
+
+        window.addEventListener("ea-lang-changed", () => {
+            if (navBtnEl) {
+                const lbl = navBtnEl.querySelector(".ha-nav-label");
+                if (lbl) lbl.textContent = tr("nav.analysis", null, "Elemzés");
+            }
+            if (viewEl && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(viewEl);
+            }
+            if (viewEl && viewEl.style.display !== "none") {
+                refresh(false);
+            }
+        });
     }
 
     function init() {
@@ -767,7 +832,7 @@ window.AnalysisViewModule = (() => {
     }
 
     if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", init);
+        document.addEventListener("DOMContentLoaded", () => setTimeout(init, 50));
     } else {
         setTimeout(init, 50);
     }

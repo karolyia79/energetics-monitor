@@ -20,8 +20,35 @@ window.DashboardShell = (() => {
 
     let currentTab = "overview";
     let pollTimer = null;
+    let langListenerBound = false;
+
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
+    function bindLangListener() {
+        if (langListenerBound) return;
+        langListenerBound = true;
+        window.addEventListener("ea-lang-changed", () => {
+            const dashView = document.getElementById("view-dashboard");
+            if (dashView && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(dashView);
+            }
+            if (dashView && dashView.style.display !== "none") {
+                refreshCurrentTab();
+            }
+        });
+    }
 
     async function init() {
+        bindLangListener();
+        const dashView = document.getElementById("view-dashboard");
+        if (dashView && window.I18n && typeof window.I18n.apply === "function") {
+            window.I18n.apply(dashView);
+        }
         await switchTab(currentTab);
         startPolling();
     }
@@ -66,11 +93,14 @@ window.DashboardShell = (() => {
             if (resp.ok) {
                 container.innerHTML = await resp.text();
                 container.dataset.loaded = "1";
+                if (window.I18n && typeof window.I18n.apply === "function") {
+                    window.I18n.apply(container);
+                }
             } else {
                 container.innerHTML = `
                     <div class="card">
-                        <h3>🚧 Fejlesztés alatt</h3>
-                        <p style="color:var(--muted);">Ez az alfül még nem került létrehozásra (${spec.partial}).</p>
+                        <h3>${tr("dash.wip.title", null, "🚧 Fejlesztés alatt")}</h3>
+                        <p style="color:var(--muted);">${tr("dash.wip.desc", { partial: spec.partial }, `Ez az alfül még nem került létrehozásra (${spec.partial}).`)}</p>
                     </div>
                 `;
                 return;

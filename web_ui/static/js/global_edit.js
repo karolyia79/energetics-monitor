@@ -1,162 +1,104 @@
 window.GlobalEditModule = (() => {
-    const FIELD_LABELS = {
-        name: "Megnevezés",
-        room_id: "Helyiség",
-        window_type_id: "Nyílászáró típus (külső / fő)",
-        secondary_window_type_id: "Belső (dupla) nyílászáró (opcionális)",
-        air_gap_mode: "Légrés típusa (dupla nyílászárónál)",
-        opening_type: "Kategória",
-        opening_type_id: "Nyílászáró típus",
-        frame_material: "Keret anyaga",
-        glazing_layers: "Üvegezés rétegszáma",
-        gas_lowe: "Üveg gáz / bevonat",
-        width_cm: "Szélesség (cm)",
-        height_cm: "Magasság (cm)",
-        glass_width_cm: "Üveg szélesség (cm)",
-        glass_height_cm: "Üveg magasság (cm)",
-        glass_area_m2: "Üveg felület (m²)",
-        garage_door_type: "Garázsajtó kivitele",
-        emitter_id: "Hőleadó típus",
-        emitter_type_id: "Hőleadó típus",
-        generator_id: "Hőtermelő típus",
-        generator_type_id: "Hőtermelő típus",
-        u_value: "Hőátbocsátási tényező U (W/m²K)",
-        g_value: "Napsugárzás átbocsátás (g-érték)",
-        width: "Szélesség (m)",
-        width_m: "Szélesség (m)",
-        height: "Magasság (m)",
-        height_m: "Magasság (m)",
-        area: "Alapterület (m²)",
-        area_m2: "Felület / Alapterület (m²)",
-        ceiling_height: "Belmagasság (m)",
-        ceiling_height_m: "Belmagasság (m)",
-        heated_floors: "Fűtött szintek száma",
-        floor_level: "Szint (pl. -1 = Pince, 0 = Földszint, 1 = 1. emelet)",
-        below_boundary: "Alatta lévő tér",
-        below_layer_id: "Alsó rétegrend (padló / födém)",
-        above_boundary: "Fölötte lévő tér",
-        above_layer_id: "Felső rétegrend (födém / tető)",
-        ext_wall_length_m: "Külső fal hossza (m) — üres = becsült, 0 = belső helyiség",
-        plinth_length_m: "Lábazat hossza (m) — üres = becsült, 0 = nincs lábazat",
-        role: "Rétegrend szerepe",
-        structure_material: "Tartószerkezet anyaga",
-        structure_cm: "Tartószerkezet vastagsága (cm)",
-        insulation_type: "Hőszigetelés anyaga",
-        insulation_cm: "Hőszigetelés vastagsága (cm)",
-        screed_cm: "Aljzatbeton / esztrich vastagsága (cm)",
-        custom_u_value: "Egyedi U-érték felülírás (W/m²K, opcionális)",
-        volume_m3: "Légtérfogat (m³)",
-        volume_l: "Térfogat (liter)",
-        emitter_type: "Hőleadó jellege",
-        generator_type: "Hőtermelő jellege",
-        component_type: "Komponens típusa",
-        power_w: "Névleges teljesítmény (W)",
-        power_kw: "Névleges teljesítmény (kW)",
-        rated_power_kw: "Névleges teljesítmény (kW)",
-        nominal_power_w: "Névleges teljesítmény (W)",
-        supply_temp: "Tervezett előremenő (°C)",
-        supply_temp_c: "Tervezett előremenő (°C)",
-        return_temp: "Tervezett visszatérő (°C)",
-        return_temp_c: "Tervezett visszatérő (°C)",
-        delta_t: "Tervezett ΔT (K)",
-        efficiency: "Hatásfok (0.0 – 1.0 vagy %)",
-        efficiency_pct: "Hatásfok (%)",
-        cop: "COP / SCOP érték",
-        scop: "SCOP érték",
-        flow_rate_lpm: "Térfogatáram (L/perc)",
-        quantity: "Darabszám (db)",
-        count: "Darabszám (db)",
-        orientation: "Tájolás (É / K / D / Ny)",
-        target_temp: "Célhőmérséklet (°C)",
-        target_temp_c: "Célhőmérséklet (°C)",
-        is_heated: "Fűtött helyiség (1 = igen, 0 = nem)",
-        note: "Megjegyzés"
-    };
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
 
-    const ENUM_OPTIONS = {
-        opening_type: [
-            { value: "window", label: "Ablak" },
-            { value: "door", label: "Ajtó / Teraszajtó" },
-            { value: "garage_door", label: "Garázsajtó" }
-        ],
-        frame_material: [
-            { value: "pvc", label: "Műanyag (PVC)" },
-            { value: "pvc_alu", label: "Műanyag + Alu (PVC+Alu)" },
-            { value: "wood_modern", label: "Korszerű fa" },
-            { value: "wood_alu", label: "Fa-Alumínium" },
-            { value: "wood_old", label: "Régi fa (gerébtokos)" },
-            { value: "alu", label: "Alumínium" }
-        ],
-        glazing_layers: [
-            { value: "0", label: "Nincs üveg (tömör)" },
-            { value: "1", label: "1 rétegű" },
-            { value: "2", label: "2 rétegű" },
-            { value: "3", label: "3 rétegű" }
-        ],
-        gas_lowe: [
-            { value: "none", label: "Nincs üveg" },
-            { value: "air", label: "Levegő (régi)" },
-            { value: "argon_lowe", label: "Argon + Low-E" },
-            { value: "krypton_lowe", label: "Kripton + 2×Low-E" }
-        ],
-        garage_door_type: [
-            { value: "", label: "— Nem garázsajtó —" },
-            { value: "solid_wood", label: "Tömörfa garázsajtó (1,8–2,5 W/m²K)" },
-            { value: "insulated_wood_40", label: "Hőszigetelt fa 40–45 mm, PU/EPS (1,1–1,5 W/m²K)" },
-            { value: "insulated_double_wood", label: "Hőszigetelt kétszárnyú fa (1,2–1,6 W/m²K)" },
-            { value: "thick_wood_60", label: "Vastagított fa 60+ mm (0,8–1,1 W/m²K)" }
-        ],
-        air_gap_mode: [
-            { value: "closed", label: "Zárt légrés (R = 0,18 m²K/W)" },
-            { value: "slightly_ventilated", label: "Enyhén szellőző légrés (R = 0,09 m²K/W)" }
-        ],
-        role: [
-            { value: "ground_floor", label: "Talajon fekvő padló" },
-            { value: "basement_ceiling", label: "Pince / garázs feletti födém" },
-            { value: "intermediate", label: "Szintek közötti (közbenső) födém" },
-            { value: "roof_slab", label: "Zárófödém / tető" }
-        ],
-        structure_material: [
-            { value: "concrete", label: "Vasbeton / monolit" },
-            { value: "beam_brick", label: "Betongerenda + béléstest" },
-            { value: "wood", label: "Fafödém" },
-            { value: "lightweight", label: "Könnyűszerkezetes" },
-            { value: "lean_concrete", label: "Szerelőbeton / kavicságy" }
-        ],
-        insulation_type: [
-            { value: "none", label: "Nincs szigetelés" },
-            { value: "eps", label: "EPS (fehér polisztirol)" },
-            { value: "graphite_eps", label: "Grafitos EPS" },
-            { value: "xps", label: "XPS (zártcellás)" },
-            { value: "rockwool", label: "Kőzetgyapot" },
-            { value: "glasswool", label: "Üveggyapot" },
-            { value: "cellulose", label: "Fújt cellulóz" },
-            { value: "pur", label: "Szórt PUR / PIR hab" }
-        ],
-        below_boundary: [
-            { value: "auto", label: "Automatikus (szint alapján)" },
-            { value: "ground", label: "Talaj (b = 0,50)" },
-            { value: "unheated", label: "Fűtetlen tér / pince / garázs (b = 0,60)" },
-            { value: "heated", label: "Fűtött szint (b = 0)" },
-            { value: "exterior", label: "Külső tér / áthajtó (b = 1,0)" }
-        ],
-        above_boundary: [
-            { value: "auto", label: "Automatikus (szint alapján)" },
-            { value: "unheated", label: "Fűtetlen padlás (b = 0,92)" },
-            { value: "heated", label: "Fűtött szint (b = 0)" },
-            { value: "exterior", label: "Külső tér / lapostető (b = 1,0)" }
-        ],
-        is_heated: [
-            { value: "1", label: "Igen (fűtött helyiség)" },
-            { value: "0", label: "Nem (fűtetlen, pl. pincegarázs)" }
-        ]
-    };
+    function getFieldLabel(colName) {
+        return tr(`gedit.field.${colName}`, null, colName);
+    }
 
-    const OPTIONAL_LOOKUP_EMPTY_LABELS = {
-        secondary_window_type_id: "— Szimpla (nincs belső nyílászáró) —",
-        below_layer_id: "— Alapértelmezett (épület általános) —",
-        above_layer_id: "— Alapértelmezett (épület általános) —"
-    };
+    function getEnumOptions(colName) {
+        const defs = {
+            opening_type: [
+                { value: "window", key: "settings.win.cat_window", fb: "Ablak" },
+                { value: "door", key: "settings.win.cat_door", fb: "Ajtó / Teraszajtó" },
+                { value: "garage_door", key: "settings.win.cat_garage", fb: "Garázsajtó" },
+            ],
+            frame_material: [
+                { value: "pvc", key: "settings.win.f_pvc", fb: "Műanyag (PVC)" },
+                { value: "pvc_alu", key: "settings.win.f_pvc_alu", fb: "Műanyag + Alu (PVC+Alu)" },
+                { value: "wood_modern", key: "settings.win.f_wood_modern", fb: "Korszerű fa" },
+                { value: "wood_alu", key: "settings.win.f_wood_alu", fb: "Fa-Alumínium" },
+                { value: "wood_old", key: "settings.win.f_wood_old", fb: "Régi fa (gerébtokos)" },
+                { value: "alu", key: "settings.win.f_alu", fb: "Alumínium" },
+            ],
+            glazing_layers: [
+                { value: "0", key: "settings.win.glazing_0", fb: "Nincs üveg (tömör)" },
+                { value: "1", key: "settings.win.glazing_1", fb: "1 rétegű" },
+                { value: "2", key: "settings.win.glazing_2", fb: "2 rétegű" },
+                { value: "3", key: "settings.win.glazing_3", fb: "3 rétegű" },
+            ],
+            gas_lowe: [
+                { value: "none", key: "gedit.opt_no_glass", fb: "Nincs üveg" },
+                { value: "air", key: "settings.win.gas_air", fb: "Levegő (régi)" },
+                { value: "argon_lowe", key: "settings.win.gas_argon", fb: "Argon + Low-E" },
+                { value: "krypton_lowe", key: "settings.win.gas_krypton", fb: "Kripton + 2×Low-E" },
+            ],
+            garage_door_type: [
+                { value: "", key: "gedit.opt_no_garage", fb: "— Nem garázsajtó —" },
+                { value: "solid_wood", key: "settings.win.g_solid_wood", fb: "Tömörfa garázsajtó (1,8–2,5 W/m²K)" },
+                { value: "insulated_wood_40", key: "settings.win.g_ins_40", fb: "Hőszigetelt fa 40–45 mm, PU/EPS (1,1–1,5 W/m²K)" },
+                { value: "insulated_double_wood", key: "settings.win.g_ins_double", fb: "Hőszigetelt kétszárnyú fa (1,2–1,6 W/m²K)" },
+                { value: "thick_wood_60", key: "settings.win.g_thick_60", fb: "Vastagított fa 60+ mm (0,8–1,1 W/m²K)" },
+            ],
+            air_gap_mode: [
+                { value: "closed", key: "settings.rooms.gap_closed_opt", fb: "Zárt légrés (R=0,18)" },
+                { value: "slightly_ventilated", key: "settings.rooms.gap_vent_opt", fb: "Enyhén szellőző (R=0,09)" },
+            ],
+            role: [
+                { value: "ground_floor", key: "settings.slabs.role_ground", fb: "Talajon fekvő padló" },
+                { value: "basement_ceiling", key: "settings.slabs.role_basement", fb: "Pince / garázs feletti födém" },
+                { value: "intermediate", key: "settings.slabs.role_intermediate", fb: "Szintek közötti (közbenső) födém" },
+                { value: "roof_slab", key: "settings.slabs.role_roof", fb: "Zárófödém / tető" },
+            ],
+            structure_material: [
+                { value: "concrete", key: "settings.slabs.mat_concrete", fb: "Vasbeton / monolit" },
+                { value: "beam_brick", key: "settings.slabs.mat_beam", fb: "Betongerenda + béléstest" },
+                { value: "wood", key: "settings.slabs.mat_wood", fb: "Fafödém" },
+                { value: "lightweight", key: "settings.slabs.mat_lightweight", fb: "Könnyűszerkezetes" },
+                { value: "lean_concrete", key: "settings.slabs.mat_lean", fb: "Szerelőbeton / kavicságy" },
+            ],
+            insulation_type: [
+                { value: "none", key: "settings.ins.ins_none", fb: "Nincs szigetelés" },
+                { value: "eps", key: "settings.ins.ins_eps", fb: "EPS (fehér polisztirol)" },
+                { value: "graphite_eps", key: "settings.ins.ins_graphite", fb: "Grafitos EPS" },
+                { value: "xps", key: "settings.slabs.ins_xps", fb: "XPS (zártcellás)" },
+                { value: "rockwool", key: "settings.ins.ins_rockwool", fb: "Kőzetgyapot" },
+                { value: "glasswool", key: "settings.slabs.ins_glasswool", fb: "Üveggyapot" },
+                { value: "cellulose", key: "settings.slabs.ins_cellulose", fb: "Fújt cellulóz" },
+                { value: "pur", key: "settings.slabs.ins_pur", fb: "Szórt PUR / PIR hab" },
+            ],
+            below_boundary: [
+                { value: "auto", key: "settings.boundary.auto", fb: "Automatikus (szint alapján)" },
+                { value: "ground", key: "settings.boundary.ground", fb: "Talaj (b = 0,50)" },
+                { value: "unheated", key: "settings.boundary.unheated_below", fb: "Fűtetlen tér / pince (b = 0,60)" },
+                { value: "heated", key: "settings.boundary.heated", fb: "Fűtött szint (b = 0)" },
+                { value: "exterior", key: "settings.boundary.exterior_below", fb: "Külső tér / áthajtó (b = 1,0)" },
+            ],
+            above_boundary: [
+                { value: "auto", key: "settings.boundary.auto", fb: "Automatikus (szint alapján)" },
+                { value: "unheated", key: "settings.boundary.unheated_above", fb: "Fűtetlen padlás (b = 0,92)" },
+                { value: "heated", key: "settings.boundary.heated", fb: "Fűtött szint (b = 0)" },
+                { value: "exterior", key: "settings.boundary.exterior_above", fb: "Külső tér / lapostető (b = 1,0)" },
+            ],
+            is_heated: [
+                { value: "1", key: "gedit.opt_heated_yes", fb: "Igen (fűtött helyiség)" },
+                { value: "0", key: "gedit.opt_heated_no", fb: "Nem (fűtetlen, pl. pincegarázs)" },
+            ],
+        };
+        const arr = defs[colName];
+        if (!arr) return null;
+        return arr.map((o) => ({ value: o.value, label: tr(o.key, null, o.fb) }));
+    }
+
+    function getOptionalLookupEmptyLabel(colName) {
+        if (colName === "secondary_window_type_id") return tr("settings.rooms.single_opt", null, "— Szimpla (nincs belső nyílászáró) —");
+        if (colName === "below_layer_id" || colName === "above_layer_id") return tr("settings.rooms.layer_default_opt", null, "— Alapértelmezett (épület általános) —");
+        return "";
+    }
 
     const DELETE_FN_TO_TABLE = [
         { regex: /deleteSlabLayer\(\s*(\d+)\s*\)/, table: "slab_layers" },
@@ -187,9 +129,13 @@ window.GlobalEditModule = (() => {
     }
 
     function ensureModal() {
-        if (document.getElementById("global-edit-modal")) return;
+        let modal = document.getElementById("global-edit-modal");
+        if (modal) {
+            if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(modal);
+            return;
+        }
 
-        const modal = document.createElement("div");
+        modal = document.createElement("div");
         modal.id = "global-edit-modal";
         modal.style.cssText = [
             "display:none",
@@ -205,14 +151,14 @@ window.GlobalEditModule = (() => {
         modal.innerHTML = `
             <div style="background:var(--card, #1e293b); border:1px solid var(--border, #334155); border-radius:12px; width:100%; max-width:540px; max-height:90vh; overflow-y:auto; padding:20px; box-shadow:0 20px 45px rgba(0,0,0,0.55);">
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border, #334155); padding-bottom:10px; margin-bottom:16px;">
-                    <h3 id="global-edit-title" style="margin:0; font-size:1.08rem;">✏️ Elem szerkesztése</h3>
+                    <h3 id="global-edit-title" style="margin:0; font-size:1.08rem;" data-i18n="gedit.modal_title">✏️ Elem szerkesztése</h3>
                     <button type="button" class="btn btn-secondary" style="padding:4px 10px;" onclick="GlobalEditModule.closeModal()">✕</button>
                 </div>
                 <form id="global-edit-form" onsubmit="GlobalEditModule.submitEdit(event)">
                     <div id="global-edit-fields" style="display:flex; flex-direction:column; gap:12px;"></div>
                     <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:18px; border-top:1px solid var(--border, #334155); padding-top:12px;">
-                        <button type="button" class="btn btn-secondary" onclick="GlobalEditModule.closeModal()">Mégse</button>
-                        <button type="submit" class="btn">💾 Módosítások mentése</button>
+                        <button type="button" class="btn btn-secondary" onclick="GlobalEditModule.closeModal()" data-i18n="gedit.btn_cancel">Mégse</button>
+                        <button type="submit" class="btn" data-i18n="gedit.btn_save">💾 Módosítások mentése</button>
                     </div>
                 </form>
             </div>
@@ -229,6 +175,7 @@ window.GlobalEditModule = (() => {
         });
 
         document.body.appendChild(modal);
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(modal);
     }
 
     function resolveTarget(btn) {
@@ -249,6 +196,11 @@ window.GlobalEditModule = (() => {
         const settingsRoot = document.getElementById("view-settings");
         if (!settingsRoot) return;
 
+        const editTitle = tr("gedit.btn_title", null, "Szerkesztés");
+        settingsRoot.querySelectorAll("button.global-edit-btn").forEach((b) => {
+            b.title = editTitle;
+        });
+
         const buttons = settingsRoot.querySelectorAll("button[onclick]");
         buttons.forEach((btn) => {
             if (btn.classList.contains("global-edit-btn")) return;
@@ -262,7 +214,7 @@ window.GlobalEditModule = (() => {
             const editBtn = document.createElement("button");
             editBtn.type = "button";
             editBtn.className = "btn btn-secondary global-edit-btn";
-            editBtn.title = "Szerkesztés";
+            editBtn.title = editTitle;
             editBtn.textContent = "✏️";
             editBtn.style.cssText = "padding: 3px 8px; font-size: 0.78rem; margin-right: 4px;";
             editBtn.addEventListener("click", (e) => {
@@ -302,7 +254,6 @@ window.GlobalEditModule = (() => {
             const secEl = form.elements["secondary_window_type_id"];
             const hasSec = Boolean(secEl && secEl.value);
             setFieldVisible("air_gap_mode", hasSec);
-            // Az opening_type mezőt a backend automatikusan szinkronizálja a window_type_id-ből
             setFieldVisible("opening_type", false);
         } else if (table === "slab_layers") {
             const insEl = form.elements["insulation_type"];
@@ -373,7 +324,7 @@ window.GlobalEditModule = (() => {
         const titleEl = document.getElementById("global-edit-title");
         const fieldsEl = document.getElementById("global-edit-fields");
 
-        titleEl.textContent = "⏳ Adatok betöltése...";
+        titleEl.textContent = tr("gedit.loading", null, "⏳ Adatok betöltése...");
         fieldsEl.innerHTML = "";
         modal.style.display = "flex";
 
@@ -382,7 +333,7 @@ window.GlobalEditModule = (() => {
 
         if (!res.ok) {
             closeModal();
-            if (typeof showToast === "function") showToast(data.detail || "Hiba a betöltéskor.");
+            if (typeof showToast === "function") showToast(data.detail || tr("gedit.err_load", null, "Hiba a betöltéskor."));
             return;
         }
 
@@ -390,14 +341,15 @@ window.GlobalEditModule = (() => {
         titleEl.textContent = `✏️ ${data.title} (#${id})`;
 
         fieldsEl.innerHTML = data.columns.map((col) => {
-            const label = FIELD_LABELS[col.name] || col.name;
+            const label = getFieldLabel(col.name);
             const currentVal = data.item[col.name] ?? "";
             const lookupList = data.lookups[col.name];
+            const optEmpty = getOptionalLookupEmptyLabel(col.name);
 
-            if (Array.isArray(lookupList) && (lookupList.length > 0 || OPTIONAL_LOOKUP_EMPTY_LABELS[col.name])) {
+            if (Array.isArray(lookupList) && (lookupList.length > 0 || optEmpty)) {
                 let emptyOpt = "";
-                if (!col.notnull || OPTIONAL_LOOKUP_EMPTY_LABELS[col.name]) {
-                    const emptyLbl = OPTIONAL_LOOKUP_EMPTY_LABELS[col.name] || "— Nincs kiválasztva —";
+                if (!col.notnull || optEmpty) {
+                    const emptyLbl = optEmpty || tr("gedit.opt_none", null, "— Nincs kiválasztva —");
                     emptyOpt = `<option value="" ${currentVal === "" || currentVal === null ? "selected" : ""}>${esc(emptyLbl)}</option>`;
                 }
                 const options = emptyOpt + lookupList.map((opt) =>
@@ -411,11 +363,11 @@ window.GlobalEditModule = (() => {
                 `;
             }
 
-            if (ENUM_OPTIONS[col.name]) {
-                const opts = ENUM_OPTIONS[col.name];
+            const enumOpts = getEnumOptions(col.name);
+            if (enumOpts) {
                 const curStr = String(currentVal ?? "");
-                const hasMatch = opts.some((o) => String(o.value) === curStr);
-                let options = opts.map((o) =>
+                const hasMatch = enumOpts.some((o) => String(o.value) === curStr);
+                let options = enumOpts.map((o) =>
                     `<option value="${esc(o.value)}" ${String(o.value) === curStr ? "selected" : ""}>${esc(o.label)}</option>`
                 ).join("");
                 if (curStr && !hasMatch) {
@@ -469,12 +421,12 @@ window.GlobalEditModule = (() => {
         const data = await res.json();
 
         if (!res.ok) {
-            if (typeof showToast === "function") showToast(`❌ ${data.detail || "Mentési hiba"}`);
+            if (typeof showToast === "function") showToast(`❌ ${data.detail || tr("gedit.err_save", null, "Mentési hiba")}`);
             return;
         }
 
         closeModal();
-        if (typeof showToast === "function") showToast("✅ Módosítás elmentve!");
+        if (typeof showToast === "function") showToast(tr("gedit.toast_saved", null, "✅ Módosítás elmentve!"));
         await refreshSettingsViews();
     }
 
@@ -504,6 +456,13 @@ window.GlobalEditModule = (() => {
 
     function init() {
         injectEditButtons();
+        window.addEventListener("ea-lang-changed", () => {
+            injectEditButtons();
+            const modal = document.getElementById("global-edit-modal");
+            if (modal && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(modal);
+            }
+        });
         const settingsRoot = document.getElementById("view-settings");
         if (settingsRoot && !observer) {
             observer = new MutationObserver(() => injectEditButtons());

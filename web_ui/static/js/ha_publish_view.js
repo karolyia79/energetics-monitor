@@ -5,17 +5,14 @@ window.HaPublishViewModule = (() => {
     let currentGroupsMeta = {};
     let autoRefreshTimer = null;
 
-    const INTERVAL_PRESETS = [
-        { sec: 30, label: "30 mp" },
-        { sec: 60, label: "1 perc" },
-        { sec: 300, label: "5 perc" },
-        { sec: 900, label: "15 perc" },
-        { sec: 1800, label: "30 perc" },
-        { sec: 3600, label: "1 óra" },
-        { sec: 21600, label: "6 óra" },
-        { sec: 43200, label: "12 óra" },
-        { sec: 86400, label: "24 óra" },
-    ];
+    const INTERVAL_PRESET_SECS = [30, 60, 300, 900, 1800, 3600, 21600, 43200, 86400];
+
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
 
     const PUBLISH_ICON = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>`;
 
@@ -38,10 +35,10 @@ window.HaPublishViewModule = (() => {
 
     function formatIntervalHu(sec) {
         const s = Number(sec || 60);
-        if (s < 60) return `${s} mp`;
-        if (s % 3600 === 0) return `${s / 3600} óra`;
-        if (s % 60 === 0) return `${s / 60} perc`;
-        return `${s} mp`;
+        if (s < 60) return tr("publish.unit.sec", { n: s }, `${s} mp`);
+        if (s % 3600 === 0) return tr("publish.unit.hour", { n: s / 3600 }, `${s / 3600} óra`);
+        if (s % 60 === 0) return tr("publish.unit.min", { n: s / 60 }, `${s / 60} perc`);
+        return tr("publish.unit.sec", { n: s }, `${s} mp`);
     }
 
     function ensureStyles() {
@@ -258,15 +255,15 @@ window.HaPublishViewModule = (() => {
             <div class="card" style="margin-bottom:14px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0;">📡 HA Publikálás (MQTT Auto-Discovery)</h2>
-                        <div style="font-size:0.82rem; color:var(--muted, var(--ha-text-muted)); margin-top:4px;">
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="publish.title">📡 HA Publikálás (MQTT Auto-Discovery)</h2>
+                        <div style="font-size:0.82rem; color:var(--muted, var(--ha-text-muted)); margin-top:4px;" data-i18n="publish.subtitle">
                             Számított energetikai, puffer-, rezsi- és riasztási szenzorok visszaküldése Home Assistantba natív eszközként.
                         </div>
                     </div>
                     <div id="hap-status-badges" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;"></div>
                 </div>
 
-                <div id="hap-paho-warning" style="display:none; padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.45); color:#ef4444; font-size:0.84rem; margin-bottom:12px;">
+                <div id="hap-paho-warning" style="display:none; padding:10px 12px; border-radius:8px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.45); color:#ef4444; font-size:0.84rem; margin-bottom:12px;" data-i18n-html="publish.paho_warning_html">
                     ⚠️ A <code>paho-mqtt</code> Python csomag még nincs telepítve a virtuális környezetben. Futtasd a szerveren:
                     <code>./venv/bin/pip install paho-mqtt</code>, majd indítsd újra a szolgáltatást.
                 </div>
@@ -276,73 +273,73 @@ window.HaPublishViewModule = (() => {
                 <div style="display:flex; gap:18px; flex-wrap:wrap; align-items:center; padding:10px 12px; border-radius:8px; background:var(--ha-bg-subpanel, rgba(148,163,184,0.08)); border:1px solid var(--border, var(--ha-border)); margin-bottom:14px;">
                     <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-weight:700; font-size:0.9rem;">
                         <input type="checkbox" id="hap-enabled" style="width:17px; height:17px;">
-                        <span>MQTT Publikálás engedélyezése</span>
+                        <span data-i18n="publish.enable_label">MQTT Publikálás engedélyezése</span>
                     </label>
                     <label style="display:inline-flex; align-items:center; gap:7px; cursor:pointer; font-size:0.84rem;">
                         <input type="checkbox" id="hap-publish-on-enable" style="width:15px; height:15px;">
-                        <span>Kezdőérték küldése első engedélyezéskor (elkerüli az <code>unknown</code> állapotot)</span>
+                        <span data-i18n-html="publish.publish_on_enable_html">Kezdőérték küldése első engedélyezéskor (elkerüli az <code>unknown</code> állapotot)</span>
                     </label>
                 </div>
 
                 <div class="hap-form-grid">
                     <div class="hap-field">
-                        <label for="hap-broker-host">MQTT Bróker cím (IP / hosztnév)</label>
-                        <input type="text" id="hap-broker-host" placeholder="pl. 192.168.1.30 vagy core-mosquitto">
+                        <label for="hap-broker-host" data-i18n="publish.field.broker_host">MQTT Bróker cím (IP / hosztnév)</label>
+                        <input type="text" id="hap-broker-host" placeholder="pl. 192.168.1.30 vagy core-mosquitto" data-i18n-placeholder="publish.placeholder.broker_host">
                     </div>
                     <div class="hap-field">
-                        <label for="hap-broker-port">Port</label>
+                        <label for="hap-broker-port" data-i18n="publish.field.broker_port">Port</label>
                         <input type="number" id="hap-broker-port" min="1" max="65535" value="1883">
                     </div>
                     <div class="hap-field">
-                        <label for="hap-username">Felhasználónév (opcionális)</label>
+                        <label for="hap-username" data-i18n="publish.field.username">Felhasználónév (opcionális)</label>
                         <input type="text" id="hap-username" placeholder="mqtt_user" autocomplete="off">
                     </div>
                     <div class="hap-field">
-                        <label for="hap-password">Jelszó (titkosítva tárolva)</label>
-                        <input type="password" id="hap-password" placeholder="Csak cseréhez írj be újat" autocomplete="new-password">
+                        <label for="hap-password" data-i18n="publish.field.password">Jelszó (titkosítva tárolva)</label>
+                        <input type="password" id="hap-password" placeholder="Csak cseréhez írj be újat" data-i18n-placeholder="publish.placeholder.password_saved" autocomplete="new-password">
                     </div>
                     <div class="hap-field">
-                        <label for="hap-discovery-prefix">HA Discovery prefix</label>
+                        <label for="hap-discovery-prefix" data-i18n="publish.field.discovery_prefix">HA Discovery prefix</label>
                         <input type="text" id="hap-discovery-prefix" value="homeassistant">
                     </div>
                     <div class="hap-field">
-                        <label for="hap-entity-prefix">Entitás / Topic előtag</label>
+                        <label for="hap-entity-prefix" data-i18n="publish.field.entity_prefix">Entitás / Topic előtag</label>
                         <input type="text" id="hap-entity-prefix" value="energetics_monitor">
                     </div>
                     <div class="hap-field" style="justify-content:flex-end;">
                         <label style="display:inline-flex; align-items:center; gap:7px; cursor:pointer; padding-bottom:8px;">
                             <input type="checkbox" id="hap-use-tls">
-                            <span>TLS titkosítás (port 8883)</span>
+                            <span data-i18n="publish.field.use_tls">TLS titkosítás (port 8883)</span>
                         </label>
                     </div>
                     <div class="hap-field" style="justify-content:flex-end;">
                         <label style="display:inline-flex; align-items:center; gap:7px; cursor:pointer; padding-bottom:8px;">
                             <input type="checkbox" id="hap-clear-password">
-                            <span>Mentett jelszó törlése</span>
+                            <span data-i18n="publish.field.clear_password">Mentett jelszó törlése</span>
                         </label>
                     </div>
                 </div>
 
                 <div style="display:flex; gap:9px; flex-wrap:wrap; margin-top:14px; align-items:center;">
-                    <button type="button" class="btn" id="hap-save-btn">💾 Beállítások mentése</button>
-                    <button type="button" class="btn btn-secondary" id="hap-test-btn">🔌 Kapcsolat tesztelése</button>
-                    <button type="button" class="btn btn-secondary" id="hap-publish-all-btn">🚀 Összes aktív küldése most</button>
-                    <button type="button" class="btn btn-secondary" id="hap-refresh-btn">🔄 Állapot frissítése</button>
-                    <button type="button" class="btn btn-secondary" id="hap-clear-disc-btn" style="margin-left:auto; border-color:rgba(239,68,68,0.45); color:#ef4444;">🧹 Discovery entitások törlése</button>
+                    <button type="button" class="btn" id="hap-save-btn" data-i18n="publish.btn.save">💾 Beállítások mentése</button>
+                    <button type="button" class="btn btn-secondary" id="hap-test-btn" data-i18n="publish.btn.test">🔌 Kapcsolat tesztelése</button>
+                    <button type="button" class="btn btn-secondary" id="hap-publish-all-btn" data-i18n="publish.btn.publish_all">🚀 Összes aktív küldése most</button>
+                    <button type="button" class="btn btn-secondary" id="hap-refresh-btn" data-i18n="publish.btn.refresh">🔄 Állapot frissítése</button>
+                    <button type="button" class="btn btn-secondary" id="hap-clear-disc-btn" style="margin-left:auto; border-color:rgba(239,68,68,0.45); color:#ef4444;" data-i18n="publish.btn.clear_discovery">🧹 Discovery entitások törlése</button>
                 </div>
                 <div id="hap-test-result" style="margin-top:10px; font-size:0.83rem; display:none;"></div>
 
                 <div style="margin-top:12px;">
-                    <div style="font-size:0.78rem; font-weight:600; color:var(--muted, var(--ha-text-muted)); margin-bottom:5px;">
+                    <div style="font-size:0.78rem; font-weight:600; color:var(--muted, var(--ha-text-muted)); margin-bottom:5px;" data-i18n-html="publish.events.title_html">
                         Eseménynapló (részletek a <code>data/system.log</code> fájlban is)
                     </div>
-                    <div id="hap-events-log" class="hap-events-box">Még nincs rögzített esemény.</div>
+                    <div id="hap-events-log" class="hap-events-box" data-i18n="publish.events.empty">Még nincs rögzített esemény.</div>
                 </div>
             </div>
 
             <div class="card" style="margin-bottom:14px;">
-                <h3 style="margin:0 0 6px 0;">⏱️ Csoport alapértelmezett ütemezése</h3>
-                <div style="font-size:0.81rem; color:var(--muted, var(--ha-text-muted)); margin-bottom:12px;">
+                <h3 style="margin:0 0 6px 0;" data-i18n="publish.groups.title">⏱️ Csoport alapértelmezett ütemezése</h3>
+                <div style="font-size:0.81rem; color:var(--muted, var(--ha-text-muted)); margin-bottom:12px;" data-i18n-html="publish.groups.subtitle_html">
                     Állítsd be csoportonként, hogy <strong>intervallum</strong> szerint (pl. 60 mp, 15 perc) vagy <strong>fix napi időpontban</strong> (pl. 03:00, 20:00) frissüljenek a szenzorok. Az alsó táblázatban bármelyik topic egyedileg felülírható.
                 </div>
                 <div id="hap-groups-container" class="hap-grid-2"></div>
@@ -351,34 +348,34 @@ window.HaPublishViewModule = (() => {
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
                     <div>
-                        <h3 style="margin:0;">📋 Publikált szenzorok és egyedi topic-ütemezés</h3>
-                        <div style="font-size:0.8rem; color:var(--muted, var(--ha-text-muted)); margin-top:3px;">
+                        <h3 style="margin:0;" data-i18n="publish.topics.title">📋 Publikált szenzorok és egyedi topic-ütemezés</h3>
+                        <div style="font-size:0.8rem; color:var(--muted, var(--ha-text-muted)); margin-top:3px;" data-i18n-html="publish.topics.subtitle_html">
                             Kattints bármelyik <code>sensor.*</code> / <code>binary_sensor.*</code> azonosítóra a vágólapra másoláshoz. Módosítás után kattints a fenti <strong>Beállítások mentése</strong> gombra.
                         </div>
                     </div>
                     <select id="hap-group-filter" style="padding:6px 10px; border-radius:7px; border:1px solid var(--border, var(--ha-border-strong)); background:var(--bg-input, var(--ha-bg-subpanel)); color:var(--text, var(--ha-text)); font-size:0.82rem;">
-                        <option value="all">Összes csoport (15 szenzor)</option>
-                        <option value="heating">Fűtés &amp; Puffer</option>
-                        <option value="costs">Rezsi &amp; Keretek</option>
-                        <option value="rating">Épületenergetika</option>
-                        <option value="alerts">Állapotok &amp; Riasztások</option>
+                        <option value="all" data-i18n="publish.filter.all">Összes csoport (15 szenzor)</option>
+                        <option value="heating" data-i18n="publish.filter.heating">Fűtés &amp; Puffer</option>
+                        <option value="costs" data-i18n="publish.filter.costs">Rezsi &amp; Keretek</option>
+                        <option value="rating" data-i18n="publish.filter.rating">Épületenergetika</option>
+                        <option value="alerts" data-i18n="publish.filter.alerts">Állapotok &amp; Riasztások</option>
                     </select>
                 </div>
                 <div class="hap-table-wrap">
                     <table class="hap-table">
                         <thead>
                             <tr>
-                                <th>Szenzor / HA entitás</th>
-                                <th>Csoport</th>
-                                <th>Ütemezés</th>
-                                <th>Utolsó érték</th>
-                                <th>Utolsó küldés</th>
-                                <th>Következő futás</th>
-                                <th>Művelet</th>
+                                <th data-i18n="publish.col.sensor">Szenzor / HA entitás</th>
+                                <th data-i18n="publish.col.group">Csoport</th>
+                                <th data-i18n="publish.col.schedule">Ütemezés</th>
+                                <th data-i18n="publish.col.last_val">Utolsó érték</th>
+                                <th data-i18n="publish.col.last_sent">Utolsó küldés</th>
+                                <th data-i18n="publish.col.next_due">Következő futás</th>
+                                <th data-i18n="publish.col.action">Művelet</th>
                             </tr>
                         </thead>
                         <tbody id="hap-topics-tbody">
-                            <tr><td colspan="7" style="color:var(--muted);">Betöltés...</td></tr>
+                            <tr><td colspan="7" style="color:var(--muted);" data-i18n="common.loading">Betöltés...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -406,7 +403,7 @@ window.HaPublishViewModule = (() => {
         btn.id = "nav-btn-ha-publish";
         btn.className = "btn btn-secondary";
         btn.dataset.haViewKey = "ha-publish";
-        btn.innerHTML = `<span class="ha-nav-icon">${PUBLISH_ICON}</span><span>HA Publikálás</span><span id="hap-nav-active-dot" class="hap-nav-dot" style="display:none;" title="MQTT publikálás aktív"></span>`;
+        btn.innerHTML = `<span class="ha-nav-icon">${PUBLISH_ICON}</span><span class="ha-nav-label">${esc(tr("nav.ha_publish", null, "HA Publikálás"))}</span><span id="hap-nav-active-dot" class="hap-nav-dot" style="display:none;" title="${esc(tr("publish.nav_active_title", null, "MQTT publikálás aktív"))}"></span>`;
         btn.addEventListener("click", () => {
             showHaPublishView();
         });
@@ -505,6 +502,9 @@ window.HaPublishViewModule = (() => {
             p = p.parentElement;
         }
 
+        if (window.I18n && typeof window.I18n.apply === "function") {
+            window.I18n.apply(el);
+        }
         if (window.HaLayout && typeof window.HaLayout.syncActiveNav === "function") {
             window.HaLayout.syncActiveNav();
             setTimeout(() => window.HaLayout.syncActiveNav(), 30);
@@ -531,9 +531,9 @@ window.HaPublishViewModule = (() => {
     function buildIntervalSelectOptions(selectedSec) {
         const val = Number(selectedSec || 60);
         let found = false;
-        let html = INTERVAL_PRESETS.map((p) => {
-            if (p.sec === val) found = true;
-            return `<option value="${p.sec}" ${p.sec === val ? "selected" : ""}>${esc(p.label)}</option>`;
+        let html = INTERVAL_PRESET_SECS.map((sec) => {
+            if (sec === val) found = true;
+            return `<option value="${sec}" ${sec === val ? "selected" : ""}>${esc(formatIntervalHu(sec))}</option>`;
         }).join("");
         if (!found) {
             html = `<option value="${val}" selected>${esc(formatIntervalHu(val))}</option>` + html;
@@ -559,9 +559,9 @@ window.HaPublishViewModule = (() => {
                     </div>
                     <div class="hap-inline-ctrl" style="margin-top:4px;">
                         <select class="hap-grp-mode" data-group="${esc(gKey)}" style="flex:1;">
-                            <option value="interval" ${mode === "interval" ? "selected" : ""}>Intervallum</option>
-                            <option value="daily_time" ${mode === "daily_time" ? "selected" : ""}>Fix napi időpont</option>
-                            <option value="disabled" ${mode === "disabled" ? "selected" : ""}>Kikapcsolva</option>
+                            <option value="interval" ${mode === "interval" ? "selected" : ""}>${esc(tr("publish.mode.interval", null, "Intervallum"))}</option>
+                            <option value="daily_time" ${mode === "daily_time" ? "selected" : ""}>${esc(tr("publish.mode.daily_time", null, "Fix napi időpont"))}</option>
+                            <option value="disabled" ${mode === "disabled" ? "selected" : ""}>${esc(tr("publish.mode.disabled", null, "Kikapcsolva"))}</option>
                         </select>
                         <select class="hap-grp-interval" data-group="${esc(gKey)}" style="width:115px; display:${mode === "interval" ? "inline-block" : "none"};">
                             ${buildIntervalSelectOptions(sch.interval_sec)}
@@ -603,7 +603,7 @@ window.HaPublishViewModule = (() => {
         if (pahoWarn) pahoWarn.style.display = pahoOk ? "none" : "block";
         if (errBox) {
             const combinedErr = decryptErr
-                ? "Az adatbázisban tárolt MQTT jelszó nem fejthető vissza — add meg újra és mentsd el."
+                ? tr("publish.err.decrypt", null, "Az adatbázisban tárolt MQTT jelszó nem fejthető vissza — add meg újra és mentsd el.")
                 : lastErr;
             if (combinedErr && pahoOk) {
                 errBox.style.display = "block";
@@ -621,28 +621,28 @@ window.HaPublishViewModule = (() => {
                     return `<div style="margin-bottom:2px;"><span style="color:var(--muted);">${esc(ev.ts)}</span> <strong style="color:${color};">[${esc(lvl)}]</strong> ${esc(ev.message)}</div>`;
                 }).join("");
             } else if (lastOkAt) {
-                evBox.textContent = `Utolsó sikeres küldés: ${lastOkAt}`;
+                evBox.textContent = tr("publish.events.last_ok", { ts: lastOkAt }, `Utolsó sikeres küldés: ${lastOkAt}`);
             } else {
-                evBox.textContent = "Még nincs rögzített esemény.";
+                evBox.textContent = tr("publish.events.empty", null, "Még nincs rögzített esemény.");
             }
         }
         if (dot) dot.style.display = enabled ? "inline-block" : "none";
 
         const badges = [];
         if (!pahoOk) {
-            badges.push(`<span class="hap-pill hap-pill-err">paho-mqtt hiányzik</span>`);
+            badges.push(`<span class="hap-pill hap-pill-err">${esc(tr("publish.status.paho_missing", null, "paho-mqtt hiányzik"))}</span>`);
         } else if (!enabled) {
-            badges.push(`<span class="hap-pill hap-pill-muted">Kikapcsolva</span>`);
+            badges.push(`<span class="hap-pill hap-pill-muted">${esc(tr("publish.status.disabled", null, "Kikapcsolva"))}</span>`);
         } else if (connected) {
-            badges.push(`<span class="hap-pill hap-pill-ok">● Bróker csatlakozva</span>`);
+            badges.push(`<span class="hap-pill hap-pill-ok">${esc(tr("publish.status.connected", null, "● Bróker csatlakozva"))}</span>`);
         } else {
-            badges.push(`<span class="hap-pill hap-pill-warn">● Aktív (kapcsolódásra vár)</span>`);
+            badges.push(`<span class="hap-pill hap-pill-warn">${esc(tr("publish.status.waiting", null, "● Aktív (kapcsolódásra vár)"))}</span>`);
         }
         if (lastOkAt) {
-            badges.push(`<span class="hap-pill hap-pill-muted" title="Utolsó sikeres küldés">✓ ${esc(lastOkAt)}</span>`);
+            badges.push(`<span class="hap-pill hap-pill-muted" title="${esc(tr("publish.status.last_ok_title", null, "Utolsó sikeres küldés"))}">✓ ${esc(lastOkAt)}</span>`);
         }
         if (currentStatus.availability_topic) {
-            badges.push(`<span class="hap-pill hap-pill-muted" title="LWT elérhetőségi topic">LWT: ${esc(currentStatus.availability_topic)}</span>`);
+            badges.push(`<span class="hap-pill hap-pill-muted" title="${esc(tr("publish.status.lwt_title", null, "LWT elérhetőségi topic"))}">LWT: ${esc(currentStatus.availability_topic)}</span>`);
         }
         box.innerHTML = badges.join("");
     }
@@ -656,7 +656,7 @@ window.HaPublishViewModule = (() => {
         const rows = (currentStatus.topics || []).filter((t) => activeFilter === "all" || t.group === activeFilter);
 
         if (!rows.length) {
-            tbody.innerHTML = `<tr><td colspan="7" style="color:var(--muted);">Nincs megjeleníthető szenzor ebben a szűrésben.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="7" style="color:var(--muted);">${esc(tr("publish.topics.empty", null, "Nincs megjeleníthető szenzor ebben a szűrésben."))}</td></tr>`;
             return;
         }
 
@@ -667,9 +667,9 @@ window.HaPublishViewModule = (() => {
             const mode = ts.mode || "inherit";
             const eff = t.effective_schedule || {};
             const effDesc = eff.mode === "disabled"
-                ? "Kikapcsolva"
+                ? tr("publish.mode.disabled", null, "Kikapcsolva")
                 : eff.mode === "daily_time"
-                    ? `Napi ${eff.daily_time}`
+                    ? tr("publish.mode.daily_desc", { time: eff.daily_time }, `Napi ${eff.daily_time}`)
                     : formatIntervalHu(eff.interval_sec);
 
             const valStr = (t.last_value !== null && t.last_value !== undefined && t.last_value !== "")
@@ -680,16 +680,16 @@ window.HaPublishViewModule = (() => {
                 <tr data-topic-key="${esc(t.key)}">
                     <td>
                         <div style="font-weight:600;">${esc(t.name)}</div>
-                        <span class="hap-entity-chip" data-copy="${esc(t.entity_id)}" title="Kattints a másoláshoz">${esc(t.entity_id)}</span>
+                        <span class="hap-entity-chip" data-copy="${esc(t.entity_id)}" title="${esc(tr("publish.topics.copy_title", null, "Kattints a másoláshoz"))}">${esc(t.entity_id)}</span>
                     </td>
                     <td style="white-space:nowrap; font-size:0.79rem; color:var(--muted);">${esc(t.group_label)}</td>
                     <td>
                         <div class="hap-inline-ctrl">
                             <select class="hap-top-mode" data-topic="${esc(t.key)}">
-                                <option value="inherit" ${mode === "inherit" ? "selected" : ""}>Csoport (${esc(effDesc)})</option>
-                                <option value="interval" ${mode === "interval" ? "selected" : ""}>Intervallum</option>
-                                <option value="daily_time" ${mode === "daily_time" ? "selected" : ""}>Fix időpont</option>
-                                <option value="disabled" ${mode === "disabled" ? "selected" : ""}>Kikapcsolva</option>
+                                <option value="inherit" ${mode === "inherit" ? "selected" : ""}>${esc(tr("publish.mode.inherit", { desc: effDesc }, `Csoport (${effDesc})`))}</option>
+                                <option value="interval" ${mode === "interval" ? "selected" : ""}>${esc(tr("publish.mode.interval", null, "Intervallum"))}</option>
+                                <option value="daily_time" ${mode === "daily_time" ? "selected" : ""}>${esc(tr("publish.mode.daily_short", null, "Fix időpont"))}</option>
+                                <option value="disabled" ${mode === "disabled" ? "selected" : ""}>${esc(tr("publish.mode.disabled", null, "Kikapcsolva"))}</option>
                             </select>
                             <select class="hap-top-interval" data-topic="${esc(t.key)}" style="width:92px; display:${mode === "interval" ? "inline-block" : "none"};">
                                 ${buildIntervalSelectOptions(ts.interval_sec)}
@@ -698,10 +698,10 @@ window.HaPublishViewModule = (() => {
                         </div>
                     </td>
                     <td style="font-weight:700; white-space:nowrap;">${valStr}</td>
-                    <td style="font-size:0.79rem; white-space:nowrap; color:var(--muted);">${esc(t.last_sent_at || "Még nem küldve")}</td>
+                    <td style="font-size:0.79rem; white-space:nowrap; color:var(--muted);">${esc(t.last_sent_at || tr("publish.topics.never_sent", null, "Még nem küldve"))}</td>
                     <td style="font-size:0.79rem; white-space:nowrap;">${esc(t.next_due_at || "—")}</td>
                     <td>
-                        <button type="button" class="btn btn-secondary hap-send-one-btn" data-topic="${esc(t.key)}" style="padding:4px 9px; font-size:0.77rem; white-space:nowrap;">▶ Küldés</button>
+                        <button type="button" class="btn btn-secondary hap-send-one-btn" data-topic="${esc(t.key)}" style="padding:4px 9px; font-size:0.77rem; white-space:nowrap;">${esc(tr("publish.topics.btn_send", null, "▶ Küldés"))}</button>
                     </td>
                 </tr>
             `;
@@ -711,7 +711,7 @@ window.HaPublishViewModule = (() => {
             chip.addEventListener("click", () => {
                 const txt = chip.dataset.copy || chip.textContent;
                 if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(txt).then(() => notify(`📋 Vágólapra másolva: ${txt}`));
+                    navigator.clipboard.writeText(txt).then(() => notify(tr("publish.topics.copied", { text: txt }, `📋 Vágólapra másolva: ${txt}`)));
                 } else {
                     notify(txt);
                 }
@@ -782,8 +782,8 @@ window.HaPublishViewModule = (() => {
         if (pwdEl) {
             pwdEl.value = "";
             pwdEl.placeholder = cfg.has_password
-                ? "Jelszó titkosítva mentve — csak cseréhez írj be újat"
-                : "Bróker jelszó (ha szükséges)";
+                ? tr("publish.placeholder.password_saved", null, "Jelszó titkosítva mentve — csak cseréhez írj be újat")
+                : tr("publish.placeholder.password_new", null, "Bróker jelszó (ha szükséges)");
         }
     }
 
@@ -854,9 +854,9 @@ window.HaPublishViewModule = (() => {
                 renderStatusBadges();
                 renderTopicsTable();
             }
-            if (showToastMsg) notify("🔄 MQTT publikálás állapota frissítve.");
+            if (showToastMsg) notify(tr("publish.toast.refreshed", null, "🔄 MQTT publikálás állapota frissítve."));
         } catch (err) {
-            notify(`❌ Betöltési hiba: ${err.message || err}`);
+            notify(tr("publish.toast.load_err", { error: err.message || err }, `❌ Betöltési hiba: ${err.message || err}`));
         }
     }
 
@@ -881,10 +881,10 @@ window.HaPublishViewModule = (() => {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                notify(`❌ ${data.detail || "Mentési hiba"}`);
+                notify(tr("publish.toast.save_err", { detail: data.detail || tr("publish.toast.save_err_default", null, "Mentési hiba") }, `❌ ${data.detail || "Mentési hiba"}`));
                 return;
             }
-            notify("✅ HA MQTT publikálási beállítások elmentve!");
+            notify(tr("publish.toast.save_ok", null, "✅ HA MQTT publikálási beállítások elmentve!"));
             await loadAll(false);
         } catch (err) {
             notify(`❌ Hálózati hiba: ${err.message || err}`);
@@ -896,7 +896,7 @@ window.HaPublishViewModule = (() => {
         if (resEl) {
             resEl.style.display = "block";
             resEl.style.color = "var(--muted)";
-            resEl.textContent = "⏳ Kapcsolódás tesztelése az MQTT brókerhez...";
+            resEl.textContent = tr("publish.test.running", null, "⏳ Kapcsolódás tesztelése az MQTT brókerhez...");
         }
         const payload = collectFormPayload();
         try {
@@ -908,7 +908,7 @@ window.HaPublishViewModule = (() => {
             });
             const data = await res.json().catch(() => ({}));
             const ok = Boolean(res.ok && data.ok);
-            const msg = data.message || data.detail || (ok ? "Sikeres kapcsolat!" : "Sikertelen csatlakozás.");
+            const msg = data.message || data.detail || (ok ? tr("publish.test.ok_default", null, "Sikeres kapcsolat!") : tr("publish.test.fail_default", null, "Sikertelen csatlakozás."));
             if (resEl) {
                 resEl.style.color = ok ? "#10b981" : "#ef4444";
                 resEl.textContent = `${ok ? "✅" : "❌"} ${msg}`;
@@ -932,10 +932,10 @@ window.HaPublishViewModule = (() => {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                notify(`❌ ${data.detail || "Küldési hiba"}`);
+                notify(tr("publish.toast.publish_err", { detail: data.detail || tr("publish.toast.publish_err_default", null, "Küldési hiba") }, `❌ ${data.detail || "Küldési hiba"}`));
                 return;
             }
-            notify(`🚀 ${data.message || "Sikeresen kiküldve!"}`);
+            notify(tr("publish.toast.publish_ok", { msg: data.message || tr("publish.toast.publish_ok_default", null, "Sikeresen kiküldve!") }, `🚀 ${data.message || "Sikeresen kiküldve!"}`));
             await refreshStatusOnly();
         } catch (err) {
             notify(`❌ Küldési hiba: ${err.message || err}`);
@@ -943,7 +943,7 @@ window.HaPublishViewModule = (() => {
     }
 
     async function clearDiscovery() {
-        if (!window.confirm("Biztosan törlöd az összes Energetics Monitor MQTT Discovery entitást a Home Assistantból? (Az adatok megmaradnak, újraküldéskor visszajönnek.)")) {
+        if (!window.confirm(tr("publish.confirm.clear_discovery", null, "Biztosan törlöd az összes Energetics Monitor MQTT Discovery entitást a Home Assistantból?"))) {
             return;
         }
         try {
@@ -953,10 +953,10 @@ window.HaPublishViewModule = (() => {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                notify(`❌ ${data.detail || "Discovery törlési hiba"}`);
+                notify(`❌ ${data.detail || tr("publish.toast.clear_err_default", null, "Discovery törlési hiba")}`);
                 return;
             }
-            notify(`🧹 ${data.message || "Discovery törölve."}`);
+            notify(tr("publish.toast.clear_ok", { msg: data.message || tr("publish.toast.clear_ok_default", null, "Discovery törölve.") }, `🧹 ${data.message || "Discovery törölve."}`));
             await refreshStatusOnly();
         } catch (err) {
             notify(`❌ Hiba: ${err.message || err}`);
@@ -993,6 +993,30 @@ window.HaPublishViewModule = (() => {
             });
             obs.observe(document.body, { childList: true, subtree: true });
         }
+
+        window.addEventListener("ea-lang-changed", () => {
+            const btn = document.getElementById("nav-btn-ha-publish");
+            if (btn) {
+                const lbl = btn.querySelector(".ha-nav-label");
+                if (lbl) lbl.textContent = tr("nav.ha_publish", null, "HA Publikálás");
+                const dot = btn.querySelector("#hap-nav-active-dot");
+                if (dot) dot.title = tr("publish.nav_active_title", null, "MQTT publikálás aktív");
+            }
+            const viewEl = document.getElementById("view-ha-publish");
+            if (viewEl) {
+                if (window.I18n && typeof window.I18n.apply === "function") {
+                    window.I18n.apply(viewEl);
+                }
+                if (currentConfig) {
+                    populateForm(currentConfig);
+                    renderGroupCards();
+                }
+                if (currentStatus) {
+                    renderStatusBadges();
+                    renderTopicsTable();
+                }
+            }
+        });
     }
 
     if (document.readyState === "loading") {

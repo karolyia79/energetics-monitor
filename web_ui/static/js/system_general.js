@@ -93,6 +93,13 @@ window.SystemGeneralModule = (() => {
     let terminalCountdownTimer = null;
     let terminalLocalRemaining = 0;
 
+    function tr(key, params = null, fallback = "") {
+        if (window.I18n && typeof window.I18n.t === "function") {
+            return window.I18n.t(key, params, fallback);
+        }
+        return fallback || key;
+    }
+
     function esc(str) {
         return String(str ?? "")
             .replace(/&/g, "&amp;")
@@ -100,6 +107,100 @@ window.SystemGeneralModule = (() => {
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;")
             .replace(/'/g, "&#39;");
+    }
+
+    function renderLanguageCards() {
+        const grid = document.getElementById("sys-gen-lang-grid");
+        if (!grid) return;
+        const langs = (window.I18n && typeof window.I18n.getLanguages === "function")
+            ? window.I18n.getLanguages()
+            : [
+                { code: "hu", name: "Hungarian", native_name: "Magyar", flag: "🇭🇺", locale: "hu-HU" },
+                { code: "en", name: "English", native_name: "English", flag: "🇬🇧", locale: "en-US" },
+            ];
+        const current = (window.I18n && typeof window.I18n.getLang === "function")
+            ? window.I18n.getLang()
+            : "hu";
+
+        grid.innerHTML = langs.map((l) => {
+            const isSel = l.code === current;
+            const borderStyle = isSel
+                ? "2px solid var(--ha-primary, #03a9f4)"
+                : "1px solid var(--ha-border, rgba(255,255,255,0.12))";
+            const activeBadge = isSel
+                ? `<span class="badge badge-central" style="font-size:0.7rem; padding:2px 8px;">${esc(tr("system.language.active_badge", null, "Aktív"))}</span>`
+                : "";
+            return `
+                <div
+                    role="button"
+                    tabindex="0"
+                    onclick="SystemGeneralModule.selectLanguage('${esc(l.code)}')"
+                    onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();SystemGeneralModule.selectLanguage('${esc(l.code)}');}"
+                    style="cursor:pointer; background:var(--ha-bg-subpanel, #151b23); border:${borderStyle}; border-radius:var(--ha-radius-card, 8px); padding:12px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; transition:border-color 0.15s ease;"
+                >
+                    <div style="display:flex; align-items:center; gap:10px;">
+                        <span style="font-size:1.4rem; line-height:1;">${esc(l.flag || "🌐")}</span>
+                        <div>
+                            <div style="font-weight:700; font-size:0.93rem; color:var(--ha-text-strong, var(--text));">${esc(l.native_name || l.name || l.code)}</div>
+                            <div style="font-size:0.75rem; color:var(--ha-text-muted, var(--muted));">${esc(l.name || l.code.toUpperCase())} • <code>${esc(l.code)}.lang</code></div>
+                        </div>
+                    </div>
+                    ${activeBadge}
+                </div>
+            `;
+        }).join("");
+    }
+
+    async function selectLanguage(langCode) {
+        if (window.I18n && typeof window.I18n.setLanguage === "function") {
+            await window.I18n.setLanguage(langCode, { silent: false });
+        }
+    }
+
+    function renderCurrencyControl() {
+        const cur = (window.I18n && typeof window.I18n.getCurrency === "function")
+            ? window.I18n.getCurrency()
+            : "Ft";
+        const inp = document.getElementById("sys-gen-currency-input");
+        if (inp && document.activeElement !== inp) {
+            inp.value = cur;
+        }
+        const badge = document.getElementById("sys-gen-currency-badge");
+        if (badge) {
+            badge.textContent = tr("system.currency.active_prefix", { cur }, `Aktív: ${cur}`);
+        }
+    }
+
+    async function saveCurrency() {
+        const inp = document.getElementById("sys-gen-currency-input");
+        const msgEl = document.getElementById("sys-gen-currency-msg");
+        const val = inp ? String(inp.value || "").trim() : "";
+        if (msgEl) {
+            msgEl.style.display = "none";
+            msgEl.textContent = "";
+        }
+        if (!val) {
+            if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.color = "#f87171";
+                msgEl.textContent = tr("system.currency.err_empty", null, "Add meg a pénznem jelölését!");
+            }
+            return;
+        }
+        try {
+            if (window.I18n && typeof window.I18n.setCurrency === "function") {
+                await window.I18n.setCurrency(val, { silent: false });
+            }
+            renderCurrencyControl();
+        } catch (err) {
+            const emsg = tr("system.currency.err_save", { err: err.message || err }, `Hiba: ${err.message || err}`);
+            if (msgEl) {
+                msgEl.style.display = "block";
+                msgEl.style.color = "#f87171";
+                msgEl.textContent = emsg;
+            }
+            if (typeof showToast === "function") showToast(emsg, true);
+        }
     }
 
     function getSavedSkin() {
@@ -129,7 +230,8 @@ window.SystemGeneralModule = (() => {
 
         if (!silent && typeof showToast === "function") {
             const spec = SKINS.find((s) => s.key === chosen);
-            showToast(`🎨 Megjelenés váltva: ${spec ? spec.name : chosen}`);
+            const skinName = spec ? tr(`system.skin.${spec.key}.name`, null, spec.name) : chosen;
+            showToast(tr("system.skin.toast_changed", { name: skinName }, `🎨 Megjelenés váltva: ${skinName}`));
         }
     }
 
@@ -180,8 +282,8 @@ window.SystemGeneralModule = (() => {
         if (!silent && typeof showToast === "function") {
             showToast(
                 active
-                    ? "🟢 Élő automatikus frissítés bekapcsolva (10 mp)"
-                    : "⏸️ Élő automatikus frissítés kikapcsolva"
+                    ? tr("system.live.toast_on", null, "🟢 Élő automatikus frissítés bekapcsolva (10 mp)")
+                    : tr("system.live.toast_off", null, "⏸️ Élő automatikus frissítés kikapcsolva")
             );
         }
     }
@@ -202,8 +304,8 @@ window.SystemGeneralModule = (() => {
         }
         if (badge) {
             badge.textContent = enabled
-                ? "🟢 Aktív • Automatikus frissítés 10 másodpercenként"
-                : "⏸️ Kikapcsolva • Csak kézi frissítés (fejléc gomb)";
+                ? tr("system.live.badge_on", null, "🟢 Aktív • Automatikus frissítés 10 másodpercenként")
+                : tr("system.live.badge_off", null, "⏸️ Kikapcsolva • Csak kézi frissítés (fejléc gomb)");
             badge.className = enabled ? "badge badge-central" : "badge";
         }
     }
@@ -240,10 +342,10 @@ window.SystemGeneralModule = (() => {
                     </div>
 
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
-                        <strong style="font-size:0.92rem; color:var(--ha-text-strong);">${s.name}</strong>
-                        ${isSel ? `<span class="badge badge-central" style="font-size:0.7rem; padding:2px 8px;">Aktív</span>` : ""}
+                        <strong style="font-size:0.92rem; color:var(--ha-text-strong);">${esc(tr(`system.skin.${s.key}.name`, null, s.name))}</strong>
+                        ${isSel ? `<span class="badge badge-central" style="font-size:0.7rem; padding:2px 8px;">${esc(tr("common.active", null, "Aktív"))}</span>` : ""}
                     </div>
-                    <div style="font-size:0.76rem; color:var(--ha-text-muted);">${s.subtitle}</div>
+                    <div style="font-size:0.76rem; color:var(--ha-text-muted);">${esc(tr(`system.skin.${s.key}.subtitle`, null, s.subtitle))}</div>
                 </div>
             `;
         }).join("");
@@ -254,54 +356,54 @@ window.SystemGeneralModule = (() => {
             <div class="card" id="sys-gen-security-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:14px;">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0;">🔐 Biztonság, Jelszóvédelem & Terminál Hozzáférés</h2>
-                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted, var(--muted));">
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="system.security.title">🔐 Biztonság, Jelszóvédelem & Terminál Hozzáférés</h2>
+                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted, var(--muted));" data-i18n="system.security.subtitle">
                             Belépési jelszó kezelése, a jelszavas védelem és a beépített terminál biztonságos ki-/bekapcsolása.
                         </p>
                     </div>
                     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                         <span id="sys-sec-status-badge" class="badge" style="padding:5px 11px;">⏳ Ellenőrzés...</span>
-                        <button type="button" id="sys-sec-logout-btn" class="btn btn-secondary" style="display:none; padding:6px 12px; font-size:0.82rem;" onclick="SystemGeneralModule.logoutSession()">
+                        <button type="button" id="sys-sec-logout-btn" class="btn btn-secondary" style="display:none; padding:6px 12px; font-size:0.82rem;" onclick="SystemGeneralModule.logoutSession()" data-i18n="system.security.logout_btn">
                             🔒 Kijelentkezés
                         </button>
                     </div>
                 </div>
 
-                <div id="sys-sec-default-alert" style="display:none; margin-bottom:14px; padding:12px 14px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.48); color:#fbbf24; font-size:0.85rem; line-height:1.5;">
+                <div id="sys-sec-default-alert" style="display:none; margin-bottom:14px; padding:12px 14px; border-radius:8px; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.48); color:#fbbf24; font-size:0.85rem; line-height:1.5;" data-i18n-html="system.security.default_alert_html">
                     ⚠️ <strong>Alapértelmezett jelszó (<code>admin</code> / <code>admin1234</code>) van használatban!</strong><br>
                     Kérjük, változtasd meg a jelszót legalább 8 karakteres egyedi jelszóra. Amíg az alapjelszó aktív, a jelszavas beléptetés <strong>nem kapcsolható ki</strong> és a beépített terminál <strong>nem engedélyezhető</strong>.
                 </div>
 
                 <!-- 1. Jelszócsere űrlap -->
                 <div class="sub-form-panel" style="margin-top:0; margin-bottom:14px;">
-                    <div style="font-size:0.88rem; font-weight:700; color:var(--accent); margin-bottom:10px;">
+                    <div style="font-size:0.88rem; font-weight:700; color:var(--accent); margin-bottom:10px;" data-i18n="system.security.pw_section_title">
                         🔑 Jelszó és felhasználónév megváltoztatása
                     </div>
                     <form id="sys-sec-pw-form" onsubmit="SystemGeneralModule.submitPasswordChange(event)" autocomplete="off">
                         <div class="grid-4" style="gap:10px;">
                             <div class="field">
-                                <label for="sys-sec-username">Felhasználónév</label>
+                                <label for="sys-sec-username" data-i18n="system.security.field.username">Felhasználónév</label>
                                 <input type="text" id="sys-sec-username" autocomplete="username" placeholder="admin" minlength="3" maxlength="40" required>
                             </div>
                             <div class="field">
-                                <label for="sys-sec-cur-pw">Jelenlegi jelszó</label>
-                                <input type="password" id="sys-sec-cur-pw" autocomplete="current-password" placeholder="Jelenlegi jelszó" required>
+                                <label for="sys-sec-cur-pw" data-i18n="system.security.field.current_pw">Jelenlegi jelszó</label>
+                                <input type="password" id="sys-sec-cur-pw" autocomplete="current-password" placeholder="Jelenlegi jelszó" data-i18n-placeholder="system.security.placeholder.current_pw" required>
                             </div>
                             <div class="field">
-                                <label for="sys-sec-new-pw">Új jelszó (min. 8 karakter)</label>
-                                <input type="password" id="sys-sec-new-pw" autocomplete="new-password" placeholder="Új egyedi jelszó" minlength="8" required>
+                                <label for="sys-sec-new-pw" data-i18n="system.security.field.new_pw">Új jelszó (min. 8 karakter)</label>
+                                <input type="password" id="sys-sec-new-pw" autocomplete="new-password" placeholder="Új egyedi jelszó" data-i18n-placeholder="system.security.placeholder.new_pw" minlength="8" required>
                             </div>
                             <div class="field">
-                                <label for="sys-sec-confirm-pw">Új jelszó megerősítése</label>
-                                <input type="password" id="sys-sec-confirm-pw" autocomplete="new-password" placeholder="Új jelszó újra" minlength="8" required>
+                                <label for="sys-sec-confirm-pw" data-i18n="system.security.field.confirm_pw">Új jelszó megerősítése</label>
+                                <input type="password" id="sys-sec-confirm-pw" autocomplete="new-password" placeholder="Új jelszó újra" data-i18n-placeholder="system.security.placeholder.confirm_pw" minlength="8" required>
                             </div>
                         </div>
                         <div id="sys-sec-pw-msg" style="display:none; margin-top:10px; padding:8px 11px; border-radius:6px; font-size:0.82rem; font-weight:600;"></div>
                         <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                            <span style="font-size:0.76rem; color:var(--muted);">
+                            <span style="font-size:0.76rem; color:var(--muted);" data-i18n-html="system.security.pw_note_html">
                                 A jelszó sózott <code>PBKDF2-SHA256</code> lenyomatként tárolódik; csere után a többi böngésző munkamenete érvénytelenné válik.
                             </span>
-                            <button type="submit" id="sys-sec-pw-btn" class="btn">🔑 Jelszó megváltoztatása</button>
+                            <button type="submit" id="sys-sec-pw-btn" class="btn" data-i18n="system.security.pw_submit_btn">🔑 Jelszó megváltoztatása</button>
                         </div>
                     </form>
                 </div>
@@ -311,8 +413,8 @@ window.SystemGeneralModule = (() => {
                     <div style="background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:14px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
                             <div>
-                                <div style="font-weight:700; font-size:0.92rem;">🛡️ Jelszavas beléptetés</div>
-                                <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;">
+                                <div style="font-weight:700; font-size:0.92rem;" data-i18n="system.security.auth_switch.title">🛡️ Jelszavas beléptetés</div>
+                                <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;" data-i18n="system.security.auth_switch.desc">
                                     Védi a webes felületet és az összes API végpontot.
                                 </div>
                             </div>
@@ -332,8 +434,8 @@ window.SystemGeneralModule = (() => {
                     <div style="background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:14px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
                             <div>
-                                <div style="font-weight:700; font-size:0.92rem;">💻 Beépített terminálparancsok</div>
-                                <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;">
+                                <div style="font-weight:700; font-size:0.92rem;" data-i18n="system.security.term_switch.title">💻 Beépített terminálparancsok</div>
+                                <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;" data-i18n="system.security.term_switch.desc">
                                     Rendszerparancsok futtatása a Terminál fülről (magas kockázat).
                                 </div>
                             </div>
@@ -355,14 +457,14 @@ window.SystemGeneralModule = (() => {
                 <div style="margin-top:12px; background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:14px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                         <div>
-                            <div style="font-weight:700; font-size:0.92rem;">🗝️ Offline helyreállító kulcs (Elfelejtett jelszóhoz)</div>
-                            <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;">
+                            <div style="font-weight:700; font-size:0.92rem;" data-i18n="system.security.recovery.title">🗝️ Offline helyreállító kulcs (Elfelejtett jelszóhoz)</div>
+                            <div style="font-size:0.78rem; color:var(--muted); margin-top:3px;" data-i18n-html="system.security.recovery.desc_html">
                                 E-mail nélkül, egyszer használatos kulccsal visszaállítható a jelszó (SSH vészhelyzetben: <code>./venv/bin/python -m web_ui.reset_password</code>).
                             </div>
                         </div>
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                             <span id="sys-sec-rec-badge" class="badge" style="padding:4px 9px;">⏳ Ellenőrzés...</span>
-                            <button type="button" id="sys-sec-rec-btn" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.openRecoveryKeyModal()">
+                            <button type="button" id="sys-sec-rec-btn" class="btn btn-secondary" style="padding:6px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.openRecoveryKeyModal()" data-i18n="system.security.recovery.btn">
                                 🔑 Új helyreállító kulcs generálása
                             </button>
                         </div>
@@ -370,11 +472,54 @@ window.SystemGeneralModule = (() => {
                 </div>
             </div>
 
+            <div class="card" id="sys-gen-lang-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                    <div>
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="system.language.title">🌐 Nyelv / Language</h2>
+                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted, var(--muted));" data-i18n="system.language.subtitle">
+                            A felület nyelvének kiválasztása — a módosítás azonnal életbe lép. Új nyelvek a language/ mappába másolt .lang fájlokkal adhatók hozzá.
+                        </p>
+                    </div>
+                    <span class="badge" style="padding:4px 9px; font-size:0.74rem;" data-i18n="system.language.folder_hint">Szótár mappa: language/*.lang (JSON formátum)</span>
+                </div>
+                <div id="sys-gen-lang-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px;"></div>
+
+                <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--ha-border, rgba(255,255,255,0.1));">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <div style="font-weight:700; font-size:0.95rem;" data-i18n="system.currency.title">💱 Pénznem / Currency</div>
+                            <p style="margin:3px 0 0 0; font-size:0.82rem; color:var(--ha-text-muted, var(--muted));" data-i18n="system.currency.subtitle">
+                                A felületen, kimutatásokban, PDF riportokban és MQTT szenzorokban megjelenő pénznem jelölés — szabadon beírható (pl. Ft, EUR, €, USD, $, CHF).
+                            </p>
+                        </div>
+                        <span id="sys-gen-currency-badge" class="badge badge-central" style="padding:4px 10px; font-size:0.76rem;">Aktív: Ft</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:8px;">
+                        <input
+                            type="text"
+                            id="sys-gen-currency-input"
+                            maxlength="12"
+                            value="Ft"
+                            autocomplete="off"
+                            data-i18n-placeholder="system.currency.placeholder"
+                            placeholder="pl. Ft, EUR, €, USD, $"
+                            onkeydown="if(event.key==='Enter'){event.preventDefault();SystemGeneralModule.saveCurrency();}"
+                            style="width:180px; max-width:100%; font-weight:700; font-size:0.95rem;"
+                        >
+                        <button type="button" id="sys-gen-currency-save-btn" onclick="SystemGeneralModule.saveCurrency()" data-i18n="system.currency.save_btn" style="padding:8px 16px;">💾 Mentés</button>
+                        <span style="font-size:0.78rem; color:var(--ha-text-muted, var(--muted));" data-i18n="system.currency.no_convert_hint">
+                            Csak a megjelenített pénznem-jelölést változtatja meg, a már rögzített számértékeket nem váltja át árfolyamon.
+                        </span>
+                    </div>
+                    <div id="sys-gen-currency-msg" style="display:none; margin-top:6px; font-size:0.82rem;"></div>
+                </div>
+            </div>
+
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0;">🔄 Élő Adatfrissítés (Live Telemetry)</h2>
-                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted);">
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="system.live.title">🔄 Élő Adatfrissítés (Live Telemetry)</h2>
+                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted);" data-i18n="system.live.subtitle">
                             A Dashboard fülek automatikus, 10 másodperces háttérfrissítésének vezérlése.
                         </p>
                     </div>
@@ -383,12 +528,12 @@ window.SystemGeneralModule = (() => {
                         <span id="sys-gen-live-track" style="position:relative; display:inline-block; width:48px; height:26px; border-radius:999px; background:var(--ha-primary); transition:background 0.2s ease;">
                             <span id="sys-gen-live-thumb" style="position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#ffffff; transition:transform 0.2s ease; box-shadow:0 1px 3px rgba(0,0,0,0.4);"></span>
                         </span>
-                        <span style="font-weight:600; font-size:0.9rem;">Live frissítés</span>
+                        <span style="font-weight:600; font-size:0.9rem;" data-i18n="system.live.toggle_label">Live frissítés</span>
                     </label>
                 </div>
                 <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding-top:8px; border-top:1px solid var(--ha-border);">
                     <span id="sys-gen-live-badge" class="badge badge-central" style="padding:5px 10px;"></span>
-                    <span style="font-size:0.78rem; color:var(--ha-text-muted);">
+                    <span style="font-size:0.78rem; color:var(--ha-text-muted);" data-i18n-html="system.live.tip_html">
                         Tipp: Kikapcsolt állapotban a felső sávban található <strong>Frissítés</strong> gombbal bármikor lekérhető az aktuális állapot.
                     </span>
                 </div>
@@ -397,8 +542,8 @@ window.SystemGeneralModule = (() => {
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0;">🎨 Felület Megjelenése (Skin választás)</h2>
-                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted);">
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="system.skin.title">🎨 Felület Megjelenése (Skin választás)</h2>
+                        <p style="margin:4px 0 0 0; font-size:0.84rem; color:var(--ha-text-muted);" data-i18n="system.skin.subtitle">
                             Válaszd ki az Energetics monitor vizuális stílusát — a módosítás azonnal életbe lép és mentésre kerül.
                         </p>
                     </div>
@@ -429,15 +574,15 @@ window.SystemGeneralModule = (() => {
                 </label>
 
                 <div class="field" style="margin-bottom:12px;">
-                    <label for="sys-sec-modal-pw">Aktuális jelszó megadása (kötelező)</label>
-                    <input type="password" id="sys-sec-modal-pw" autocomplete="current-password" placeholder="Add meg az aktuális jelszavad..." onkeydown="if(event.key==='Enter'){event.preventDefault();SystemGeneralModule.confirmSecurityModal();}">
+                    <label for="sys-sec-modal-pw" data-i18n="system.security.modal.pw_label">Aktuális jelszó megadása (kötelező)</label>
+                    <input type="password" id="sys-sec-modal-pw" autocomplete="current-password" placeholder="Add meg az aktuális jelszavad..." data-i18n-placeholder="system.security.modal.pw_placeholder" onkeydown="if(event.key==='Enter'){event.preventDefault();SystemGeneralModule.confirmSecurityModal();}">
                 </div>
 
                 <div id="sys-sec-modal-err" style="display:none; margin-bottom:12px; padding:8px 10px; border-radius:6px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.45); color:#f87171; font-size:0.81rem; font-weight:600;"></div>
 
                 <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:6px;">
-                    <button type="button" class="btn btn-secondary" onclick="SystemGeneralModule.closeSecurityModal()">Mégse</button>
-                    <button type="button" id="sys-sec-modal-confirm-btn" class="btn" onclick="SystemGeneralModule.confirmSecurityModal()">Megerősítés</button>
+                    <button type="button" class="btn btn-secondary" onclick="SystemGeneralModule.closeSecurityModal()" data-i18n="common.cancel">Mégse</button>
+                    <button type="button" id="sys-sec-modal-confirm-btn" class="btn" onclick="SystemGeneralModule.confirmSecurityModal()" data-i18n="common.confirm">Megerősítés</button>
                 </div>
             </div>
         `;
@@ -478,17 +623,17 @@ window.SystemGeneralModule = (() => {
                 badge.className = "badge badge-win";
                 badge.style.background = "";
                 badge.style.color = "";
-                badge.textContent = "⚠️ Alapértelmezett jelszó aktív";
+                badge.textContent = tr("system.security.badge.default", null, "⚠️ Alapértelmezett jelszó aktív");
             } else if (authEn) {
                 badge.className = "badge badge-central";
                 badge.style.background = "";
                 badge.style.color = "";
-                badge.textContent = `🔒 Védett (${securityState.username || "admin"})`;
+                badge.textContent = tr("system.security.badge.protected", { username: securityState.username || "admin" }, `🔒 Védett (${securityState.username || "admin"})`);
             } else {
                 badge.className = "badge";
                 badge.style.background = "rgba(239,68,68,0.18)";
                 badge.style.color = "#f87171";
-                badge.textContent = "⚠️ Jelszóvédelem kikapcsolva";
+                badge.textContent = tr("system.security.badge.disabled", null, "⚠️ Jelszóvédelem kikapcsolva");
             }
         }
 
@@ -517,7 +662,7 @@ window.SystemGeneralModule = (() => {
         if (authWrap) {
             authWrap.style.opacity = isDefault ? "0.45" : "1";
             authWrap.style.cursor = isDefault ? "not-allowed" : "pointer";
-            authWrap.title = isDefault ? "Előbb változtasd meg az alapértelmezett jelszót!" : "";
+            authWrap.title = isDefault ? tr("system.security.auth_switch.lock_tooltip", null, "Előbb változtasd meg az alapértelmezett jelszót!") : "";
         }
         if (authTrack) {
             authTrack.style.background = authEn ? "var(--ha-primary, #0ea5e9)" : "rgba(148,163,184,0.28)";
@@ -530,23 +675,23 @@ window.SystemGeneralModule = (() => {
                 authBadge.className = "badge badge-central";
                 authBadge.style.background = "";
                 authBadge.style.color = "";
-                authBadge.textContent = "🟢 Jelszavas beléptetés aktív";
+                authBadge.textContent = tr("system.security.auth_switch.badge_on", null, "🟢 Jelszavas beléptetés aktív");
             } else {
                 authBadge.className = "badge";
                 authBadge.style.background = "rgba(239,68,68,0.18)";
                 authBadge.style.color = "#f87171";
-                authBadge.textContent = "⚠️ Kikapcsolva (nyitott hozzáférés)";
+                authBadge.textContent = tr("system.security.auth_switch.badge_off", null, "⚠️ Kikapcsolva (nyitott hozzáférés)");
             }
         }
         if (authNote) {
             authNote.textContent = isDefault
-                ? "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem kapcsolható ki."
+                ? tr("system.security.auth_switch.note_default", null, "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem kapcsolható ki.")
                 : (authEn
-                    ? "Kikapcsolásához az aktuális jelszó és biztonsági jóváhagyás szükséges (a DB reset, frissítés és terminál ekkor is zárolva marad)."
-                    : "Kikapcsolva: a DB reset, a rendszerfrissítés és a terminál zárolva marad, amíg vissza nem kapcsolod.");
+                    ? tr("system.security.auth_switch.note_on", null, "Kikapcsolásához az aktuális jelszó és biztonsági jóváhagyás szükséges.")
+                    : tr("system.security.auth_switch.note_off", null, "Kikapcsolva: a DB reset, a rendszerfrissítés és a terminál zárolva marad."));
         }
 
-        // Terminál kapcsoló (opcionális, csak aktív auth mellett, jelszó-megerősítéssel, 10 perc tétlenségi lejárattal)
+        // Terminál kapcsoló
         const termMode = String(securityState.terminal_mode || (termEn ? (termEnv ? "env" : "timed") : "off"));
         const canUnlockTerm = Boolean(authEn && !isDefault && !securityState.setup_required);
         const termTimeoutMin = Math.max(1, Math.round(Number(securityState.terminal_timeout_sec || 600) / 60));
@@ -575,8 +720,8 @@ window.SystemGeneralModule = (() => {
             termWrap.style.opacity = switchDisabled ? "0.45" : "1";
             termWrap.style.cursor = switchDisabled ? "not-allowed" : "pointer";
             termWrap.title = !canUnlockTerm
-                ? "A terminál csak aktív jelszavas beléptetés és megváltoztatott jelszó mellett engedélyezhető!"
-                : (termMode === "env" ? "Az ENERGY_ENABLE_TERMINAL=1 környezeti változó aktív." : "");
+                ? tr("system.security.term_switch.tooltip_locked", null, "A terminál csak aktív jelszavas beléptetés és megváltoztatott jelszó mellett engedélyezhető!")
+                : (termMode === "env" ? tr("system.security.term_switch.tooltip_env", null, "Az ENERGY_ENABLE_TERMINAL=1 környezeti változó aktív.") : "");
         }
         if (termTrack) {
             termTrack.style.background = termEn ? "#f59e0b" : "rgba(148,163,184,0.28)";
@@ -587,26 +732,26 @@ window.SystemGeneralModule = (() => {
         if (termBadge) {
             if (termMode === "env" && termEn) {
                 termBadge.className = "badge badge-win";
-                termBadge.textContent = "⚠️ Engedélyezve (ENERGY_ENABLE_TERMINAL=1, shell nélkül)";
+                termBadge.textContent = tr("system.security.term_switch.badge_env", null, "⚠️ Engedélyezve (ENERGY_ENABLE_TERMINAL=1, shell nélkül)");
             } else if (termEn) {
                 termBadge.className = "badge badge-win";
-                termBadge.textContent = `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`;
+                termBadge.textContent = tr("system.security.term_switch.badge_timed", { time: formatMmSs(terminalLocalRemaining) }, `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`);
             } else {
                 termBadge.className = "badge";
-                termBadge.textContent = "🔒 Lezárva (ajánlott)";
+                termBadge.textContent = tr("system.security.term_switch.badge_locked", null, "🔒 Lezárva (ajánlott)");
             }
         }
         if (termNote) {
             if (isDefault) {
-                termNote.textContent = "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem engedélyezhető.";
+                termNote.textContent = tr("system.security.term_switch.note_default", null, "🔒 Zárolva: alapértelmezett jelszóval (admin1234) nem engedélyezhető.");
             } else if (!authEn) {
-                termNote.textContent = "🔒 Zárolva: a terminál kizárólag aktív jelszavas beléptetés mellett használható.";
+                termNote.textContent = tr("system.security.term_switch.note_no_auth", null, "🔒 Zárolva: a terminál kizárólag aktív jelszavas beléptetés mellett használható.");
             } else if (termMode === "env" && termEn) {
-                termNote.textContent = "A szerveren az ENERGY_ENABLE_TERMINAL=1 aktív (közvetlen argv futtatás, shell=False).";
+                termNote.textContent = tr("system.security.term_switch.note_env", null, "A szerveren az ENERGY_ENABLE_TERMINAL=1 aktív (közvetlen argv futtatás, shell=False).");
             } else if (termEn) {
-                termNote.textContent = `⚠️ Feloldva (shell=False). ${termTimeoutMin} perc tétlenség vagy kijelentkezés után automatikusan kikapcsol.`;
+                termNote.textContent = tr("system.security.term_switch.note_timed", { mins: termTimeoutMin }, `⚠️ Feloldva (shell=False). ${termTimeoutMin} perc tétlenség vagy kijelentkezés után automatikusan kikapcsol.`);
             } else {
-                termNote.textContent = `Bekapcsolásához újbóli jelszó-megerősítés szükséges; ${termTimeoutMin} perc tétlenség után automatikusan kikapcsol.`;
+                termNote.textContent = tr("system.security.term_switch.note_off", { mins: termTimeoutMin }, `Bekapcsolásához újbóli jelszó-megerősítés szükséges; ${termTimeoutMin} perc tétlenség után automatikusan kikapcsol.`);
             }
         }
 
@@ -617,10 +762,10 @@ window.SystemGeneralModule = (() => {
         if (recBadge) {
             if (hasRec) {
                 recBadge.className = "badge badge-central";
-                recBadge.textContent = "🟢 Beállítva";
+                recBadge.textContent = tr("system.security.recovery.badge_set", null, "🟢 Beállítva");
             } else {
                 recBadge.className = "badge badge-win";
-                recBadge.textContent = "⚠️ Még nincs generálva";
+                recBadge.textContent = tr("system.security.recovery.badge_missing", null, "⚠️ Még nincs generálva");
             }
         }
         if (recBtn) {
@@ -652,7 +797,7 @@ window.SystemGeneralModule = (() => {
                 terminalLocalRemaining -= 1;
                 const termBadge = document.getElementById("sys-sec-term-badge");
                 if (termBadge && securityState.terminal_enabled && securityState.terminal_mode === "timed") {
-                    termBadge.textContent = `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`;
+                    termBadge.textContent = tr("system.security.term_switch.badge_timed", { time: formatMmSs(terminalLocalRemaining) }, `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`);
                 }
                 updateTerminalTabBar();
                 if (terminalLocalRemaining <= 0) {
@@ -662,7 +807,7 @@ window.SystemGeneralModule = (() => {
                     securityState.terminal_remaining_sec = 0;
                     refreshSecurityStatus();
                     if (typeof showToast === "function") {
-                        showToast("🔒 A beépített terminál 10 perc tétlenség után automatikusan lezárult.");
+                        showToast(tr("system.security.term_toast.auto_locked", null, "🔒 A beépített terminál 10 perc tétlenség után automatikusan lezárult."));
                     }
                 }
             }
@@ -681,7 +826,7 @@ window.SystemGeneralModule = (() => {
             const termBadge = document.getElementById("sys-sec-term-badge");
             if (termBadge) {
                 termBadge.className = "badge badge-win";
-                termBadge.textContent = `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`;
+                termBadge.textContent = tr("system.security.term_switch.badge_timed", { time: formatMmSs(terminalLocalRemaining) }, `⚠️ Aktív — lezárás: ${formatMmSs(terminalLocalRemaining)} múlva`);
             }
         }
     }
@@ -709,7 +854,7 @@ window.SystemGeneralModule = (() => {
             bar.style.background = "rgba(245,158,11,0.12)";
             bar.innerHTML = `
                 <div style="font-size:0.84rem; color:#fbbf24;">
-                    ⚠️ <strong>Terminál aktív</strong> (<code>ENERGY_ENABLE_TERMINAL=1</code> • közvetlen argv futtatás, <code>shell=False</code>)
+                    ${tr("system.terminal.bar_env_html", null, "⚠️ <strong>Terminál aktív</strong> (<code>ENERGY_ENABLE_TERMINAL=1</code> • <code>shell=False</code>)")}
                 </div>
             `;
         } else if (termEn) {
@@ -717,21 +862,24 @@ window.SystemGeneralModule = (() => {
             bar.style.background = "rgba(245,158,11,0.12)";
             bar.innerHTML = `
                 <div style="font-size:0.84rem; color:#fbbf24;">
-                    ⚠️ <strong>Terminál feloldva</strong> (<code>shell=False</code>) &nbsp;•&nbsp; Automatikus lezárás: <strong>${formatMmSs(terminalLocalRemaining)}</strong> múlva
+                    ${tr("system.terminal.bar_timed_html", { time: formatMmSs(terminalLocalRemaining) }, `⚠️ <strong>Terminál feloldva</strong> &nbsp;•&nbsp; Automatikus lezárás: <strong>${formatMmSs(terminalLocalRemaining)}</strong> múlva`)}
                 </div>
                 <button type="button" class="btn btn-danger" style="padding:5px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.lockTerminalNow()">
-                    🔒 Azonnali lezárás
+                    ${esc(tr("system.terminal.btn_lock_now", null, "🔒 Azonnali lezárás"))}
                 </button>
             `;
         } else if (!authEn || isDefault) {
             bar.style.borderColor = "rgba(239,68,68,0.45)";
             bar.style.background = "rgba(239,68,68,0.10)";
+            const unavailHtml = isDefault
+                ? tr("system.terminal.bar_unavail_default_html", null, "🔒 <strong>Terminál nem elérhető:</strong> előbb változtasd meg az alapértelmezett jelszót!")
+                : tr("system.terminal.bar_unavail_no_auth_html", null, "🔒 <strong>Terminál nem elérhető:</strong> kikapcsolt jelszavas beléptetés mellett le van tiltva.");
             bar.innerHTML = `
                 <div style="font-size:0.84rem; color:#fca5a5;">
-                    🔒 <strong>Terminál nem elérhető:</strong> ${isDefault ? "előbb változtasd meg az alapértelmezett jelszót!" : "kikapcsolt jelszavas beléptetés mellett le van tiltva."}
+                    ${unavailHtml}
                 </div>
                 <button type="button" class="btn btn-secondary" style="padding:5px 11px; font-size:0.8rem;" onclick="SystemGeneralModule.showGeneralTab()">
-                    ⚙️ Biztonsági beállítások
+                    ${esc(tr("system.terminal.btn_sec_settings", null, "⚙️ Biztonsági beállítások"))}
                 </button>
             `;
         } else {
@@ -739,10 +887,10 @@ window.SystemGeneralModule = (() => {
             bar.style.background = "var(--ha-bg-subpanel, #151b23)";
             bar.innerHTML = `
                 <div style="font-size:0.84rem; color:var(--muted);">
-                    🔒 <strong>Terminál lezárva.</strong> Használathoz erősítsd meg újra a jelszavad (${timeoutMin} perc tétlenség után automatikusan kikapcsol).
+                    ${tr("system.terminal.bar_locked_html", { mins: timeoutMin }, `🔒 <strong>Terminál lezárva.</strong> Használathoz erősítsd meg újra a jelszavad (${timeoutMin} perc tétlenség után automatikusan kikapcsol).`)}
                 </div>
                 <button type="button" class="btn btn-warning" style="padding:5px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.requestTerminalUnlock()">
-                    🔓 Terminál feloldása (${timeoutMin} perc)
+                    ${esc(tr("system.terminal.btn_unlock", { mins: timeoutMin }, `🔓 Terminál feloldása (${timeoutMin} perc)`))}
                 </button>
             `;
         }
@@ -891,46 +1039,40 @@ window.SystemGeneralModule = (() => {
             (feature === "auth" && !targetEnabled) ||
             (feature === "terminal" && targetEnabled);
 
+        if (window.I18n && typeof window.I18n.apply === "function" && modal) {
+            window.I18n.apply(modal);
+        }
+
         if (feature === "auth" && !targetEnabled) {
-            titleEl.textContent = "⚠️ Biztonsági kockázat — Jelszóvédelem kikapcsolása";
-            warnEl.innerHTML =
-                "<strong>FIGYELEM! Ez jelentős biztonsági kockázattal jár.</strong><br>" +
-                "Ha kikapcsolod a jelszavas beléptetést, bárki, aki eléri ezt a hálózati címet (helyi hálózaton vagy internetről), jelszó nélkül megtekintheti az adatokat és módosíthatja az alkalmazás beállításait.<br>" +
-                "Csak teljesen zárt, megbízható hálózatban kapcsold ki!";
-            riskLbl.textContent = "Megértettem a biztonsági kockázatot, és vállalom a jelszavas beléptetés kikapcsolását.";
-            confirmBtn.textContent = "⚠️ Védelem kikapcsolása";
+            titleEl.textContent = tr("system.security.modal.auth_off_title", null, "⚠️ Biztonsági kockázat — Jelszóvédelem kikapcsolása");
+            warnEl.innerHTML = tr("system.security.modal.auth_off_warn_html", null, "<strong>FIGYELEM!</strong>");
+            riskLbl.textContent = tr("system.security.modal.auth_off_ack", null, "Megértettem a biztonsági kockázatot.");
+            confirmBtn.textContent = tr("system.security.modal.auth_off_btn", null, "⚠️ Védelem kikapcsolása");
             confirmBtn.className = "btn btn-danger-solid";
         } else if (feature === "auth" && targetEnabled) {
-            titleEl.textContent = "🔒 Jelszavas beléptetés bekapcsolása";
-            warnEl.innerHTML =
-                "A webes felület és az API végpontok ismét csak felhasználónévvel és jelszóval lesznek elérhetők.<br>" +
-                "A bekapcsoláshoz erősítsd meg az aktuális jelszavad.";
-            riskLbl.textContent = "Megerősítem a jelszavas védelem bekapcsolását.";
-            confirmBtn.textContent = "🔒 Védelem bekapcsolása";
+            titleEl.textContent = tr("system.security.modal.auth_on_title", null, "🔒 Jelszavas beléptetés bekapcsolása");
+            warnEl.innerHTML = tr("system.security.modal.auth_on_warn_html", null, "A bekapcsoláshoz erősítsd meg a jelszavad.");
+            riskLbl.textContent = tr("system.security.modal.auth_on_ack", null, "Megerősítem a bekapcsolást.");
+            confirmBtn.textContent = tr("system.security.modal.auth_on_btn", null, "🔒 Védelem bekapcsolása");
             confirmBtn.className = "btn";
         } else if (feature === "terminal" && targetEnabled) {
             const timeoutMin = Math.max(1, Math.round(Number(securityState.terminal_timeout_sec || 600) / 60));
-            titleEl.textContent = "🔓 Terminál ideiglenes feloldása (" + timeoutMin + " perc)";
-            warnEl.innerHTML =
-                "<strong>FIGYELEM! A beépített terminál rendszerparancsok futtatását teszi lehetővé (<code>shell=False</code>).</strong><br>" +
-                "A feloldás kizárólag ehhez a munkamenethez kötött, és <strong>" + timeoutMin + " perc tétlenség</strong>, kijelentkezés vagy a jelszóvédelem kikapcsolása után automatikusan lezárul.<br>" +
-                "A feloldáshoz erősítsd meg újra a jelszavad!";
-            riskLbl.textContent = "Megértettem a kockázatot, és " + timeoutMin + " percre feloldom a terminált.";
-            confirmBtn.textContent = "🔓 Terminál feloldása (" + timeoutMin + " perc)";
+            titleEl.textContent = tr("system.security.modal.term_on_title", { mins: timeoutMin }, `🔓 Terminál ideiglenes feloldása (${timeoutMin} perc)`);
+            warnEl.innerHTML = tr("system.security.modal.term_on_warn_html", { mins: timeoutMin }, "<strong>FIGYELEM!</strong>");
+            riskLbl.textContent = tr("system.security.modal.term_on_ack", { mins: timeoutMin }, `Megértettem a kockázatot (${timeoutMin} perc).`);
+            confirmBtn.textContent = tr("system.security.modal.term_on_btn", { mins: timeoutMin }, `🔓 Terminál feloldása (${timeoutMin} perc)`);
             confirmBtn.className = "btn btn-warning";
         } else if (feature === "recovery") {
-            titleEl.textContent = "🗝️ Új offline helyreállító kulcs generálása";
-            warnEl.innerHTML =
-                "Egy új, egyszer használatos helyreállító kulcs készül az elfelejtett jelszó offline visszaállításához.<br>" +
-                "<strong>Az esetleges korábbi kulcs azonnal érvénytelenné válik.</strong> Add meg az aktuális jelszavad a folytatáshoz.";
-            riskLbl.textContent = "Megerősítem az új helyreállító kulcs generálását.";
-            confirmBtn.textContent = "🔑 Kulcs generálása";
+            titleEl.textContent = tr("system.security.modal.rec_title", null, "🗝️ Új offline helyreállító kulcs generálása");
+            warnEl.innerHTML = tr("system.security.modal.rec_warn_html", null, "Egy új helyreállító kulcs készül.");
+            riskLbl.textContent = tr("system.security.modal.rec_ack", null, "Megerősítem az új kulcs generálását.");
+            confirmBtn.textContent = tr("system.security.modal.rec_btn", null, "🔑 Kulcs generálása");
             confirmBtn.className = "btn";
         } else {
-            titleEl.textContent = "🛡️ Beépített terminál lezárása";
-            warnEl.innerHTML = "A webes terminál azonnal lezárásra kerül.";
-            riskLbl.textContent = "Megerősítem a terminál lezárását.";
-            confirmBtn.textContent = "🔒 Terminál lezárása";
+            titleEl.textContent = tr("system.security.modal.term_off_title", null, "🛡️ Beépített terminál lezárása");
+            warnEl.innerHTML = tr("system.security.modal.term_off_warn_html", null, "A webes terminál azonnal lezárásra kerül.");
+            riskLbl.textContent = tr("system.security.modal.term_off_ack", null, "Megerősítem a lezárást.");
+            confirmBtn.textContent = tr("system.security.modal.term_off_btn", null, "🔒 Terminál lezárása");
             confirmBtn.className = "btn";
         }
 
@@ -1129,52 +1271,52 @@ window.SystemGeneralModule = (() => {
             <div class="card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:14px;">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0;">🔄 Rendszerfrissítés (GitHub Releases)</h2>
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="system.update.title">🔄 Rendszerfrissítés (GitHub Releases)</h2>
                         <div style="font-size:0.82rem; color:var(--muted); margin-top:4px;">
-                            Repó: <a href="https://github.com/karolyia79/energetics-monitor/releases" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;">karolyia79/energetics-monitor</a> • Automatikus ellenőrzés: 15 percenként
+                            <span data-i18n="system.update.repo_prefix">Repó:</span> <a href="https://github.com/karolyia79/energetics-monitor/releases" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;">karolyia79/energetics-monitor</a> • <span data-i18n="system.update.auto_check_note">Automatikus ellenőrzés: 15 percenként</span>
                         </div>
                     </div>
-                    <div id="sys-upd-status-pill" class="badge" style="padding:5px 11px; font-size:0.82rem;">⏳ Ellenőrzés...</div>
+                    <div id="sys-upd-status-pill" class="badge" style="padding:5px 11px; font-size:0.82rem;" data-i18n="common.checking">⏳ Ellenőrzés...</div>
                 </div>
 
                 <div class="grid-3-eq" style="margin-bottom:16px;">
                     <div style="background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:12px;">
-                        <div style="font-size:0.78rem; color:var(--muted); margin-bottom:4px;">Telepített verzió</div>
+                        <div style="font-size:0.78rem; color:var(--muted); margin-bottom:4px;" data-i18n="system.update.installed_ver">Telepített verzió</div>
                         <div id="sys-upd-cur-ver" style="font-size:1.25rem; font-weight:700;">—</div>
                     </div>
                     <div style="background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:12px;">
-                        <div style="font-size:0.78rem; color:var(--muted); margin-bottom:4px;">Legújabb GitHub Release</div>
+                        <div style="font-size:0.78rem; color:var(--muted); margin-bottom:4px;" data-i18n="system.update.latest_ver">Legújabb GitHub Release</div>
                         <div id="sys-upd-latest-ver" style="font-size:1.25rem; font-weight:700; color:var(--accent);">—</div>
                     </div>
                     <div style="background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); border-radius:8px; padding:12px;">
-                        <div style="font-size:0.78rem; color:var(--muted); margin-bottom:4px;">Utolsó ellenőrzés</div>
+                        <div style="font-size:0.78rem; color:var(--muted); margin-bottom:4px;" data-i18n="system.update.last_check">Utolsó ellenőrzés</div>
                         <div id="sys-upd-checked-at" style="font-size:0.95rem; font-weight:600; margin-top:4px;">—</div>
                     </div>
                 </div>
 
-                <div id="sys-upd-message-box" style="margin-bottom:14px; padding:10px 14px; border-radius:7px; border:1px solid var(--border); background:rgba(14,165,233,0.08); font-size:0.88rem;">
+                <div id="sys-upd-message-box" style="margin-bottom:14px; padding:10px 14px; border-radius:7px; border:1px solid var(--border); background:rgba(14,165,233,0.08); font-size:0.88rem;" data-i18n="system.update.fetching">
                     Verzióadatok lekérése folyamatban...
                 </div>
 
                 <div class="form-row">
-                    <button type="button" class="btn btn-secondary" id="sys-upd-check-btn" onclick="SystemGeneralModule.checkUpdatesManual()">
+                    <button type="button" class="btn btn-secondary" id="sys-upd-check-btn" onclick="SystemGeneralModule.checkUpdatesManual()" data-i18n="system.update.btn_check">
                         🔍 Frissítések keresése most
                     </button>
-                    <button type="button" class="btn" id="sys-upd-apply-btn" disabled onclick="SystemGeneralModule.startUpdateApply()">
+                    <button type="button" class="btn" id="sys-upd-apply-btn" disabled onclick="SystemGeneralModule.startUpdateApply()" data-i18n="system.update.btn_apply">
                         ⬇️ Frissítés indítása
                     </button>
-                    <a id="sys-upd-release-link" href="https://github.com/karolyia79/energetics-monitor/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="text-decoration:none; display:inline-flex; align-items:center;">
+                    <a id="sys-upd-release-link" href="https://github.com/karolyia79/energetics-monitor/releases" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="text-decoration:none; display:inline-flex; align-items:center;" data-i18n="system.update.btn_github">
                         🌐 Megnyitás GitHubon
                     </a>
                 </div>
-                <div style="font-size:0.78rem; color:var(--muted); margin-top:10px;">
+                <div style="font-size:0.78rem; color:var(--muted); margin-top:10px;" data-i18n-html="system.update.backup_note_html">
                     🛡️ Frissítés előtt a rendszer automatikusan SQLite biztonsági mentést készít a <code>data/backups/</code> mappába; az adatbázis, a HA token, a mentések és a <code>venv</code> érintetlen marad.
                 </div>
             </div>
 
             <div class="card" id="sys-upd-notes-card" style="display:none;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
-                    <h2 id="sys-upd-notes-title" style="margin:0; border:none; padding:0;">📋 Kiadási jegyzet</h2>
+                    <h2 id="sys-upd-notes-title" style="margin:0; border:none; padding:0;" data-i18n="system.update.notes_title">📋 Kiadási jegyzet</h2>
                     <span id="sys-upd-published-at" style="font-size:0.8rem; color:var(--muted);"></span>
                 </div>
                 <div id="sys-upd-notes-body" style="white-space:pre-wrap; font-size:0.86rem; line-height:1.55; color:var(--text);"></div>
@@ -1182,8 +1324,8 @@ window.SystemGeneralModule = (() => {
 
             <div class="card" id="sys-upd-log-card" style="display:none;">
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:10px;">
-                    <h2 style="margin:0; border:none; padding:0;">📟 Frissítési folyamat naplója</h2>
-                    <span id="sys-upd-job-badge" class="badge">Készenlét</span>
+                    <h2 style="margin:0; border:none; padding:0;" data-i18n="system.update.log_title">📟 Frissítési folyamat naplója</h2>
+                    <span id="sys-upd-job-badge" class="badge" data-i18n="system.update.job_ready">Készenlét</span>
                 </div>
                 <div id="sys-upd-log-box" class="console-box" style="height:240px;"></div>
             </div>
@@ -1192,12 +1334,13 @@ window.SystemGeneralModule = (() => {
 
     function renderUpdateTabBadge(data) {
         if (!updateBtnEl) return;
+        const baseLabel = tr("system.tabs.update", null, "🔄 Frissítés");
         const available = Boolean(data && data.update_available);
         const latestVer = (data && data.latest_version) ? String(data.latest_version) : "";
         if (available) {
-            updateBtnEl.innerHTML = `🔄 Frissítés <span class="badge badge-central" style="margin:0 0 0 4px; padding:1px 6px; font-size:0.7rem;">${esc(latestVer || "Új")}</span>`;
+            updateBtnEl.innerHTML = `${esc(baseLabel)} <span class="badge badge-central" style="margin:0 0 0 4px; padding:1px 6px; font-size:0.7rem;">${esc(latestVer || tr("system.tabs.update_new", null, "Új"))}</span>`;
         } else {
-            updateBtnEl.textContent = "🔄 Frissítés";
+            updateBtnEl.textContent = baseLabel;
         }
     }
 
@@ -1222,7 +1365,7 @@ window.SystemGeneralModule = (() => {
             curEl.textContent = data.current_version || "v0.0.0";
         }
         if (latEl) {
-            latEl.textContent = data.latest_version || "Nincs kiadás";
+            latEl.textContent = data.latest_version || tr("system.update.no_release", null, "Nincs kiadás");
         }
         if (chkEl) {
             const cacheTxt = data.cached ? " (cache)" : "";
@@ -1238,21 +1381,21 @@ window.SystemGeneralModule = (() => {
         if (pillEl) {
             if (isBusy) {
                 pillEl.className = "badge badge-win";
-                pillEl.textContent = jobState === "restarting" ? "🔄 Újraindítás..." : "⏳ Frissítés folyamatban...";
+                pillEl.textContent = jobState === "restarting" ? tr("system.update.pill_restarting", null, "🔄 Újraindítás...") : tr("system.update.pill_running", null, "⏳ Frissítés folyamatban...");
             } else if (data.update_available) {
                 pillEl.className = "badge badge-central";
-                pillEl.textContent = `⬆️ Új verzió: ${data.latest_version}`;
+                pillEl.textContent = tr("system.update.pill_new", { ver: data.latest_version }, `⬆️ Új verzió: ${data.latest_version}`);
             } else if (data.status === "no_release") {
                 pillEl.className = "badge";
-                pillEl.textContent = "ℹ️ Még nincs release";
+                pillEl.textContent = tr("system.update.pill_no_release", null, "ℹ️ Még nincs release");
             } else if (data.status === "error") {
                 pillEl.className = "badge";
                 pillEl.style.background = "rgba(239,68,68,0.18)";
                 pillEl.style.color = "#f87171";
-                pillEl.textContent = "⚠️ Ellenőrzési hiba";
+                pillEl.textContent = tr("system.update.pill_error", null, "⚠️ Ellenőrzési hiba");
             } else {
                 pillEl.className = "badge badge-central";
-                pillEl.textContent = "✅ Naprakész";
+                pillEl.textContent = tr("system.update.pill_ok", null, "✅ Naprakész");
             }
             if (data.status !== "error") {
                 pillEl.style.background = "";
@@ -1262,7 +1405,7 @@ window.SystemGeneralModule = (() => {
 
         if (msgEl) {
             const csSuffix = data.update_available
-                ? (data.has_checksum ? " • 🛡️ SHA256 ellenőrzés elérhető" : " • ℹ️ Nincs csatolt SHA256 checksum")
+                ? (data.has_checksum ? tr("system.update.sha_available", null, " • 🛡️ SHA256 ellenőrzés elérhető") : tr("system.update.sha_missing", null, " • ℹ️ Nincs csatolt SHA256 checksum"))
                 : "";
             msgEl.textContent = (data.message || "—") + csSuffix;
             if (data.update_available) {
@@ -1282,17 +1425,19 @@ window.SystemGeneralModule = (() => {
             applyBtn.disabled = !canApply;
             applyBtn.style.opacity = canApply ? "1" : "0.5";
             applyBtn.textContent = isBusy
-                ? "⏳ Frissítés folyamatban..."
-                : (data.update_available ? `⬇️ Frissítés indítása (${data.latest_version})` : "✅ Nincs újabb verzió");
+                ? tr("system.update.btn_applying", null, "⏳ Frissítés folyamatban...")
+                : (data.update_available
+                    ? tr("system.update.btn_apply_ver", { ver: data.latest_version }, `⬇️ Frissítés indítása (${data.latest_version})`)
+                    : tr("system.update.btn_up_to_date", null, "✅ Nincs újabb verzió"));
         }
 
         if (notesCard && notesBody && notesTitle) {
             if (data.latest_version && (data.release_notes || data.release_name)) {
                 notesCard.style.display = "block";
-                notesTitle.textContent = `📋 Kiadási jegyzet — ${data.release_name || data.latest_version}`;
-                notesBody.textContent = data.release_notes || "Ehhez a kiadáshoz nincs részletes leírás megadva.";
+                notesTitle.textContent = tr("system.update.notes_title_ver", { name: data.release_name || data.latest_version }, `📋 Kiadási jegyzet — ${data.release_name || data.latest_version}`);
+                notesBody.textContent = data.release_notes || tr("system.update.notes_empty", null, "Ehhez a kiadáshoz nincs részletes leírás megadva.");
                 if (pubEl) {
-                    pubEl.textContent = data.published_at ? `Kiadva: ${String(data.published_at).replace("T", " ").replace("Z", " UTC")}` : "";
+                    pubEl.textContent = data.published_at ? tr("system.update.published_at", { date: String(data.published_at).replace("T", " ").replace("Z", " UTC") }, `Kiadva: ${String(data.published_at).replace("T", " ").replace("Z", " UTC")}`) : "";
                 }
             } else {
                 notesCard.style.display = "none";
@@ -1503,6 +1648,11 @@ window.SystemGeneralModule = (() => {
         if (updatePanelEl) updatePanelEl.style.display = "none";
 
         generalPanelEl.style.display = "block";
+        if (window.I18n && typeof window.I18n.apply === "function") {
+            window.I18n.apply(generalPanelEl);
+        }
+        renderLanguageCards();
+        renderCurrencyControl();
         updateLiveUiState();
         renderSkinCards();
         updateSecurityUiState(window.__eaAuthStatus || null);
@@ -1600,7 +1750,8 @@ window.SystemGeneralModule = (() => {
         generalBtnEl.type = "button";
         generalBtnEl.id = "sys-subbtn-general";
         generalBtnEl.className = usesSubTabClass ? "sub-tab-btn" : "btn";
-        generalBtnEl.textContent = "⚙️ Általános";
+        generalBtnEl.setAttribute("data-i18n", "system.tabs.general");
+        generalBtnEl.textContent = tr("system.tabs.general", null, "⚙️ Általános");
         generalBtnEl.addEventListener("click", showGeneralTab);
         tabBar.insertBefore(generalBtnEl, tabBar.firstChild);
 
@@ -1609,7 +1760,7 @@ window.SystemGeneralModule = (() => {
         updateBtnEl.type = "button";
         updateBtnEl.id = "sys-subbtn-update";
         updateBtnEl.className = usesSubTabClass ? "sub-tab-btn" : "btn btn-secondary";
-        updateBtnEl.textContent = "🔄 Frissítés";
+        updateBtnEl.textContent = tr("system.tabs.update", null, "🔄 Frissítés");
         updateBtnEl.addEventListener("click", showUpdateTab);
         tabBar.appendChild(updateBtnEl);
 
@@ -1661,6 +1812,27 @@ window.SystemGeneralModule = (() => {
             updateSecurityUiState(window.__eaAuthStatus);
         }
 
+        // Szinkron a nyelvválasztóval (ea-lang-changed)
+        window.addEventListener("ea-lang-changed", () => {
+            if (generalBtnEl) generalBtnEl.textContent = tr("system.tabs.general", null, "⚙️ Általános");
+            if (generalPanelEl && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(generalPanelEl);
+            }
+            if (updatePanelEl && window.I18n && typeof window.I18n.apply === "function") {
+                window.I18n.apply(updatePanelEl);
+            }
+            renderLanguageCards();
+            renderCurrencyControl();
+            updateLiveUiState();
+            renderSkinCards();
+            updateSecurityUiState();
+            if (lastUpdateInfo) {
+                renderUpdateInfo(lastUpdateInfo);
+            } else {
+                renderUpdateTabBadge(null);
+            }
+        });
+
         showGeneralTab();
     }
 
@@ -1706,42 +1878,42 @@ window.SystemGeneralModule = (() => {
             <div class="card" style="width:100%; max-width:940px; max-height:90vh; display:flex; flex-direction:column; margin:0; padding:18px; overflow:hidden; box-sizing:border-box;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--border);">
                     <div>
-                        <h2 style="margin:0; border:none; padding:0; font-size:1.1rem;">🔍 Adatbázis anomália-kereső & Snapshot helyreállító</h2>
-                        <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;">
+                        <h2 style="margin:0; border:none; padding:0; font-size:1.1rem;" data-i18n="sys.db_anom.title">🔍 Adatbázis anomália-kereső & Snapshot helyreállító</h2>
+                        <div style="font-size:0.78rem; color:var(--muted); margin-top:2px;" data-i18n-html="sys.db_anom.sub_html">
                             Összehasonlítja a napi összesítő (<code>daily_energy_rollup</code>) értékeit a percenkénti <code>telemetry_snapshots</code> mintákból újraintegrált értékekkel.
                         </div>
                     </div>
                     <div style="display:flex; gap:6px; align-items:center;">
-                        <button type="button" class="btn btn-secondary" style="padding:5px 10px;" onclick="SystemGeneralModule.closeDbAnomalyModal()" aria-label="Bezárás">✕</button>
+                        <button type="button" class="btn btn-secondary" style="padding:5px 10px;" onclick="SystemGeneralModule.closeDbAnomalyModal()" aria-label="Close">✕</button>
                     </div>
                 </div>
 
                 <!-- Szűrősáv: oszlop + időszak -->
                 <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; padding:10px 12px; border-radius:8px; background:var(--ha-bg-subpanel, #151b23); border:1px solid var(--border); margin-bottom:10px;">
                     <div class="field" style="min-width:210px; max-width:280px;">
-                        <label for="sys-db-anom-col">Vizsgált oszlop</label>
+                        <label for="sys-db-anom-col" data-i18n="sys.db_anom.col_lbl">Vizsgált oszlop</label>
                         <select id="sys-db-anom-col" onchange="SystemGeneralModule.scanDbAnomalies()" style="padding:6px 8px; font-size:0.8rem;">
-                            <option value="">Minden oszlop</option>
+                            <option value="" data-i18n="sys.db_anom.col_all">Minden oszlop</option>
                         </select>
                     </div>
                     <div class="field" style="max-width:145px;">
-                        <label for="sys-db-anom-start">Mettől</label>
+                        <label for="sys-db-anom-start" data-i18n="sys.db_anom.start_lbl">Mettől</label>
                         <input type="date" id="sys-db-anom-start" value="${pastStr}" style="padding:5px 7px; font-size:0.8rem;">
                     </div>
                     <div class="field" style="max-width:145px;">
-                        <label for="sys-db-anom-end">Meddig</label>
+                        <label for="sys-db-anom-end" data-i18n="sys.db_anom.end_lbl">Meddig</label>
                         <input type="date" id="sys-db-anom-end" value="${todayStr}" style="padding:5px 7px; font-size:0.8rem;">
                     </div>
-                    <button type="button" id="sys-db-anom-scan-btn" class="btn" style="padding:6px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.scanDbAnomalies()">🔎 Keresés</button>
-                    <button type="button" id="sys-db-anom-all-btn" class="btn" style="display:none; background:#10b981; padding:6px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.repairAllDbAnomalies()">⚡ Összes találat javítása</button>
+                    <button type="button" id="sys-db-anom-scan-btn" class="btn" style="padding:6px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.scanDbAnomalies()" data-i18n="sys.db_anom.btn_scan">🔎 Keresés</button>
+                    <button type="button" id="sys-db-anom-all-btn" class="btn" style="display:none; background:#10b981; padding:6px 12px; font-size:0.8rem;" onclick="SystemGeneralModule.repairAllDbAnomalies()">⚡</button>
                 </div>
 
-                <div id="sys-db-anom-summary" style="font-size:0.8rem; color:var(--muted); margin-bottom:8px;">Betöltés...</div>
+                <div id="sys-db-anom-summary" style="font-size:0.8rem; color:var(--muted); margin-bottom:8px;" data-i18n="ec.rep.loading">Betöltés...</div>
 
                 <div id="sys-db-anom-msg" style="display:none; margin-bottom:10px; padding:8px 11px; border-radius:6px; font-size:0.81rem; font-weight:600;"></div>
 
                 <!-- Találati lista -->
-                <div id="sys-db-anom-list" style="overflow-y:auto; flex:1; border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--ha-bg-subpanel, #151b23); font-size:0.8rem;">
+                <div id="sys-db-anom-list" style="overflow-y:auto; flex:1; border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--ha-bg-subpanel, #151b23); font-size:0.8rem;" data-i18n="sys.db_anom.scanning">
                     Vizsgálat folyamatban...
                 </div>
             </div>
@@ -1761,6 +1933,7 @@ window.SystemGeneralModule = (() => {
 
     async function openDbAnomalyModal() {
         const modal = ensureDbAnomalyModalDom();
+        if (window.I18n && typeof window.I18n.apply === "function") window.I18n.apply(modal);
         modal.style.display = "flex";
         await scanDbAnomalies();
     }
@@ -1783,7 +1956,7 @@ window.SystemGeneralModule = (() => {
         const sDate = sInp ? sInp.value : "";
         const eDate = eInp ? eInp.value : "";
 
-        listEl.innerHTML = `<div style="color:var(--muted); padding:8px;">Snapshotok és napi összesítők összehasonlítása...</div>`;
+        listEl.innerHTML = `<div style="color:var(--muted); padding:8px;">${esc(tr("sys.db_anom.scanning"))}</div>`;
         if (allBtn) allBtn.style.display = "none";
 
         try {
@@ -1799,13 +1972,13 @@ window.SystemGeneralModule = (() => {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                listEl.innerHTML = `<div style="color:#f87171; padding:8px;">❌ ${esc(data.detail || "Lekérdezési hiba.")}</div>`;
+                listEl.innerHTML = `<div style="color:#f87171; padding:8px;">❌ ${esc(data.detail || tr("sys.db_anom.query_err"))}</div>`;
                 return;
             }
             dbAnomCache = data;
 
             if (colSel && Array.isArray(data.available_columns)) {
-                const opts = [`<option value="">Minden oszlop</option>`].concat(
+                const opts = [`<option value="">${esc(tr("sys.db_anom.col_all"))}</option>`].concat(
                     data.available_columns.map((c) =>
                         `<option value="${esc(c.col)}"${c.col === prevCol ? " selected" : ""}>${esc(c.label)} (${esc(c.col)})</option>`
                     )
@@ -1817,19 +1990,20 @@ window.SystemGeneralModule = (() => {
             const totalCells = Number(data.findings_count || 0);
 
             if (sumEl) {
-                sumEl.innerHTML = `Vizsgált snapshot napok: <strong>${data.snapshot_days_count || 0}</strong> • Talált eltérés: <strong>${totalCells} cella</strong> (<strong>${rows.length} nap</strong>)`;
+                sumEl.innerHTML = tr("sys.db_anom.summary_html", { days: data.snapshot_days_count || 0, cells: totalCells, rows: rows.length });
             }
             if (allBtn) {
                 allBtn.style.display = totalCells > 0 ? "inline-flex" : "none";
-                allBtn.textContent = `⚡ Összes találat javítása (${totalCells} cella)`;
+                allBtn.textContent = tr("sys.db_anom.btn_repair_all", { n: totalCells });
             }
 
             if (rows.length === 0) {
-                listEl.innerHTML = `<div style="color:#34d399; padding:10px;">✅ Nem található eltérés a napi összesítő és a snapshotok között a kiválasztott szűrővel.</div>`;
+                listEl.innerHTML = `<div style="color:#34d399; padding:10px;">${esc(tr("sys.db_anom.none_ok"))}</div>`;
                 return;
             }
 
-            const fmtV = (v, u) => `${Number(v || 0).toLocaleString("hu-HU", { minimumFractionDigits: 2, maximumFractionDigits: 3 })} ${esc(u || "")}`;
+            const loc = (window.I18n && typeof window.I18n.getLocale === "function") ? window.I18n.getLocale() : "hu-HU";
+            const fmtV = (v, u) => `${Number(v || 0).toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 3 })} ${esc(u || "")}`;
 
             listEl.innerHTML = rows.map((r) => {
                 const cellsHtml = (r.cells || []).map((c) => {
@@ -1838,13 +2012,13 @@ window.SystemGeneralModule = (() => {
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:5px 8px; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid rgba(148,163,184,0.14);">
                             <div>
                                 <strong>${esc(c.label)}</strong> <span style="color:var(--muted); font-size:0.73rem;">(<code>${esc(c.col)}</code>)</span><br>
-                                <span style="color:var(--muted);">Napi:</span> <strong>${fmtV(c.current_value, c.unit)}</strong>
+                                <span style="color:var(--muted);">${esc(tr("sys.db_anom.daily_lbl"))}</span> <strong>${fmtV(c.current_value, c.unit)}</strong>
                                 &nbsp;→&nbsp;
-                                <span style="color:#38bdf8;">Snapshot:</span> <strong>${fmtV(c.snapshot_value, c.unit)}</strong>
+                                <span style="color:#38bdf8;">${esc(tr("sys.db_anom.snap_lbl"))}</span> <strong>${fmtV(c.snapshot_value, c.unit)}</strong>
                                 <span style="color:#fbbf24; font-size:0.74rem;">(${diffSign}${Number(c.diff_value || 0).toFixed(2)})</span>
                             </div>
                             <button type="button" class="btn btn-secondary" style="padding:3px 9px; font-size:0.74rem; white-space:nowrap;" onclick="SystemGeneralModule.repairDbTargets([{date_str:'${esc(c.date_str)}',col:'${esc(c.col)}'}])">
-                                🔧 Cella javítása
+                                ${esc(tr("sys.db_anom.btn_fix_cell"))}
                             </button>
                         </div>
                     `;
@@ -1855,10 +2029,10 @@ window.SystemGeneralModule = (() => {
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:7px; padding-bottom:6px; border-bottom:1px solid rgba(148,163,184,0.15);">
                             <div>
                                 <strong style="font-size:0.88rem;">📅 ${esc(r.date_str)}</strong>
-                                <span style="color:var(--muted); font-size:0.75rem; margin-left:6px;">(${r.samples_count} minta • ${r.cells_count} eltérő cella)</span>
+                                <span style="color:var(--muted); font-size:0.75rem; margin-left:6px;">${esc(tr("sys.db_anom.day_meta", { samples: r.samples_count, cells: r.cells_count }))}</span>
                             </div>
                             <button type="button" class="btn" style="padding:4px 10px; font-size:0.75rem;" onclick="SystemGeneralModule.repairDbDay('${esc(r.date_str)}')">
-                                📅 Nap összes hibájának javítása (${r.cells_count})
+                                ${esc(tr("sys.db_anom.btn_fix_day", { n: r.cells_count }))}
                             </button>
                         </div>
                         <div style="display:flex; flex-direction:column; gap:5px;">
@@ -1868,7 +2042,7 @@ window.SystemGeneralModule = (() => {
                 `;
             }).join("");
         } catch (err) {
-            listEl.innerHTML = `<div style="color:#f87171; padding:8px;">❌ Hálózati hiba: ${esc(err.message)}</div>`;
+            listEl.innerHTML = `<div style="color:#f87171; padding:8px;">${esc(tr("sys.db_anom.net_err", { err: err.message }))}</div>`;
         }
     }
 
@@ -1883,7 +2057,7 @@ window.SystemGeneralModule = (() => {
     async function repairAllDbAnomalies() {
         if (!dbAnomCache || !Array.isArray(dbAnomCache.findings) || dbAnomCache.findings.length === 0) return;
         const targets = dbAnomCache.findings.map((f) => ({ date_str: f.date_str, col: f.col }));
-        if (!confirm(`Biztosan helyreállítod mind a ${targets.length} eltérő cellát a snapshotokból?\n\nElőtte automatikus biztonsági mentés készül.`)) {
+        if (!confirm(tr("sys.db_anom.confirm_all", { n: targets.length }))) {
             return;
         }
         await repairDbTargets(targets);
@@ -1912,7 +2086,7 @@ window.SystemGeneralModule = (() => {
                     msgEl.style.display = "block";
                     msgEl.style.background = "rgba(239,68,68,0.14)";
                     msgEl.style.color = "#f87171";
-                    msgEl.textContent = `❌ ${data.detail || "Javítási hiba."}`;
+                    msgEl.textContent = `❌ ${data.detail || tr("sys.db_anom.repair_err")}`;
                 }
                 return;
             }
@@ -1921,10 +2095,10 @@ window.SystemGeneralModule = (() => {
                 msgEl.style.background = "rgba(16,185,129,0.14)";
                 msgEl.style.border = "1px solid rgba(16,185,129,0.45)";
                 msgEl.style.color = "#34d399";
-                msgEl.textContent = `✅ Helyreállítva: ${data.updated_cells} cella (${data.updated_days} nap).${data.backup ? ` Mentés #${data.backup.id} létrehozva.` : ""}`;
+                msgEl.textContent = tr("sys.db_anom.repair_done", { cells: data.updated_cells, days: data.updated_days, bk: data.backup ? tr("sys.db_anom.repair_bk", { id: data.backup.id }) : "" });
             }
             if (typeof showToast === "function") {
-                showToast(`✅ ${data.updated_cells} cella helyreállítva snapshotból!`);
+                showToast(tr("sys.db_anom.repair_toast", { cells: data.updated_cells }));
             }
             await scanDbAnomalies();
             if (typeof loadDbInfo === "function") loadDbInfo();
@@ -1933,13 +2107,17 @@ window.SystemGeneralModule = (() => {
                 msgEl.style.display = "block";
                 msgEl.style.background = "rgba(239,68,68,0.14)";
                 msgEl.style.color = "#f87171";
-                msgEl.textContent = `❌ Hálózati hiba: ${err.message}`;
+                msgEl.textContent = tr("sys.db_anom.net_err", { err: err.message });
             }
         }
     }
 
     return {
         applySkin,
+        selectLanguage,
+        renderLanguageCards,
+        saveCurrency,
+        renderCurrencyControl,
         setLiveRefresh,
         showGeneralTab,
         showUpdateTab,

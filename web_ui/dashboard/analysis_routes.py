@@ -1,7 +1,7 @@
 import math
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from core_engine.ha_processor import (
     compute_gas_useful_heat_kwh,
@@ -38,6 +38,7 @@ from web_ui.dashboard.roi_routes import (
     load_roi_investments,
     load_roi_settings,
 )
+from web_ui.i18n import get_current_lang, get_request_lang, translate
 
 router = APIRouter()
 
@@ -72,7 +73,7 @@ SEASONAL_HEATING_DEGREE_DAYS = 2350.0
 MIN_SAMPLING_HOURS = 24.0
 
 
-def _classify_energy_rating(specific_primary_kwh_m2y: float) -> Dict[str, Any]:
+def _classify_energy_rating(specific_primary_kwh_m2y: float, lang: str = "hu") -> Dict[str, Any]:
     val = max(0.0, float(specific_primary_kwh_m2y))
     for idx, tier in enumerate(ENERGY_CLASSES):
         if val <= tier["max_kwh_m2y"]:
@@ -80,7 +81,7 @@ def _classify_energy_rating(specific_primary_kwh_m2y: float) -> Dict[str, Any]:
             return {
                 "code": tier["code"],
                 "color": tier["color"],
-                "label": tier["label"],
+                "label": translate(f"be.an.cls.{tier['code']}", lang, default=tier["label"]),
                 "index": idx,
                 "range_min": round(prev_max, 0),
                 "range_max": round(tier["max_kwh_m2y"], 0) if tier["max_kwh_m2y"] < 90000 else None,
@@ -89,7 +90,7 @@ def _classify_energy_rating(specific_primary_kwh_m2y: float) -> Dict[str, Any]:
     return {
         "code": last["code"],
         "color": last["color"],
-        "label": last["label"],
+        "label": translate(f"be.an.cls.{last['code']}", lang, default=last["label"]),
         "index": len(ENERGY_CLASSES) - 1,
         "range_min": 500,
         "range_max": None,
@@ -377,6 +378,7 @@ def _analyze_telemetry_samples(
     thermal_mass_kwh_k: float,
     generators: Optional[List[Dict[str, Any]]] = None,
     roi_cfg: Optional[Dict[str, Any]] = None,
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     ensure_telemetry_tables(conn)
 
@@ -735,7 +737,7 @@ def _analyze_telemetry_samples(
 
     measurement_incomplete = bool(cfg_unmeasured) or (unmeasured_snap_count > 0 and valid_period_hours < MIN_SAMPLING_HOURS)
     if unmeasured_snap_count > 0 and not unmeasured_reasons:
-        unmeasured_reasons.append("A rögzített mintákban nem mért hőforrás aktív állapota szerepel")
+        unmeasured_reasons.append(translate("be.an.unmeas_snap", lang))
 
     thermal_estimated = estimated_hours > 0.05
     if valid_period_hours >= MIN_SAMPLING_HOURS and total_dt_kh > 10.0 and total_net_heat_kwh > 0.0:
@@ -760,41 +762,34 @@ def _analyze_telemetry_samples(
     preferred_7d_met = valid_period_hours >= 168.0
     if measurement_incomplete:
         confidence_level = "incomplete"
-        confidence_label = "Hiányos hőmérés • A mért W/K nincs beépítve (nem mért hőtermelő miatt)"
+        confidence_label = translate("be.an.conf.incomplete", lang)
     elif preferred_7d_met and measured_h_wk is not None:
         confidence_level = "high"
-        est_tag = " (régi mintákból becsült COP-pal)" if thermal_estimated else ""
-        confidence_label = f"7+ napos összefüggő mintavétel aktív ({round(valid_period_hours, 1)} óra){est_tag} • Empirikus H_wk beépítve"
+        est_tag = translate("be.an.conf.high_est", lang) if thermal_estimated else ""
+        confidence_label = translate("be.an.conf.high", lang, hrs=round(valid_period_hours, 1), est=est_tag)
     elif valid_period_hours >= MIN_SAMPLING_HOURS and measured_h_wk is not None:
         confidence_level = "valid_24h"
-        est_tag = " • becsült COP" if thermal_estimated else ""
-        confidence_label = f"24+ órás összefüggő bázis teljesítve ({round(valid_period_hours, 1)} óra{est_tag}; 7 napnál pontosabb)"
+        est_tag = translate("be.an.conf.valid_24h_est", lang) if thermal_estimated else ""
+        confidence_label = translate("be.an.conf.valid_24h", lang, hrs=round(valid_period_hours, 1), est=est_tag)
     elif min_24h_met:
         confidence_level = "collecting_24h"
-        confidence_label = (
-            f"Összefüggő 24 órás fűtési időszak (ΔT ≥ 5 K) még nem gyűlt össze ({hours_sampled} óra összesen)"
-        )
+        confidence_label = translate("be.an.conf.no_24h_seg", lang, hrs=hours_sampled)
     else:
         confidence_level = "collecting_24h"
-        confidence_label = (
-            f"24 órás összefüggő mintavétel folyamatban ({hours_sampled} / 24,0 óra • még ~{hours_remaining_24h} óra a mérvadó értékig)"
-        )
+        confidence_label = translate("be.an.conf.collecting", lang, hrs=hours_sampled, rem=hours_remaining_24h)
 
     if thermal_estimated and measured_hours > 0.05:
-        thermal_source_label = "Vegyes (tárolt hő + régi mintákból becsült COP)"
+        thermal_source_label = translate("be.an.tsrc.mixed", lang)
     elif thermal_estimated:
-        thermal_source_label = "Becsült (régi mintákból, COP-pal)"
+        thermal_source_label = translate("be.an.tsrc.est", lang)
     elif gas_meter_used and measured_hours > 0.05:
-        thermal_source_label = "Mért / számolt fűtési hő (gázóra + villamos/vízkör)"
+        thermal_source_label = translate("be.an.tsrc.gas", lang)
     elif measured_hours > 0.05:
-        thermal_source_label = "Mért / számolt fűtési hő (hvac_thermal_kw)"
+        thermal_source_label = translate("be.an.tsrc.meas", lang)
     else:
-        thermal_source_label = "Nincs elegendő összefüggő fűtési időszak"
+        thermal_source_label = translate("be.an.tsrc.none", lang)
 
-    gains_note = (
-        "A mért érték a napsütés és a belső hőforrások (emberek, háztartási gépek) hőnyereségét nem tartalmazza, "
-        "ezért napsütéses vagy aktív napokon kisebb lehet a tényleges épület-hőveszteségnél."
-    )
+    gains_note = translate("be.an.gains_note", lang)
 
     self_sufficiency_avg_pct = None
     if tot_house_cons_kwh > 0.1:
@@ -900,27 +895,24 @@ def _build_recommendations(
     pv_kwp: float,
     economics: Dict[str, Any],
     investments_map: Dict[str, Dict[str, Any]],
+    lang: str = "hu",
 ) -> List[Dict[str, Any]]:
     recs: List[Dict[str, Any]] = []
     blended_price = safe_float(economics.get("blended_ft_per_kwh")) or 19.0
     wood_price = safe_float(economics.get("wood_ft_per_kwh")) or blended_price
+    sep_k = " " if str(lang).lower().startswith("hu") else ","
+    fmt_i = lambda n: f"{int(round(n)):,}".replace(",", sep_k)
 
     if not sampling.get("min_24h_met"):
         recs.append({
             "rec_key": "sampling_24h",
             "investable": False,
             "priority": "medium",
-            "category": "Mintavételi Időablak (Min. 24 óra)",
-            "title": f"Még {sampling.get('hours_remaining_24h', 24)} óra folyamatos mintavétel szükséges a mérvadó bázishoz",
-            "problem": (
-                f"Jelenleg {sampling.get('hours_sampled', 0)} órányi mintavétel áll rendelkezésre a minimum 24,0 órából "
-                f"({sampling.get('progress_24h_pct', 0)}%). A rövid időablakban egyetlen felfűtési vagy szellőztetési ciklus is eltolhatja a mért hőveszteséget."
-            ),
-            "action": (
-                "Hagyd futni a háttér-mintavételezőt legalább 24 órán át (hideg és enyhe napokon is), "
-                "majd az Újraszámítás gombbal frissítsd a kalibrált épületfizikai bázist."
-            ),
-            "saving_label": "Megbízható, tranziens-mentes napi és szezonális bázis",
+            "category": translate("be.an.rec.s24.cat", lang),
+            "title": translate("be.an.rec.s24.title", lang, rem=sampling.get("hours_remaining_24h", 24)),
+            "problem": translate("be.an.rec.s24.prob", lang, hrs=sampling.get("hours_sampled", 0), pct=sampling.get("progress_24h_pct", 0)),
+            "action": translate("be.an.rec.s24.act", lang),
+            "saving_label": translate("be.an.rec.s24.save", lang),
             "saved_kwh_y": 0,
             "annual_saving_ft": 0,
             "impact_score": 95,
@@ -931,11 +923,11 @@ def _build_recommendations(
             "rec_key": "missing_area",
             "investable": False,
             "priority": "high",
-            "category": "Adatminőség",
-            "title": "Helyiségek alapterületének rögzítése szükséges",
-            "problem": "Jelenleg nincs rögzített fűtött alapterület (m²), így a fajlagos mutatók csak becsült értékek.",
-            "action": "A Beállítások → Épület & Helyiségek fülön add meg a szobák alapterületét és belmagasságát.",
-            "saving_label": "Pontos m²-alapú energetikai besorolás",
+            "category": translate("be.an.rec.area.cat", lang),
+            "title": translate("be.an.rec.area.title", lang),
+            "problem": translate("be.an.rec.area.prob", lang),
+            "action": translate("be.an.rec.area.act", lang),
+            "saving_label": translate("be.an.rec.area.save", lang),
             "saved_kwh_y": 0,
             "annual_saving_ft": 0,
             "impact_score": 100,
@@ -967,18 +959,11 @@ def _build_recommendations(
             "rec_key": "facade",
             "investable": True,
             "priority": "high" if is_poor else "medium",
-            "category": "Épületburok • Homlokzat",
-            "title": f"Külső falazat hőszigetelésének javítása (jelenlegi U = {u_wall:.2f} W/m²K)",
-            "problem": (
-                f"A falazat hőátbocsátási tényezője meghaladja a {U_TARGETS['wall']:.2f} W/m²K KNE követelményt, "
-                f"és a teljes épület-hőveszteség {wall_share}%-át ({round(h_wall_part, 1)} W/K) adja. "
-                "A hidegebb belső falfelület rontja a hőérzetet, ezért magasabb levegőhőmérsékletet igényel ugyanaz a komfort."
-            ),
-            "action": (
-                "15–20 cm grafitos EPS vagy páraáteresztő kőzetgyapot homlokzati rendszer (a sarkoknál, koszorúnál és ablak-káváknál "
-                "folyamatos hőhídmentes zárással) jelentősen növeli a falak belső hőtároló képességét is."
-            ),
-            "saving_label": f"~{saved_wk} W/K csökkenés • ~{int(saved_kwh_y):,} kWh/év fűtési megtakarítás".replace(",", " "),
+            "category": translate("be.roi.cat.facade.cat", lang),
+            "title": translate("be.an.rec.facade.title", lang, u=f"{u_wall:.2f}"),
+            "problem": translate("be.an.rec.facade.prob", lang, target=f"{U_TARGETS['wall']:.2f}", share=wall_share, hwk=round(h_wall_part, 1)),
+            "action": translate("be.an.rec.facade.act", lang),
+            "saving_label": translate("be.an.rec.facade.save", lang, wk=saved_wk, kwh=fmt_i(saved_kwh_y)),
             "saved_kwh_y": saved_kwh_y,
             "impact_score": min(98, int((76 if is_poor else 58) + saved_kwh_y / 180)),
         }, investments_map, blended_price))
@@ -996,17 +981,11 @@ def _build_recommendations(
             "rec_key": "roof",
             "investable": True,
             "priority": "high" if is_poor else "medium",
-            "category": "Épületburok • Zárófödém (Javítható)",
-            "title": f"Zárófödém hőszigetelésének kiegészítése (U = {u_roof:.2f} W/m²K, {roof_share}% veszteség)",
-            "problem": (
-                f"A födém U-értéke ({u_roof:.2f} W/m²K) a {U_TARGETS['roof']:.2f} W/m²K KNE határ felett áll, "
-                f"és a nagy felület + a felfelé szálló meleg levegő miatt a teljes hőveszteség {roof_share}%-át ({round(h_roof_part, 1)} W/K) teszi ki."
-            ),
-            "action": (
-                f"Keresztirányú (hézagátfedő) +{extra_cm} kőzetgyapot, üveggyapot vagy fújt cellulóz terítése a padlásfödémre "
-                "(cél: U ≤ 0,12 W/m²K), valamint a padlásfeljáró légtömör, szigetelt zárása. Általában ez a leggyorsabban megtérülő beavatkozás."
-            ),
-            "saving_label": f"~{saved_wk} W/K csökkenés • ~{int(saved_kwh_y):,} kWh/év megtakarítás (U ≈ {target_goal:.2f})".replace(",", " "),
+            "category": translate("be.an.rec.roof.cat", lang),
+            "title": translate("be.an.rec.roof.title", lang, u=f"{u_roof:.2f}", share=roof_share),
+            "problem": translate("be.an.rec.roof.prob", lang, u=f"{u_roof:.2f}", target=f"{U_TARGETS['roof']:.2f}", share=roof_share, hwk=round(h_roof_part, 1)),
+            "action": translate("be.an.rec.roof.act", lang, cm=extra_cm),
+            "saving_label": translate("be.an.rec.roof.save", lang, wk=saved_wk, kwh=fmt_i(saved_kwh_y), goal=f"{target_goal:.2f}"),
             "saved_kwh_y": saved_kwh_y,
             "impact_score": min(96, int((75 if is_poor else 64) + saved_kwh_y / 160)),
         }, investments_map, blended_price))
@@ -1029,49 +1008,30 @@ def _build_recommendations(
         saved_kwh_y = round((saved_wk * SEASONAL_HEATING_DEGREE_DAYS * 24.0) / 1000.0, 0)
         tot_fp_wk = h_floor_part + h_plinth
         fp_share = round((tot_fp_wk / h_effective_wk) * 100.0, 1) if h_effective_wk > 0 else 0.0
-        u_txt = f"U = {u_floor:.2f} W/m²K vs. ≤ {U_TARGETS['floor']:.2f} cél" if u_floor is not None else "magas lábazati hőhíd"
+        u_txt = f"U = {u_floor:.2f} / ≤ {U_TARGETS['floor']:.2f} W/m²K" if u_floor is not None else "plinth"
 
         if floor_needs_fix and plinth_needs_fix:
-            title = f"Padló- és lábazati hőszigetelés javítása ({u_txt}, {round(tot_fp_wk, 1)} W/K)"
-            problem = (
-                f"A padló ({u_txt}, jelenleg {floor_ins_cm:g} cm szigetelés) és a lábazat "
-                f"({plinth_ins_cm:g} cm, hőhíd: {round(h_plinth, 1)} W/K) együtt {round(tot_fp_wk, 1)} W/K ({fp_share}%) "
-                "folyamatos hőelvonást okoz a talaj és a fűtetlen alsó terek felé. Ez hideg padlófelületet eredményez, ami alulról hűti a helyiségeket."
-            )
-            action = (
-                "10–12 cm zártcellás XPS lábazati hőszigetelés legalább 50–60 cm-rel a padlószint alá engedve, "
-                "illetve fűtetlen pince/kazánház felett 10–15 cm mennyezeti EPS/kőzetgyapot szigetelés ragasztása (bontás nélkül is kivitelezhető)."
-            )
+            title = translate("be.an.rec.fp.title_both", lang, utxt=u_txt, hwk=round(tot_fp_wk, 1))
+            problem = translate("be.an.rec.fp.prob_both", lang, utxt=u_txt, fcm=f"{floor_ins_cm:g}", pcm=f"{plinth_ins_cm:g}", phwk=round(h_plinth, 1), hwk=round(tot_fp_wk, 1), share=fp_share)
+            action = translate("be.an.rec.fp.act_both", lang)
         elif plinth_needs_fix:
-            title = f"Lábazati hőhíd szigetelése ({round(h_plinth, 1)} W/K, jelenleg {plinth_ins_cm:g} cm)"
-            problem = (
-                f"A padló U-értéke már megfelelő, de a lábazati hőhíd ({round(h_plinth, 1)} W/K) "
-                "továbbra is számottevő hőelvonást okoz a külső falak tövénél és a padlószéleken."
-            )
-            action = (
-                "8–12 cm zártcellás XPS lábazati hőszigetelés legalább 50–60 cm-rel a padlószint alá engedve "
-                "jelentősen csökkenti a fal–padló csomópont lehűlését."
-            )
+            title = translate("be.an.rec.fp.title_plinth", lang, phwk=round(h_plinth, 1), pcm=f"{plinth_ins_cm:g}")
+            problem = translate("be.an.rec.fp.prob_plinth", lang, phwk=round(h_plinth, 1))
+            action = translate("be.an.rec.fp.act_plinth", lang)
         else:
-            title = f"Padló / pincefödém hőszigetelésének javítása ({u_txt}, {round(h_floor_part, 1)} W/K)"
-            problem = (
-                f"A lábazati szigetelés ({plinth_ins_cm:g} cm, hőhíd: {round(h_plinth, 1)} W/K) már alacsony szinten tartja a peremveszteséget, "
-                f"de a padlószerkezet ({u_txt}, jelenleg {floor_ins_cm:g} cm) még {round(h_floor_part, 1)} W/K veszteséget jelent."
-            )
-            action = (
-                "Fűtetlen pince/kazánház mennyezetére 10–15 cm EPS vagy kőzetgyapot szigetelés ragasztása "
-                "(bontás nélkül kivitelezhető), padlófelújításkor pedig legalább 10–12 cm lépésálló EPS/PIR beépítése."
-            )
+            title = translate("be.an.rec.fp.title_floor", lang, utxt=u_txt, fhwk=round(h_floor_part, 1))
+            problem = translate("be.an.rec.fp.prob_floor", lang, pcm=f"{plinth_ins_cm:g}", phwk=round(h_plinth, 1), utxt=u_txt, fcm=f"{floor_ins_cm:g}", fhwk=round(h_floor_part, 1))
+            action = translate("be.an.rec.fp.act_floor", lang)
 
         recs.append(attach_roi_to_rec({
             "rec_key": "floor_plinth",
             "investable": True,
             "priority": "high" if is_poor else "medium",
-            "category": "Épületburok • Padló & Lábazat",
+            "category": translate("be.roi.cat.floor_plinth.cat", lang),
             "title": title,
             "problem": problem,
             "action": action,
-            "saving_label": f"~{saved_wk} W/K csökkenés • ~{int(saved_kwh_y):,} kWh/év megtakarítás + jobb padlókomfort".replace(",", " "),
+            "saving_label": translate("be.an.rec.fp.save", lang, wk=saved_wk, kwh=fmt_i(saved_kwh_y)),
             "saved_kwh_y": saved_kwh_y,
             "impact_score": min(93, int((76 if is_poor else 58) + saved_kwh_y / 170)),
         }, investments_map, blended_price))
@@ -1104,23 +1064,16 @@ def _build_recommendations(
         tot_saved_wk = round(max(0.2, tot_saved_wk), 1)
         saved_kwh_y = round((tot_saved_wk * SEASONAL_HEATING_DEGREE_DAYS * 24.0) / 1000.0, 0)
         is_very_poor = max_u >= 2.2
+        win_share_all = round((h_win / h_effective_wk) * 100.0, 1) if h_effective_wk > 0 else 0
         recs.append(attach_roi_to_rec({
             "rec_key": "windows",
             "investable": True,
             "priority": "high" if is_very_poor else "medium",
-            "category": "Nyílászárók • Helyiség diagnosztika",
-            "title": f"Gyengébb szigetelésű nyílászárók javítása / cseréje ({room_list_str})",
-            "problem": (
-                f"Bár az egész házra vetített ablakveszteség aránya mérsékelt ({round((h_win / h_effective_wk) * 100.0, 1) if h_effective_wk > 0 else 0}%), "
-                f"egyes helyiségekben a nyílászárók a KNE referencia határ felett veszítenek hőt: "
-                + "; ".join(detail_bits)
-                + ". Ezek lokális hideg-leáramlást, huzatérzetet és párásodást okoznak."
-            ),
-            "action": (
-                "Rövid távon EPDM gumitömítés-csere, vasalat- és záródási erő beszabályozása, valamint belső/külső kávák szigetelése; "
-                "tartós megoldásként 3 rétegű melegperemes üvegezésre (Ug ≤ 0,6 / Uw ≤ 0,9 W/m²K) vagy hőszigetelt nyílászáróra érdemes váltani."
-            ),
-            "saving_label": f"~{tot_saved_wk} W/K csökkenés • ~{int(saved_kwh_y):,} kWh/év + huzatmentes komfort".replace(",", " "),
+            "category": translate("be.roi.cat.windows.cat", lang),
+            "title": translate("be.an.rec.win.title", lang, rooms=room_list_str),
+            "problem": translate("be.an.rec.win.prob", lang, share=win_share_all, details="; ".join(detail_bits)),
+            "action": translate("be.an.rec.win.act", lang),
+            "saving_label": translate("be.an.rec.win.save", lang, wk=tot_saved_wk, kwh=fmt_i(saved_kwh_y)),
             "saved_kwh_y": saved_kwh_y,
             "impact_score": min(88, int((74 if is_very_poor else 63) + saved_kwh_y / 140)),
         }, investments_map, blended_price))
@@ -1134,11 +1087,11 @@ def _build_recommendations(
             "rec_key": "windows_share",
             "investable": True,
             "priority": "high" if win_share_pct >= 28 else "medium",
-            "category": "Nyílászárók • Összfelület",
-            "title": f"Nyílászárók hőveszteség-aránya magas ({int(win_share_pct)}%, {round(h_win, 1)} W/K)",
-            "problem": "Az épület teljes hőveszteségének jelentős része az üvegfelületeken és tokokon távozik.",
-            "action": "3 rétegű melegperemes üvegezés (Ug ≤ 0,6 W/m²K), hőszigetelt redőnytok-lezárás és külső árnyékolás (éjszakai hőmegtartáshoz).",
-            "saving_label": f"~{saved_wk} W/K csökkenés • ~{int(saved_kwh_y):,} kWh/év megtakarítás".replace(",", " "),
+            "category": translate("be.roi.cat.windows_share.cat", lang),
+            "title": translate("be.an.rec.win_sh.title", lang, pct=int(win_share_pct), hwk=round(h_win, 1)),
+            "problem": translate("be.an.rec.win_sh.prob", lang),
+            "action": translate("be.an.rec.win_sh.act", lang),
+            "saving_label": translate("be.an.rec.win_sh.save", lang, wk=saved_wk, kwh=fmt_i(saved_kwh_y)),
             "saved_kwh_y": saved_kwh_y,
             "impact_score": min(90, int(52 + saved_kwh_y / 140)),
         }, investments_map, blended_price))
@@ -1152,17 +1105,11 @@ def _build_recommendations(
             "rec_key": "ventilation",
             "investable": True,
             "priority": "medium" if vent_pct >= 24.0 else "low",
-            "category": "Szellőztetés & Légzárás",
-            "title": f"Szellőztetési hőveszteség mérséklése ({vent_pct}%, {round(h_vent, 1)} W/K)",
-            "problem": (
-                f"A filtráció és a szellőztetés {round(h_vent, 1)} W/K ({vent_pct}%) hőveszteséget jelent. "
-                "A hosszan bukóra nyitott ablak lehűti a falkávákat és a bútorokat, ami után a fűtésnek többletenergiával kell visszafűtenie."
-            ),
-            "action": (
-                "Bukó helyett napi 3–4× 3–5 perces intenzív kereszthuzatos szellőztetés (nyitásérzékelőhöz kötött fűtés-szüneteltetéssel), "
-                "hosszabb távon egyhelyiséges vagy központi hővisszanyerős szellőztető (HRV, 75–85% hatásfok)."
-            ),
-            "saving_label": f"Akár {saved_wk} W/K csökkenés • ~{int(saved_kwh_y):,} kWh/év megtakarítás".replace(",", " "),
+            "category": translate("be.roi.cat.ventilation.cat", lang),
+            "title": translate("be.an.rec.vent.title", lang, pct=vent_pct, hwk=round(h_vent, 1)),
+            "problem": translate("be.an.rec.vent.prob", lang, hwk=round(h_vent, 1), pct=vent_pct),
+            "action": translate("be.an.rec.vent.act", lang),
+            "saving_label": translate("be.an.rec.vent.save", lang, wk=saved_wk, kwh=fmt_i(saved_kwh_y)),
             "saved_kwh_y": saved_kwh_y,
             "impact_score": 66 if vent_pct >= 24.0 else 54,
         }, investments_map, blended_price))
@@ -1188,19 +1135,11 @@ def _build_recommendations(
             "rec_key": "pump_tuning",
             "investable": True,
             "priority": "medium",
-            "category": "Gépészet • Puffer Vezérlés",
-            "title": f"Pufferszivattyú indítási küszöb ({pump_start_c:.0f} °C) és rétegződés finomhangolása",
-            "problem": (
-                f"A pufferszivattyú jelenleg {pump_start_c:.0f} °C-nál indul, míg a fancoilok aktív visszatérő retesze {min_return_c:.0f} °C "
-                f"(különbség: {margin_k:.1f} K). Alacsony indítási küszöbnél a szivattyú hosszú ideig csak langyos vizet forgat: "
-                "villamos energiát fogyaszt, összekeveri a puffer rétegződését, miközben a fancoilok még nem tudnak aktív fokozatba lépni."
-            ),
-            "action": (
-                f"Fűtési csúcsidőben érdemes a szivattyú-indítási küszöböt {int(suggested_up)}–{int(suggested_up + 2)} °C közé emelni "
-                "(a visszatérő retesz felett 7–9 K tartalékkal) a tisztább rétegződésért és kevesebb üresjáratért. "
-                "Átmeneti, enyhe napokon viszont a jelenlegi ~34 °C-os küszöb segít kinyerni a puffer maradékhőjét."
-            ),
-            "saving_label": "4–8% jobb puffer-rétegződés • kevesebb üresjárati szivattyúüzem",
+            "category": translate("be.roi.cat.pump_tuning.cat", lang),
+            "title": translate("be.an.rec.pump.title", lang, start=f"{pump_start_c:.0f}"),
+            "problem": translate("be.an.rec.pump.prob", lang, start=f"{pump_start_c:.0f}", ret=f"{min_return_c:.0f}", margin=f"{margin_k:.1f}"),
+            "action": translate("be.an.rec.pump.act", lang, s1=int(suggested_up), s2=int(suggested_up + 2)),
+            "saving_label": translate("be.an.rec.pump.save", lang),
             "saved_kwh_y": est_pump_saved_kwh,
             "impact_score": 68,
         }, investments_map, wood_price))
@@ -1218,50 +1157,31 @@ def _build_recommendations(
 
         if avg_water_dt is not None:
             if avg_water_dt < 4.0:
-                dt_diag = f"A mért aktív előremenő–visszatérő ΔT alacsony ({avg_water_dt:.1f} K), ami túl nagy térfogatáramra utal."
-                flow_action = (
-                    "Csökkentsd az osztó-gyűjtőn az áramlást körönként ~0,5–1,0 L/perccel (vagy válts alacsonyabb szivattyúfokozatra), "
-                    "hogy a ΔT az optimális 5–8 K sávba kerüljön: így kíméled a puffer rétegződését és csökken a szivattyú áramfelvétele."
-                )
+                dt_diag = translate("be.an.rec.man.dt_low", lang, dt=f"{avg_water_dt:.1f}")
+                flow_action = translate("be.an.rec.man.act_low", lang)
             elif avg_water_dt > 10.0:
-                dt_diag = f"A mért aktív előremenő–visszatérő ΔT magas ({avg_water_dt:.1f} K), ami szűk vagy fojtott térfogatáramra utal."
-                flow_action = (
-                    "Nyiss rá az osztó-gyűjtőn +0,5–1,0 L/perccel a legnagyobb hőigényű körökön, hogy a ΔT 6–8 K közé csökkenjen: "
-                    "ezzel nő a hőleadók közepes vízhőmérséklete és alacsonyabb pufferhőfokon is kifűthetők a szobák."
-                )
+                dt_diag = translate("be.an.rec.man.dt_high", lang, dt=f"{avg_water_dt:.1f}")
+                flow_action = translate("be.an.rec.man.act_high", lang)
             else:
-                dt_diag = f"A mért aktív előremenő–visszatérő ΔT jó tartományban van ({avg_water_dt:.1f} K)."
-                flow_action = "Az egyes helyiségek eltérő hőveszteségéhez hangold finomra a köröket: "
+                dt_diag = translate("be.an.rec.man.dt_ok", lang, dt=f"{avg_water_dt:.1f}")
+                flow_action = translate("be.an.rec.man.act_ok", lang)
         else:
-            dt_diag = (
-                f"Jelenlegi beállított térfogatáram: {tot_flow_lpm:.1f} L/perc ({max(1, circ_cnt)} kör). "
-                "Az egyforma körönkénti áramlás túlmelegítheti a kisebb veszteségű szobákat, míg a nagyobb hőigényűek lemaradnak."
-            )
-            flow_action = "Hidraulikai beszabályozással oszd el a térfogatáramot a szobák valós hőigénye szerint: "
+            dt_diag = translate("be.an.rec.man.dt_none", lang, flow=f"{tot_flow_lpm:.1f}", cnt=max(1, circ_cnt))
+            flow_action = translate("be.an.rec.man.act_none", lang)
 
         if top_room and low_room and top_room["room_id"] != low_room["room_id"]:
-            flow_action += (
-                f"a legnagyobb fajlagos veszteségű helyiség ({top_room['name']}, {top_room['specific_wk_m2']} W/m²K) körén "
-                f"adj nagyobb átfolyást (+0,5–1 L/perc), míg az alacsonyabb igényű körökön ({low_room['name']}, {low_room['specific_wk_m2']} W/m²K) "
-                "fojts vissza 0,5 L/perccel."
-            )
-
-        if has_manifold and water_emitters_count > 0 and manifold_links_count < water_emitters_count:
-            flow_action += (
-                f" (Tipp: a Beállítások → Helyiségek fülön rendeld hozzá a vízoldali hőleadókat a pontos osztó-gyűjtő körökhöz — "
-                f"jelenleg {manifold_links_count}/{water_emitters_count} rögzítve.)"
-            )
+            flow_action += translate("be.an.rec.man.act_rooms", lang, top=top_room["name"], topSpec=top_room["specific_wk_m2"], low=low_room["name"], lowSpec=low_room["specific_wk_m2"])
 
         est_hyd_saved_kwh = round(annual_net_heat_kwh * 0.03, 0)
         recs.append(attach_roi_to_rec({
             "rec_key": "manifold_balance",
             "investable": True,
             "priority": "medium" if (avg_water_dt is not None and (avg_water_dt < 4.0 or avg_water_dt > 10.0)) else "low",
-            "category": "Gépészet • Osztó-gyűjtő & Hidraulika",
-            "title": f"Osztó-gyűjtő áramlás ({tot_flow_lpm:.1f} L/perc) és körök hidraulikai beszabályozása",
+            "category": translate("be.roi.cat.manifold_balance.cat", lang),
+            "title": translate("be.an.rec.man.title", lang, flow=f"{tot_flow_lpm:.1f}"),
             "problem": dt_diag,
             "action": flow_action,
-            "saving_label": "Egyenletesebb szobahőmérséklet • optimális 5–8 K ΔT és rétegződés",
+            "saving_label": translate("be.an.rec.man.save", lang),
             "saved_kwh_y": est_hyd_saved_kwh,
             "impact_score": 65 if (avg_water_dt is not None and (avg_water_dt < 4.0 or avg_water_dt > 10.0)) else 56,
         }, investments_map, blended_price))
@@ -1274,17 +1194,11 @@ def _build_recommendations(
             "rec_key": "buffer_insulation",
             "investable": True,
             "priority": "medium" if is_high_loss else "low",
-            "category": "Gépészet • Puffertartály",
-            "title": f"Puffertartály ({int(buf_vol)} L) hőszigetelésének megerősítése ({round(buf_standby_wk, 2)} W/K)",
-            "problem": (
-                f"A tartály készenléti hővesztesége ({round(buf_standby_wk, 2)} W/K) jelentősen meghaladja a korszerű 2,0–2,2 W/K értéket. "
-                "A hő legnagyobb része a tartály tetején, a szigeteletlen csonkokon, csőcsatlakozásokon és gravitációs mikro-cirkuláción távozik."
-            ),
-            "action": (
-                "Kiegészítő 10 cm kőzetgyapot/PUR köpeny (különösen a felső kupolán), a csőcsonkok hőszifonos / héjszigeteléses burkolása, "
-                "és rugós visszacsapó szelep ellenőrzése a gravitációs visszahűlés megállítására."
-            ),
-            "saving_label": f"~{int(extra_standby_kwh):,} kWh/fűtési szezon megtakarítás".replace(",", " "),
+            "category": translate("be.roi.cat.buffer_insulation.cat", lang),
+            "title": translate("be.an.rec.buf.title", lang, vol=int(buf_vol), wk=round(buf_standby_wk, 2)),
+            "problem": translate("be.an.rec.buf.prob", lang, wk=round(buf_standby_wk, 2)),
+            "action": translate("be.an.rec.buf.act", lang),
+            "saving_label": translate("be.an.rec.buf.save", lang, kwh=fmt_i(extra_standby_kwh)),
             "saved_kwh_y": extra_standby_kwh,
             "impact_score": 69 if is_high_loss else 55,
         }, investments_map, wood_price))
@@ -1305,39 +1219,27 @@ def _build_recommendations(
             "rec_key": "pv_ac_synergy",
             "investable": True,
             "priority": "medium",
-            "category": "PV + Klíma/Hőszivattyú Szinergia",
-            "title": f"Napelemes többlettermelés ({pv_kwp:.1f} kWp) célzott fűtési hasznosítása",
-            "problem": (
-                f"Napos átmeneti és téli napokon a napelemes többlet olcsóbban tárolható az épület hőtároló tömegében "
-                f"(τ = {round(tau_h, 1)} óra) a klímákkal (COP ~3–4), mint hálózatra visszatáplálva."
-            ),
-            "action": (
-                "HA automatizmussal indítsd el a klímás rásegítést (+1,0–1,5 °C előfűtés) napközben, amikor a PV termelés meghaladja "
-                "a ház terhelését és az akkumulátor töltöttsége magas — így este kevesebb kazán- vagy gázüzem szükséges."
-            ),
-            "saving_label": f"~{int(shiftable_heat_kwh):,} kWh/év tüzelőanyag-kiváltás napos téli/átmeneti napokon".replace(",", " "),
+            "category": translate("be.roi.cat.pv_ac_synergy.cat", lang),
+            "title": translate("be.an.rec.pv.title", lang, kwp=f"{pv_kwp:.1f}"),
+            "problem": translate("be.an.rec.pv.prob", lang, tau=round(tau_h, 1)),
+            "action": translate("be.an.rec.pv.act", lang),
+            "saving_label": translate("be.an.rec.pv.save", lang, kwh=fmt_i(shiftable_heat_kwh)),
             "saved_kwh_y": shiftable_heat_kwh,
             "impact_score": 74,
         }, investments_map, max(1.0, displaced_fuel_price - 2.0)))
 
     # 11. Empirikus telemetria diagnosztika (hiányos mérés + eltérés kiértékelése)
     if sampling.get("measurement_incomplete"):
-        reasons_txt = "; ".join(sampling.get("measurement_incomplete_reasons") or ["nem mért hőtermelő"])
+        reasons_txt = "; ".join(sampling.get("measurement_incomplete_reasons") or ["unmetered"])
         recs.append({
             "rec_key": "measurement_incomplete",
             "investable": False,
             "priority": "medium",
-            "category": "Telemetria • Hiányos hőmérés",
-            "title": "A mért hőveszteség (W/K) hiányos hőmérés miatt nincs beépítve",
-            "problem": (
-                f"A rendszerben nem minden fűtési hőforrás mérhető közvetlenül ({reasons_txt}). "
-                "Emiatt a mért W/K érték mesterségesen alacsony lenne, ezért az elemzés kizárólag az épületfizikai modellel számol."
-            ),
-            "action": (
-                "Vízoldali kazánhoz rendelj előremenő és visszatérő hőmérőt, gázkazánhoz gázóraállás (gas_meter) entitást (HA Entitások), "
-                "helyi hőtermelőkhöz pedig párosíts fogyasztásmérőt vagy termosztát/kapcsoló entitást."
-            ),
-            "saving_label": "Torzításmentes épületfizikai alapbázis megőrzése",
+            "category": translate("be.an.rec.inc.cat", lang),
+            "title": translate("be.an.rec.inc.title", lang),
+            "problem": translate("be.an.rec.inc.prob", lang, reasons=reasons_txt),
+            "action": translate("be.an.rec.inc.act", lang),
+            "saving_label": translate("be.an.rec.inc.save", lang),
             "saved_kwh_y": 0,
             "annual_saving_ft": 0,
             "impact_score": 86,
@@ -1345,23 +1247,17 @@ def _build_recommendations(
 
     dev = sampling.get("model_deviation_pct")
     if (not sampling.get("measurement_incomplete")) and sampling.get("min_24h_met") and dev is not None and abs(dev) >= 15.0:
-        est_note = " (régi mintákból becsült COP-pal)" if sampling.get("thermal_estimated") else ""
+        est_note = translate("be.an.conf.high_est", lang) if sampling.get("thermal_estimated") else ""
         if dev > 0:
             recs.append({
                 "rec_key": "telemetry_deviation",
                 "investable": False,
                 "priority": "high",
-                "category": "24h+ Telemetria Diagnosztika",
-                "title": f"A mért hőveszteség {dev}%-kal magasabb a számított modellnél{est_note}",
-                "problem": (
-                    f"A {sampling['empirical_hours']} órányi összefüggő fűtési időszak alapján a mért hőveszteség ({sampling['measured_h_wk']} W/K) "
-                    "meghaladja az elméleti épületfizikai modellt. Ez rejtett hőhídra, fokozott filtrációra vagy nem mért melléktér-hőelvonásra utal."
-                ),
-                "action": (
-                    "Ellenőrizd a padlásfeljárót, a nyílászárók légzárását, a csővezetékek szigetelését a fűtetlen terekben, "
-                    "és hideg reggelen hőkamerával vagy infra-hőmérővel mérd meg a falfelületek sarkait."
-                ),
-                "saving_label": "Összefüggő fűtési időszakra kalibrált diagnosztika",
+                "category": translate("be.an.rec.dev_hi.cat", lang),
+                "title": translate("be.an.rec.dev_hi.title", lang, dev=dev, est=est_note),
+                "problem": translate("be.an.rec.dev_hi.prob", lang, hrs=sampling["empirical_hours"], meas=sampling["measured_h_wk"]),
+                "action": translate("be.an.rec.dev_hi.act", lang),
+                "saving_label": translate("be.an.rec.dev_hi.save", lang),
                 "saved_kwh_y": 0,
                 "annual_saving_ft": 0,
                 "impact_score": 92,
@@ -1371,18 +1267,11 @@ def _build_recommendations(
                 "rec_key": "telemetry_gains_info",
                 "investable": False,
                 "priority": "low",
-                "category": "Telemetria • Napsütés & Belső hőnyereség",
-                "title": f"A mért hőveszteség {abs(dev)}%-kal alacsonyabb a modellnél{est_note}",
-                "problem": (
-                    f"A {sampling['empirical_hours']} órányi összefüggő időszak alapján mért érték ({sampling['measured_h_wk']} W/K) "
-                    "alacsonyabb az elméleti modellnél. A mért hőmérleg nem tartalmazza a napsütés és a belső hőforrások "
-                    "(emberek, háztartási gépek, főzés) hőnyereségét, illetve a klíma valós COP-ja eltérhet a becsülttől."
-                ),
-                "action": (
-                    "Borult, hidegebb 7+ napos időszak után vesd össze újra a mért és a számított értéket; "
-                    "ha tartósan alacsonyabb marad, a tényleges szigetelés vagy légzárás jobb lehet a megadottnál."
-                ),
-                "saving_label": "Napsütés és belső hőnyereség figyelembevétele az összevetésnél",
+                "category": translate("be.an.rec.dev_lo.cat", lang),
+                "title": translate("be.an.rec.dev_lo.title", lang, dev=abs(dev), est=est_note),
+                "problem": translate("be.an.rec.dev_lo.prob", lang, hrs=sampling["empirical_hours"], meas=sampling["measured_h_wk"]),
+                "action": translate("be.an.rec.dev_lo.act", lang),
+                "saving_label": translate("be.an.rec.dev_lo.save", lang),
                 "saved_kwh_y": 0,
                 "annual_saving_ft": 0,
                 "impact_score": 45,
@@ -1393,7 +1282,8 @@ def _build_recommendations(
 
 
 @router.get("/analysis")
-def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
+def get_building_energy_analysis(recalc: bool = True, lang: Optional[str] = None) -> Dict[str, Any]:
+    lang = lang or get_current_lang()
     conn = get_db()
     try:
         ensure_calibration_tables(conn)
@@ -1456,6 +1346,7 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
             thermal_mass_kwh_k,
             generators=generators,
             roi_cfg=roi_cfg,
+            lang=lang,
         )
         solar_cfg = static.get("solar") or {}
         pv_kwp = _resolve_pv_kwp(solar_cfg, conn)
@@ -1523,6 +1414,7 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         telemetry_mix=telemetry_mix,
         has_gas=has_gas,
         energy_cost_cfg=energy_cost_cfg,
+        lang=lang,
     )
 
     bat_cap_kwh = (
@@ -1536,8 +1428,8 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
     specific_primary_kwh_m2y = round((heating_primary_kwh / area_safe) + dhw_and_aux_primary_kwh_m2y, 1) if heated_area_m2 > 0 else 0.0
     envelope_only_kwh_m2y = round((net_annual_heat_kwh * 0.95 / area_safe) + 22.0, 1) if heated_area_m2 > 0 else 0.0
 
-    overall_rating = _classify_energy_rating(specific_primary_kwh_m2y)
-    envelope_rating = _classify_energy_rating(envelope_only_kwh_m2y)
+    overall_rating = _classify_energy_rating(specific_primary_kwh_m2y, lang=lang)
+    envelope_rating = _classify_energy_rating(envelope_only_kwh_m2y, lang=lang)
 
     u_wall = safe_float(sys_cal.get("u_wall_wm2k"))
     u_roof = safe_float(sys_cal.get("u_roof_wm2k"))
@@ -1596,18 +1488,18 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
             "share_pct": share_pct,
         }
 
-    wall_row = _audit_row("Külső falazat", u_wall, U_TARGETS["wall"], round(h_wall_part, 1))
+    wall_row = _audit_row(translate("be.an.audit.wall", lang), u_wall, U_TARGETS["wall"], round(h_wall_part, 1))
     if h_wall_part <= 0.05 and geometry_mode != "building_auto":
         wall_row["actual_u"] = None
         wall_row["status"] = "good"
 
-    roof_row = _audit_row("Zárófödém / Tető", u_roof, U_TARGETS["roof"], round(h_roof_part, 1))
+    roof_row = _audit_row(translate("be.an.audit.roof", lang), u_roof, U_TARGETS["roof"], round(h_roof_part, 1))
     if h_roof_part <= 0.05 and geometry_mode != "building_auto":
         roof_row["actual_u"] = None
         roof_row["status"] = "good"
 
     floor_plinth_row = _audit_row(
-        "Padló & Lábazat",
+        translate("be.an.audit.floor_plinth", lang),
         u_floor,
         U_TARGETS["floor"],
         round(h_floor_part + h_plinth_wk, 1),
@@ -1640,7 +1532,7 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         roof_row,
         floor_plinth_row,
         {
-            "component": "Nyílászárók (ablakok, ajtók)",
+            "component": translate("be.an.audit.windows", lang),
             "actual_u": avg_win_u,
             "target_u": U_TARGETS["window"],
             "status": win_status,
@@ -1648,7 +1540,7 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
             "share_pct": round((h_windows_wk / h_effective_wk) * 100.0, 1) if h_effective_wk > 0 else 0.0,
         },
         {
-            "component": "Filtráció & Szellőztetés",
+            "component": translate("be.an.audit.vent", lang),
             "actual_u": None,
             "target_u": None,
             "status": "moderate" if (h_effective_wk > 0 and h_vent_wk / h_effective_wk >= 0.22) else "good",
@@ -1680,7 +1572,7 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         ext_wall_est = bool(rc.get("ext_wall_estimated", 1))
         plinth_est = bool(rc.get("plinth_estimated", 1))
 
-        parts = [("Burok", r_op), ("Ablakok", r_win), ("Szellőzés", r_vent)]
+        parts = [(translate("be.an.dom.envelope", lang), r_op), (translate("be.an.dom.windows", lang), r_win), (translate("be.an.dom.vent", lang), r_vent)]
         parts.sort(key=lambda x: x[1], reverse=True)
         dom_reason = parts[0][0] if parts[0][1] > 0 else "—"
 
@@ -1731,6 +1623,7 @@ def get_building_energy_analysis(recalc: bool = True) -> Dict[str, Any]:
         pv_kwp=pv_kwp,
         economics=economics,
         investments_map=investments_map,
+        lang=lang,
     )
 
     return {

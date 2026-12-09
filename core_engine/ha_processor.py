@@ -35,6 +35,7 @@ from web_ui.dashboard.common import (
     safe_float,
 )
 from web_ui.entity_grouping_routes import ensure_entity_grouping_schema
+from web_ui.i18n import translate
 
 _LAST_SNAPSHOT_TS = 0.0
 
@@ -428,7 +429,7 @@ def _auto_record_monthly_ha_readings(
                 now_epoch,
                 round(float(val), 3),
                 unit,
-                f"Automatikus HA havi rögzítés ({due_day}. nap)",
+                translate("ce.proc.auto_reading_note", day=due_day),
                 ts_iso,
             ),
         )
@@ -647,7 +648,7 @@ def detect_unmeasured_heat_sources(
             not cat and any(k in txt for k in ("kandalló", "kandallo", "cserépkályha", "cserepkalyha", "kályha", "kalyha", "fireplace"))
         )
         if is_fireplace:
-            reasons.append(f"Nem mért helyi tüzelőberendezés: {g_name} (nincs közvetlen hőmennyiség-mérés)")
+            reasons.append(translate("ce.proc.unmeas.fireplace", name=g_name))
             continue
 
         is_gas_boiler = (cat == "gas_boiler") or (
@@ -655,9 +656,7 @@ def detect_unmeasured_heat_sources(
         )
         if is_gas_boiler:
             if not (has_water_metering or has_gas_meter):
-                reasons.append(
-                    f"Gázóra (gas_meter) és vízoldali hőmérés (előremenő + visszatérő) is hiányzik a gázkazánhoz: {g_name}"
-                )
+                reasons.append(translate("ce.proc.unmeas.gas", name=g_name))
             continue
 
         is_central_water = (
@@ -669,7 +668,7 @@ def detect_unmeasured_heat_sources(
             )
         )
         if is_central_water and not has_water_metering:
-            reasons.append(f"Vízoldali hőmérés (előremenő + visszatérő szenzor) hiányzik a hőtermelőhöz: {g_name}")
+            reasons.append(translate("ce.proc.unmeas.water", name=g_name))
 
     linked_rg_ids = {
         int(m["target_id"])
@@ -716,7 +715,7 @@ def detect_unmeasured_heat_sources(
         if not has_room_ent:
             g_name = str(g.get("name") or f"Hőtermelő #{gid}")
             room_suffix = f" ({r_name})" if r_name else ""
-            reasons.append(f"HA entitás nélküli helyi hőtermelő: {g_name}{room_suffix}")
+            reasons.append(translate("ce.proc.unmeas.local", name=g_name, room=room_suffix))
 
     unique_reasons = list(dict.fromkeys(reasons))
     return bool(unique_reasons), unique_reasons
@@ -1979,7 +1978,7 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                 "has_power_meter": gen_has_meter,
                 "measured_entity_ids": gen_meter_eids,
                 "source": "measured_sensor" if gen_has_meter else "idle",
-                "source_label": "Valós HA mérő" if gen_has_meter else "Áll",
+                "source_label": translate("ce.phys.gen.meter") if gen_has_meter else translate("ce.phys.fan.idle"),
                 "calc_mode": "fixed_nominal" if gen_kind == "electric" else "scop_house_cap",
                 "active_level": None,
                 "detected_level": detected_level,
@@ -2293,7 +2292,7 @@ def process_live_telemetry(persist: bool = True) -> Dict[str, Any]:
                     "name": f"{item['group_name']}: {item['friendly_name']}" if item.get("group_name") else item["friendly_name"],
                     "role": role_key,
                     "icon": icon,
-                    "state": "Nyitva",
+                    "state": translate("ce.proc.state_open"),
                     "online": item["online"],
                 })
 

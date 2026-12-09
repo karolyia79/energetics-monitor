@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
 from core_engine.ha_processor import get_telemetry_history, process_live_telemetry
@@ -34,6 +34,7 @@ from core_engine.param_calibrator import (
     resolve_operational_thresholds,
 )
 from web_ui.dashboard.common import _fetch_ha_states_map, safe_float
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter()
 
@@ -212,6 +213,7 @@ def _build_base_load_status(
     est_cfg: Dict[str, Any],
     auto_base: Dict[str, Any],
     ac_units: List[Dict[str, Any]],
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     house_load_w = elec.get("house_load_w")
     house_load_online = house_load_w is not None
@@ -223,9 +225,9 @@ def _build_base_load_status(
 
     disabled_reason = None
     if not house_load_online:
-        disabled_reason = "Nincs élő ház-fogyasztásmérő entitás (house_load_power) beállítva, ezért a korlát inaktív."
+        disabled_reason = translate("be.heat.baseload_no_sensor", lang)
     elif not any_ac_uses_house_cap:
-        disabled_reason = "Egyetlen mérő nélküli klíma sincs 'SCOP + Házfogyasztás korlát' módra állítva, ezért nem szükséges."
+        disabled_reason = translate("be.heat.baseload_no_cap", lang)
 
     mode = str(est_cfg.get("base_load_mode") or DEFAULT_BASE_LOAD_MODE)
     effective_w = (
@@ -287,7 +289,8 @@ def _build_manifold_info(conn, rooms: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 @router.get("/heating/power-config")
-def get_heating_power_config() -> Dict[str, Any]:
+def get_heating_power_config(request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     live = process_live_telemetry(persist=False)
     conn = get_db()
     try:
@@ -302,7 +305,7 @@ def get_heating_power_config() -> Dict[str, Any]:
         ac_units = _list_ac_unit_configs(conn, rooms, est_cfg)
         electric_units = _list_electric_unit_configs(conn, rooms)
         level_candidates = _list_level_entity_candidates(conn)
-        base_status = _build_base_load_status(live.get("electrical") or {}, est_cfg, auto_base, ac_units)
+        base_status = _build_base_load_status(live.get("electrical") or {}, est_cfg, auto_base, ac_units, lang=lang)
         return {
             "estimation_settings": est_cfg,
             "auto_base_load": auto_base,
@@ -404,7 +407,8 @@ def update_heating_manifold_link(room_emitter_id: int, payload: EmitterManifoldL
 
 
 @router.get("/heating")
-def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any]:
+def get_dashboard_heating(request: Request, hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     live = process_live_telemetry(persist=True)
     th = live["thermal"]
     hyd = live["hydraulic"]
@@ -428,7 +432,7 @@ def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any
         fancoil_configs = _list_fancoil_configs(conn)
         ac_unit_configs = _list_ac_unit_configs(conn, rooms, estimation_settings)
         electric_unit_configs = _list_electric_unit_configs(conn, rooms)
-        base_load_status = _build_base_load_status(elec, estimation_settings, auto_base, ac_unit_configs)
+        base_load_status = _build_base_load_status(elec, estimation_settings, auto_base, ac_unit_configs, lang=lang)
         emitter_models = [
             dict(r)
             for r in conn.execute("SELECT * FROM calibrated_emitter_params ORDER BY emitter_id").fetchall()
@@ -502,63 +506,72 @@ def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any
     interlock_info = compute_interlock_labels(pump_active, hyd.get("return_temp"), min_ret_c)
 
     if pump_th_info.get("mode") == "thermostat":
-        pump_detail = (
-            f"HA Termosztát ({pump_th_info.get('friendly_name') or pump_th_info.get('entity_id')}): "
-            f"cél {pump_th_info.get('effective_value')} °C • állapot: {pump_th_info.get('hvac_action')}"
+        pump_detail = translate(
+            "be.heat.ilk.thermostat_detail",
+            lang,
+            name=pump_th_info.get("friendly_name") or pump_th_info.get("entity_id"),
+            val=pump_th_info.get("effective_value"),
+            act=pump_th_info.get("hvac_action"),
         )
     else:
-        b_str = f"{buf_temp} °C" if buf_temp is not None else "nincs szenzor"
-        pump_detail = f"Puffer: {b_str} (küszöb: {hyd.get('pump_start_threshold_c')} °C)"
+        b_str = f"{buf_temp} °C" if buf_temp is not None else translate("be.heat.ilk.no_sensor", lang)
+        pump_detail = translate("be.heat.ilk.pump_detail", lang, buf=b_str, th=hyd.get("pump_start_threshold_c"))
         if not pump_active and deficit_kwh > 0.0:
-            pump_detail += f" • Küszöbig: {deficit_kwh:.2f} kWh"
+            pump_detail += translate("be.heat.ilk.pump_deficit", lang, kwh=f"{deficit_kwh:.2f}")
             if is_charging and eta_min is not None:
-                pump_detail += f" (~{eta_min} perc)"
+                pump_detail += translate("be.heat.ilk.pump_eta", lang, min=eta_min)
 
     if ret_th_info.get("mode") == "thermostat":
-        ret_detail = (
-            f"HA Termosztát ({ret_th_info.get('friendly_name') or ret_th_info.get('entity_id')}): "
-            f"cél {ret_th_info.get('effective_value')} °C • állapot: {ret_th_info.get('hvac_action')}"
+        ret_detail = translate(
+            "be.heat.ilk.thermostat_detail",
+            lang,
+            name=ret_th_info.get("friendly_name") or ret_th_info.get("entity_id"),
+            val=ret_th_info.get("effective_value"),
+            act=ret_th_info.get("hvac_action"),
         )
     else:
-        r_str = f"{hyd.get('return_temp')} °C" if hyd.get("return_temp") is not None else "nincs szenzor"
-        ret_detail = f"Visszatérő: {r_str} (küszöb: {min_ret_c} °C)"
+        r_str = f"{hyd.get('return_temp')} °C" if hyd.get("return_temp") is not None else translate("be.heat.ilk.no_sensor", lang)
+        ret_detail = translate("be.heat.ilk.ret_detail", lang, ret=r_str, th=min_ret_c)
         if not pump_active:
-            ret_detail += " • Szivattyú áll"
+            ret_detail += translate("be.heat.ilk.ret_pump_off", lang)
 
-    fancoil_status_text = "Aktív üzem engedélyezve" if ret_active else interlock_info["fancoil_label"]
+    fancoil_status_text = translate("be.heat.ilk.ret_allowed", lang) if ret_active else interlock_info["fancoil_label"]
 
     if boil_th_info.get("mode") == "thermostat":
-        boil_detail = (
-            f"HA Termosztát ({boil_th_info.get('friendly_name') or boil_th_info.get('entity_id')}): "
-            f"cél {boil_th_info.get('effective_value')} °C • állapot: {boil_th_info.get('hvac_action')}"
+        boil_detail = translate(
+            "be.heat.ilk.thermostat_detail",
+            lang,
+            name=boil_th_info.get("friendly_name") or boil_th_info.get("entity_id"),
+            val=boil_th_info.get("effective_value"),
+            act=boil_th_info.get("hvac_action"),
         )
     else:
-        boil_t_str = f"{hyd.get('boiler_temp')} °C" if hyd.get("boiler_temp") is not None else "nincs kazán szenzor"
-        boil_detail = f"Kazán: {boil_t_str} (min. ΔT: {boil_th_info.get('effective_value', 3.0)} K)"
+        boil_t_str = f"{hyd.get('boiler_temp')} °C" if hyd.get("boiler_temp") is not None else translate("be.heat.ilk.no_boiler_sensor", lang)
+        boil_detail = translate("be.heat.ilk.boil_detail", lang, boil=boil_t_str, dt=boil_th_info.get("effective_value", 3.0))
         if trend_c_h is not None:
             sign = "+" if trend_c_h >= 0 else ""
-            boil_detail += f" • Puffer trend: {sign}{trend_c_h} °C/óra"
+            boil_detail += translate("be.heat.ilk.boil_trend", lang, sign=sign, val=trend_c_h)
 
     if is_charging and charge_kw > 0.0:
-        boiler_status_text = f"Töltés aktív (+{charge_kw:.2f} kW)"
+        boiler_status_text = translate("be.heat.ilk.boil_charging_kw", lang, kw=f"{charge_kw:.2f}")
     elif boiler_active:
-        boiler_status_text = "Töltés aktív"
+        boiler_status_text = translate("be.heat.ilk.boil_charging", lang)
     else:
-        boiler_status_text = "Készenlét / Leállítva"
+        boiler_status_text = translate("be.heat.ilk.boil_idle", lang)
 
     interlocks = [
         {
             "key": "buffer_pump",
-            "title": "Puffer szivattyú indítás",
+            "title": translate("be.heat.ilk.pump_title", lang),
             "active": pump_active,
             "mode": pump_th_info.get("mode") or "static",
             "threshold_c": hyd.get("pump_start_threshold_c"),
-            "status_text": "Üzemel" if pump_active else "Áll (küszöb alatt)",
+            "status_text": translate("be.heat.ilk.pump_on", lang) if pump_active else translate("be.heat.ilk.pump_off", lang),
             "detail": pump_detail,
         },
         {
             "key": "emitters_return",
-            "title": "Fancoil / Hőleadó retesz",
+            "title": translate("be.heat.ilk.ret_title", lang),
             "active": ret_active,
             "mode": ret_th_info.get("mode") or "static",
             "threshold_c": min_ret_c,
@@ -567,7 +580,7 @@ def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any
         },
         {
             "key": "boiler_charge",
-            "title": "Kazán – Puffer töltés",
+            "title": translate("be.heat.ilk.boil_title", lang),
             "active": boiler_active or is_charging,
             "mode": "trend" if (is_charging and not hyd.get("boiler_temp")) else (boil_th_info.get("mode") or "static"),
             "threshold_c": boil_th_info.get("effective_value"),
@@ -627,7 +640,7 @@ def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any
                 "fan_active_speed": em.get("fan_active_speed", 0),
                 "fan_default_speed": em.get("fan_default_speed", 1),
                 "fan_power_source": em.get("fan_power_source", "idle"),
-                "fan_power_source_label": em.get("fan_power_source_label", "Áll"),
+                "fan_power_source_label": em.get("fan_power_source_label", translate("be.heat.src_idle", lang)),
                 "paired_entities": em.get("paired_entities") or [],
             }
             emitter_items.append(item_row)
@@ -649,7 +662,7 @@ def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any
                     "speed2_w": em.get("fan_speed2_w", DEFAULT_FANCOIL_SPEED2_W),
                     "speed3_w": em.get("fan_speed3_w", DEFAULT_FANCOIL_SPEED3_W),
                     "source": em.get("fan_power_source", "idle"),
-                    "source_label": em.get("fan_power_source_label", "Áll"),
+                    "source_label": em.get("fan_power_source_label", translate("be.heat.src_idle", lang)),
                     "speed_entity_id": em.get("fan_speed_entity_id"),
                 })
 
@@ -669,7 +682,7 @@ def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any
                 "has_power_meter": bool(gen.get("has_power_meter")),
                 "measured_entity_ids": gen.get("measured_entity_ids") or [],
                 "source": gen.get("source") or "idle",
-                "source_label": gen.get("source_label") or ("Aktív" if gen.get("is_heating") else "Áll"),
+                "source_label": gen.get("source_label") or (translate("be.heat.src_active", lang) if gen.get("is_heating") else translate("be.heat.src_idle", lang)),
                 "calc_mode": gen.get("calc_mode") or DEFAULT_AC_CALC_MODE,
                 "active_level": gen.get("active_level"),
                 "detected_level": gen.get("detected_level"),
@@ -703,7 +716,7 @@ def get_dashboard_heating(hours: int = Query(24, ge=1, le=168)) -> Dict[str, Any
         "hvac_gen_power_w": elec.get("hvac_gen_power_w") or 0,
         "hvac_power_w": elec.get("hvac_power_w") or 0,
         "hvac_power_source": elec.get("hvac_power_source") or "idle",
-        "hvac_power_source_label": elec.get("hvac_power_source_label") or "Áll",
+        "hvac_power_source_label": elec.get("hvac_power_source_label") or translate("be.heat.src_idle", lang),
         "hvac_power_estimated": bool(elec.get("hvac_power_estimated")),
         "active_ac_units_count": hyd.get("active_ac_units_count") or 0,
         "building_loss_kw": b_loss_kw,

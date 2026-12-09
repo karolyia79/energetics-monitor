@@ -25,6 +25,7 @@ from core_engine.ha_lts_sync import repair_rollup_from_snapshots, scan_rollup_vs
 
 from web_ui.db_migrator import sync_database
 from web_ui.logger import sys_logger
+from web_ui.i18n import get_request_lang, translate
 from web_ui.security import require_authenticated_admin
 
 router = APIRouter(prefix="/api/system/update", tags=["SystemUpdate"])
@@ -378,7 +379,24 @@ def _resolve_current_release_info(
     }
 
 
-def _check_release_internal(force: bool = False) -> Dict[str, Any]:
+def _localized_check_message(res: Dict[str, Any], lang: str) -> str:
+    st = res.get("status")
+    if st == "ok":
+        if res.get("update_available") and res.get("latest_version"):
+            return translate("api.upd.new_ver", lang, tag=res.get("latest_version"))
+        return translate("api.upd.up_to_date", lang, ver=res.get("current_version"))
+    if st == "no_release":
+        return translate("api.upd.no_release", lang)
+    if res.get("_err_kind") == "rate_limit":
+        return translate("api.upd.rate_limit", lang)
+    if res.get("_err_kind") == "http":
+        return translate("api.upd.http_err", lang, code=res.get("_err_code", ""))
+    if res.get("_err_kind") == "conn":
+        return translate("api.upd.conn_err", lang, err=res.get("_err_detail", ""))
+    return str(res.get("message") or "")
+
+
+def _check_release_internal(force: bool = False, lang: str = "hu") -> Dict[str, Any]:
     global _cached_check, _cached_check_ts
 
     cur_ver, has_version_file = get_current_version()
@@ -395,6 +413,7 @@ def _check_release_internal(force: bool = False) -> Dict[str, Any]:
             res["has_version_file"] = has_version_file
             res["update_available"] = is_newer_version(cur_ver, res.get("latest_version"))
             res["cached"] = True
+            res["message"] = _localized_check_message(res, lang)
             res["update_state"] = _get_update_state_snapshot()
             return res
 
@@ -467,16 +486,19 @@ def _check_release_internal(force: bool = False) -> Dict[str, Any]:
     except urllib.error.HTTPError as e:
         if e.code == 404:
             base_res["status"] = "no_release"
-            base_res["message"] = "Még nincs közzétett GitHub Release a repóban."
         elif e.code in (403, 429):
             base_res["status"] = "error"
-            base_res["message"] = "GitHub API lekérdezési korlát (próbáld újra később)."
+            base_res["_err_kind"] = "rate_limit"
         else:
             base_res["status"] = "error"
-            base_res["message"] = f"GitHub API hiba (HTTP {e.code})."
+            base_res["_err_kind"] = "http"
+            base_res["_err_code"] = e.code
     except Exception as e:
         base_res["status"] = "error"
-        base_res["message"] = f"Nem sikerült elérni a GitHub-ot: {e}"
+        base_res["_err_kind"] = "conn"
+        base_res["_err_detail"] = str(e)
+
+    base_res["message"] = _localized_check_message(base_res, lang)
 
     with _cache_lock:
         _cached_check = dict(base_res)
@@ -711,8 +733,9 @@ def _run_update_worker(expected_tag: Optional[str] = None) -> None:
 
 
 @router.get("/check")
-def check_for_updates(force: bool = Query(False)) -> Dict[str, Any]:
-    return _check_release_internal(force=force)
+def check_for_updates(request: Request, force: bool = Query(False)) -> Dict[str, Any]:
+    lang = get_request_lang(request)
+    return _check_release_internal(force=force, lang=lang)
 
 
 @router.get("/status")
@@ -732,11 +755,12 @@ def apply_latest_update(
     request: Request,
     payload: Optional[UpdateApplyPayload] = Body(default=None),
 ) -> Dict[str, Any]:
-    require_authenticated_admin(request, "a rendszerfrissítés indítása")
+    lang = get_request_lang(request)
+    require_authenticated_admin(request, translate("api.upd.action_label", lang))
     expected_tag = (payload.expected_tag or "").strip() if payload else None
     with _update_lock:
         if _update_state["state"] in ("running", "restarting"):
-            raise HTTPException(status_code=409, detail="Már folyamatban van egy frissítés.")
+            raise HTTPException(status_code=409, detail=translate("api.upd.already_running", lang))
         _update_state["state"] = "running"
         _update_state["target_version"] = expected_tag or None
         _update_state["started_at"] = _now_str()

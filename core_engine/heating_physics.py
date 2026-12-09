@@ -2,6 +2,7 @@ import re
 import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from web_ui.i18n import translate
 
 WATER_WH_PER_L_K = 1.163  # Víz fajhője: 1.163 Wh / (liter * K)
 DEFAULT_AC_SCOP = 3.6
@@ -150,7 +151,7 @@ def compute_auto_house_base_load(
             "total_samples": len(rows),
             "window_hours": lookback_hours,
             "method": "quiet_p25",
-            "method_label": f"Fűtésmentes percek alsó negyede ({len(quiet_vals)} minta / {lookback_hours} óra)",
+            "method_label": translate("ce.phys.base.quiet", n=len(quiet_vals), h=lookback_hours),
         }
 
     if len(net_vals) >= 15:
@@ -164,7 +165,7 @@ def compute_auto_house_base_load(
             "total_samples": len(rows),
             "window_hours": lookback_hours,
             "method": "net_p25",
-            "method_label": f"Ház − mért/ismert fűtés alsó negyede ({len(net_vals)} minta / {lookback_hours} óra)",
+            "method_label": translate("ce.phys.base.net", n=len(net_vals), h=lookback_hours),
         }
 
     return {
@@ -175,7 +176,7 @@ def compute_auto_house_base_load(
         "total_samples": len(rows),
         "window_hours": lookback_hours,
         "method": "fallback_manual",
-        "method_label": f"Még kevés nyugalmi minta ({len(quiet_vals)}/15) — tartalék kézi érték ({int(fb)} W) aktív",
+        "method_label": translate("ce.phys.base.fallback", n=len(quiet_vals), w=int(fb)),
     }
 
 
@@ -602,7 +603,7 @@ def compute_fancoil_fan_power(
             "speed2_w": s2,
             "speed3_w": s3,
             "source": "measured_sensor",
-            "source_label": "Fogyasztásmérő",
+            "source_label": translate("ce.phys.fan.meter"),
             "measured_entity_ids": measured_eids,
             "speed_entity_id": speed_eid,
         }
@@ -616,7 +617,7 @@ def compute_fancoil_fan_power(
             "speed2_w": s2,
             "speed3_w": s3,
             "source": "idle",
-            "source_label": "Áll",
+            "source_label": translate("ce.phys.fan.idle"),
             "measured_entity_ids": [],
             "speed_entity_id": speed_eid,
         }
@@ -630,7 +631,7 @@ def compute_fancoil_fan_power(
             "speed2_w": s2,
             "speed3_w": s3,
             "source": "ha_speed_entity",
-            "source_label": f"HA entitás ({detected_spd}. fokozat)",
+            "source_label": translate("ce.phys.fan.ha_spd", spd=detected_spd),
             "measured_entity_ids": [],
             "speed_entity_id": speed_eid,
         }
@@ -644,7 +645,7 @@ def compute_fancoil_fan_power(
             "speed2_w": s2,
             "speed3_w": s3,
             "source": "ha_speed_entity",
-            "source_label": "HA entitás (Ki)",
+            "source_label": translate("ce.phys.fan.ha_off"),
             "measured_entity_ids": [],
             "speed_entity_id": speed_eid,
         }
@@ -657,7 +658,7 @@ def compute_fancoil_fan_power(
         "speed2_w": s2,
         "speed3_w": s3,
         "source": "default_speed",
-        "source_label": f"Alap ({def_spd}. fokozat)",
+        "source_label": translate("ce.phys.fan.default", spd=def_spd),
         "measured_entity_ids": [],
         "speed_entity_id": None,
     }
@@ -694,7 +695,7 @@ def compute_buffer_state(
             "charge_power_kw": 0.0,
             "eta_to_usable_min": None,
             "autonomy_minutes": 0,
-            "autonomy_label": "Nincs adat",
+            "autonomy_label": translate("ce.phys.buf.no_data"),
             "status_mode": "no_data",
         }
 
@@ -729,10 +730,10 @@ def compute_buffer_state(
     if usable_kwh <= 0.0:
         if is_charging and eta_to_usable_min is not None:
             status_mode = "charging_below_threshold"
-            autonomy_label = f"Felfűtés küszöbig (~{eta_to_usable_min} perc, hiány: {deficit_to_start_kwh:.2f} kWh)"
+            autonomy_label = translate("ce.phys.buf.charging_below", min=eta_to_usable_min, defi=f"{deficit_to_start_kwh:.2f}")
         else:
             status_mode = "below_threshold"
-            autonomy_label = f"0 óra 0 perc (küszöb alatt, hiány: {deficit_to_start_kwh:.2f} kWh)"
+            autonomy_label = translate("ce.phys.buf.below", defi=f"{deficit_to_start_kwh:.2f}")
     else:
         status_mode = "charging_usable" if is_charging else "discharging_usable"
         load_kw = None
@@ -744,9 +745,9 @@ def compute_buffer_state(
         if load_kw and load_kw > 0.05:
             autonomy_minutes = int(round((usable_kwh / load_kw) * 60.0))
             hrs, mins = divmod(autonomy_minutes, 60)
-            autonomy_label = f"{hrs} óra {mins} perc"
+            autonomy_label = translate("ce.phys.buf.hrs_mins", h=hrs, m=mins)
         else:
-            autonomy_label = "Készenlét (nincs terhelés)"
+            autonomy_label = translate("ce.phys.buf.standby")
 
     return {
         "usable_kwh": usable_kwh,
@@ -805,7 +806,7 @@ def compute_interlock_labels(
     if not pump_active:
         return {
             "fancoil_state": "stopped_no_flow",
-            "fancoil_label": "Áll / Nincs keringés",
+            "fancoil_label": translate("ce.phys.ilk.no_flow"),
             "allow_passive_emission": False,
             "allow_active_emission": False,
         }
@@ -813,14 +814,14 @@ def compute_interlock_labels(
     if return_temp_c is not None and float(return_temp_c) >= float(return_min_c):
         return {
             "fancoil_state": "active",
-            "fancoil_label": "Engedélyezve (aktív fűtés)",
+            "fancoil_label": translate("ce.phys.ilk.active"),
             "allow_passive_emission": True,
             "allow_active_emission": True,
         }
 
     return {
         "fancoil_state": "passive_only",
-        "fancoil_label": "Csak nyugalmi hőleadás (ventilátor reteszelve)",
+        "fancoil_label": translate("ce.phys.ilk.passive"),
         "allow_passive_emission": True,
         "allow_active_emission": False,
     }
@@ -902,7 +903,7 @@ def compute_local_generators_power(
                 "cooling_kw": 0.0,
                 "is_cooling": False,
                 "source": "boiler",
-                "source_label": "Kazán",
+                "source_label": translate("ce.phys.gen.boiler"),
                 "is_estimated": False,
                 "calc_mode": "boiler",
                 "active_level": None,
@@ -929,17 +930,17 @@ def compute_local_generators_power(
                 heating_elec_w = 0.0
                 cooling_elec_w = elec_w if elec_w > 25.0 else 0.0
                 cooling_kw = round((cooling_elec_w / 1000.0) * unit_eer, 2) if cooling_elec_w > 0.0 else 0.0
-                src_label = "Valós HA mérő (hűtés)" if cooling_elec_w > 0.0 else "Valós HA mérő (hűtés készenlét)"
+                src_label = translate("ce.phys.gen.meter_cool") if cooling_elec_w > 0.0 else translate("ce.phys.gen.meter_cool_standby")
             elif kind == "ac":
                 ac_active_heating = (is_heating and elec_w > 25.0) or ((not has_ctrl) and elec_w > 40.0)
                 therm_kw = round(elec_kw * unit_cop, 2) if ac_active_heating else 0.0
                 heating_elec_w = elec_w if ac_active_heating else 0.0
-                src_label = "Valós HA mérő" if ac_active_heating else "Valós HA mérő (készenlét)"
+                src_label = translate("ce.phys.gen.meter") if ac_active_heating else translate("ce.phys.gen.meter_standby")
             else:
                 el_active_heating = (is_heating and elec_w > 15.0) or ((not has_ctrl) and elec_w > 25.0)
                 therm_kw = round(elec_kw, 2) if el_active_heating else 0.0
                 heating_elec_w = elec_w if el_active_heating else 0.0
-                src_label = "Valós HA mérő" if el_active_heating else "Valós HA mérő (készenlét)"
+                src_label = translate("ce.phys.gen.meter") if el_active_heating else translate("ce.phys.gen.meter_standby")
 
             known_electric_w += elec_w
             results_by_link[link_id] = {
@@ -979,7 +980,7 @@ def compute_local_generators_power(
                     "cooling_kw": 0.0,
                     "is_cooling": False,
                     "source": "idle",
-                    "source_label": "Áll",
+                    "source_label": translate("ce.phys.fan.idle"),
                     "is_estimated": False,
                     "calc_mode": "ha_level" if any(v > 0 for v in level_watts.values()) else "fixed_nominal",
                     "cop": 1.0,
@@ -995,9 +996,9 @@ def compute_local_generators_power(
                 known_electric_w += elec_w
                 src_code = "ha_level_entity" if detected_level_source == "ha_level_entity" else "climate_fan_mode"
                 src_lbl = (
-                    f"HA fokozat ({lvl}.)"
+                    translate("ce.phys.gen.ha_lvl", lvl=lvl)
                     if detected_level_source == "ha_level_entity"
-                    else f"Termosztát fokozat ({lvl}.)"
+                    else translate("ce.phys.gen.therm_lvl", lvl=lvl)
                 )
                 results_by_link[link_id] = {
                     "elec_w": elec_w,
@@ -1026,7 +1027,7 @@ def compute_local_generators_power(
                     "cooling_kw": 0.0,
                     "is_cooling": False,
                     "source": "ha_level_entity",
-                    "source_label": "HA fokozat (Ki)",
+                    "source_label": translate("ce.phys.gen.ha_lvl_off"),
                     "is_estimated": False,
                     "calc_mode": "ha_level",
                     "cop": 1.0,
@@ -1048,7 +1049,7 @@ def compute_local_generators_power(
                     "cooling_kw": 0.0,
                     "is_cooling": False,
                     "source": "manual_fixed_w",
-                    "source_label": f"Kézi fix ({int(round(manual_w))} W)",
+                    "source_label": translate("ce.phys.gen.manual_w", w=int(round(manual_w))),
                     "is_estimated": True,
                     "calc_mode": "manual_fixed_w",
                     "cop": 1.0,
@@ -1067,7 +1068,7 @@ def compute_local_generators_power(
                     "cooling_kw": 0.0,
                     "is_cooling": False,
                     "source": "idle",
-                    "source_label": "Áll",
+                    "source_label": translate("ce.phys.fan.idle"),
                     "is_estimated": False,
                     "calc_mode": "fixed_nominal",
                     "cop": 1.0,
@@ -1086,7 +1087,7 @@ def compute_local_generators_power(
                 "cooling_kw": 0.0,
                 "is_cooling": False,
                 "source": "fixed_nominal",
-                "source_label": "Fix névleges (100%)",
+                "source_label": translate("ce.phys.gen.fixed_nom"),
                 "is_estimated": True,
                 "calc_mode": "fixed_nominal",
                 "cop": 1.0,
@@ -1105,7 +1106,7 @@ def compute_local_generators_power(
                 "cooling_kw": 0.0,
                 "is_cooling": False,
                 "source": "idle",
-                "source_label": "Áll",
+                "source_label": translate("ce.phys.fan.idle"),
                 "is_estimated": False,
                 "calc_mode": unit_mode,
                 "cop": unit_cop,
@@ -1131,7 +1132,7 @@ def compute_local_generators_power(
                     "cooling_kw": round(elec_kw * unit_eer, 2),
                     "is_cooling": True,
                     "source": "fixed_ratio",
-                    "source_label": f"Hűtés EER {unit_eer:.1f} ({int(round(unit_ratio * 100))}%)",
+                    "source_label": translate("ce.phys.gen.cool_eer", eer=f"{unit_eer:.1f}", pct=int(round(unit_ratio * 100))),
                     "is_estimated": True,
                     "calc_mode": "fixed_ratio",
                     "cop": unit_cop,
@@ -1148,7 +1149,7 @@ def compute_local_generators_power(
                     "cooling_kw": 0.0,
                     "is_cooling": False,
                     "source": "fixed_ratio",
-                    "source_label": f"Fix SCOP {unit_scop:.1f} ({int(round(unit_ratio * 100))}%)",
+                    "source_label": translate("ce.phys.gen.fix_scop", scop=f"{unit_scop:.1f}", pct=int(round(unit_ratio * 100))),
                     "is_estimated": True,
                     "calc_mode": "fixed_ratio",
                     "cop": unit_cop,
@@ -1185,19 +1186,19 @@ def compute_local_generators_power(
             if not has_house_meter:
                 src = "estimated_ratio_no_house_meter"
                 lbl = (
-                    f"Hűtés EER {c['unit_eer']:.1f} ({int(round(c['unit_ratio'] * 100))}%, nincs házmérő)"
+                    translate("ce.phys.gen.cool_eer_no_hm", eer=f"{c['unit_eer']:.1f}", pct=int(round(c["unit_ratio"] * 100)))
                     if c_cool
-                    else f"SCOP {c['unit_scop']:.1f} ({int(round(c['unit_ratio'] * 100))}%, nincs házmérő)"
+                    else translate("ce.phys.gen.scop_no_hm", scop=f"{c['unit_scop']:.1f}", pct=int(round(c["unit_ratio"] * 100)))
                 )
             elif was_capped:
                 src = "estimated_house_capped"
-                lbl = "Hűtés + Ház korlát" if c_cool else "SCOP + Ház korlát"
+                lbl = translate("ce.phys.gen.cool_cap") if c_cool else translate("ce.phys.gen.scop_cap")
             else:
                 src = "estimated_scop_house_verified"
                 lbl = (
-                    f"Hűtés EER {c['unit_eer']:.1f} + Ház ok"
+                    translate("ce.phys.gen.cool_ok", eer=f"{c['unit_eer']:.1f}")
                     if c_cool
-                    else f"SCOP {c['unit_scop']:.1f} + Ház ok"
+                    else translate("ce.phys.gen.scop_ok", scop=f"{c['unit_scop']:.1f}")
                 )
 
             results_by_link[c["link_id"]] = {
@@ -1227,16 +1228,16 @@ def compute_local_generators_power(
 
     if total_elec_w <= 0.0:
         agg_source = "idle"
-        agg_label = "Áll"
+        agg_label = translate("ce.phys.fan.idle")
     elif any_measured and not any_estimated:
         agg_source = "measured_sensor"
-        agg_label = "Valós HA mérő"
+        agg_label = translate("ce.phys.gen.meter")
     elif any_measured and any_estimated:
         agg_source = "mixed"
-        agg_label = "Mérő + Becsült"
+        agg_label = translate("ce.phys.gen.mixed")
     else:
         agg_source = "per_unit_estimated"
-        agg_label = "Egységenként számolt"
+        agg_label = translate("ce.phys.gen.per_unit")
 
     return {
         "by_link": results_by_link,

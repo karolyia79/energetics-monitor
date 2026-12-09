@@ -1,69 +1,69 @@
 <!-- 1. FŐ KPI KÁRTYASOR -->
 <div class="grid-4" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap:14px; margin-bottom:16px;">
     <div class="card" style="margin:0;">
-        <div style="font-size:0.82rem; color:var(--muted);">🌡️ Külső / Belső Hőmérséklet</div>
+        <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_temp">🌡️ Külső / Belső Hőmérséklet</div>
         <div id="ov-temp-main" style="font-size:1.55rem; font-weight:700; margin:6px 0;">— / — °C</div>
-        <div id="ov-temp-sub" style="font-size:0.82rem; color:var(--muted);">ΔT épület: — K</div>
+        <div id="ov-temp-sub" style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_temp_sub">ΔT épület: — K</div>
     </div>
 
     <div class="card" style="margin:0;">
-        <div style="font-size:0.82rem; color:var(--muted);">📉 Pillanatnyi Hőveszteség</div>
+        <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_loss">📉 Pillanatnyi Hőveszteség</div>
         <div id="ov-loss-main" style="font-size:1.55rem; font-weight:700; margin:6px 0;">— kW</div>
-        <div id="ov-loss-sub" style="font-size:0.82rem; color:var(--muted);">Fajlagos veszteség: — W/K</div>
+        <div id="ov-loss-sub" style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_loss_sub">Fajlagos veszteség: — W/K</div>
     </div>
 
     <div class="card" style="margin:0;">
-        <div style="font-size:0.82rem; color:var(--muted);">🛢️ Puffer Tartalék & Áthidalás</div>
+        <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_buf">🛢️ Puffer Tartalék & Áthidalás</div>
         <div id="ov-buf-main" style="font-size:1.55rem; font-weight:700; margin:6px 0;">— kWh</div>
-        <div id="ov-buf-sub" style="font-size:0.82rem; color:var(--muted);">Tartály: — °C • Áthidalás: —</div>
+        <div id="ov-buf-sub" style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_buf_sub">Tartály: — °C • Áthidalás: —</div>
     </div>
 
     <div class="card" style="margin:0;">
-        <div style="font-size:0.82rem; color:var(--muted);">⚡ Villamos Energia-mérleg</div>
+        <div style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_elec">⚡ Villamos Energia-mérleg</div>
         <div id="ov-elec-main" style="font-size:1.55rem; font-weight:700; margin:6px 0;">PV: — W</div>
-        <div id="ov-elec-sub" style="font-size:0.82rem; color:var(--muted);">Fogyasztás: — W • Akksi: —%</div>
+        <div id="ov-elec-sub" style="font-size:0.82rem; color:var(--muted);" data-i18n="dash.ov_html.kpi_elec_sub">Fogyasztás: — W • Akksi: —%</div>
     </div>
 </div>
 
 <!-- 2. HIDRAULIKA ÉS GÉPÉSZETI ÁLLAPOTOK -->
 <div class="card">
-    <h2>🔥 Hidraulikai Körök és Gépészeti Állapot</h2>
+    <h2 data-i18n="dash.ov_html.hyd_title">🔥 Hidraulikai Körök és Gépészeti Állapot</h2>
     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin-bottom:14px;">
         <div style="background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:10px;">
-            <div style="font-size:0.78rem; color:var(--muted);">🛢️ Puffer hőmérséklet</div>
+            <div style="font-size:0.78rem; color:var(--muted);" data-i18n="dash.ov_html.hyd_buf">🛢️ Puffer hőmérséklet</div>
             <div id="ov-hyd-buffer" style="font-size:1.2rem; font-weight:600; margin-top:4px;">— °C</div>
         </div>
         <div style="background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:10px;">
-            <div style="font-size:0.78rem; color:var(--muted);">🔥 Előremenő hőmérséklet</div>
+            <div style="font-size:0.78rem; color:var(--muted);" data-i18n="dash.ov_html.hyd_sup">🔥 Előremenő hőmérséklet</div>
             <div id="ov-hyd-supply" style="font-size:1.2rem; font-weight:600; margin-top:4px;">— °C</div>
         </div>
         <div style="background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:10px;">
-            <div style="font-size:0.78rem; color:var(--muted);">❄️ Visszatérő hőmérséklet</div>
+            <div style="font-size:0.78rem; color:var(--muted);" data-i18n="dash.ov_html.hyd_ret">❄️ Visszatérő hőmérséklet</div>
             <div id="ov-hyd-return" style="font-size:1.2rem; font-weight:600; margin-top:4px;">— °C</div>
         </div>
         <div style="background:rgba(15,23,42,0.45); border:1px solid var(--border); border-radius:8px; padding:10px;">
-            <div style="font-size:0.78rem; color:var(--muted);">🌡️ Előremenő / Visszatérő ΔT</div>
+            <div style="font-size:0.78rem; color:var(--muted);" data-i18n="dash.ov_html.hyd_dt">🌡️ Előremenő / Visszatérő ΔT</div>
             <div id="ov-hyd-dt" style="font-size:1.2rem; font-weight:600; margin-top:4px;">— K</div>
         </div>
     </div>
 
     <div id="ov-actuators-list" style="display:flex; flex-wrap:wrap; gap:8px;">
-        <span style="font-size:0.84rem; color:var(--muted);">Nincs beállított kazán/szivattyú állapot-szenzor.</span>
+        <span style="font-size:0.84rem; color:var(--muted);" data-i18n="dash.ov_html.hyd_no_act">Nincs beállított kazán/szivattyú állapot-szenzor.</span>
     </div>
 </div>
 
 <!-- 3. NAPI ENERGIATARTALÉK ÉS ELŐREJELZÉS -->
 <div class="card">
-    <h2>🔋 Energiatartalék és Előrejelzés</h2>
+    <h2 data-i18n="dash.ov_html.res_title">🔋 Energiatartalék és Előrejelzés</h2>
     <div id="ov-reserve-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:12px;">
-        <div style="color:var(--muted); font-size:0.86rem;">Adatok betöltése...</div>
+        <div style="color:var(--muted); font-size:0.86rem;" data-i18n="dash.ov_html.res_loading">Adatok betöltése...</div>
     </div>
 </div>
 
 <!-- 4. HELYISÉGEK GYORS ÁTTEKINTÉSE -->
 <div class="card">
-    <h2>🏠 Helyiségek Pillanatnyi Állapota</h2>
+    <h2 data-i18n="dash.ov_html.rooms_title">🏠 Helyiségek Pillanatnyi Állapota</h2>
     <div id="ov-rooms-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px;">
-        <div style="color:var(--muted); font-size:0.86rem;">Helyiségek betöltése...</div>
+        <div style="color:var(--muted); font-size:0.86rem;" data-i18n="dash.ov_html.rooms_loading">Helyiségek betöltése...</div>
     </div>
 </div>

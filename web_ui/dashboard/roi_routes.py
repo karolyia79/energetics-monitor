@@ -1,7 +1,7 @@
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from core_engine.ha_processor import (
@@ -16,6 +16,7 @@ from web_ui.dashboard.energy_costs_routes import (
     ensure_energy_cost_tables,
     load_energy_cost_settings,
 )
+from web_ui.i18n import get_request_lang, translate
 
 router = APIRouter()
 
@@ -637,6 +638,7 @@ def compute_heating_economics(
     telemetry_mix: Optional[Dict[str, Any]] = None,
     has_gas: bool = False,
     energy_cost_cfg: Optional[Dict[str, Any]] = None,
+    lang: str = "hu",
 ) -> Dict[str, Any]:
     """Valós 4-ágú fűtési mixre (Fa + Földgáz + Klíma + Direkt SCOP=1), téli PV-re és sávos energiaárakra alapozott bontás."""
     mix_mode = str(roi_cfg.get("mix_mode") or "auto").strip().lower()
@@ -759,15 +761,15 @@ def compute_heating_economics(
 
     parts_lbl = []
     if wood_share > 0.005:
-        parts_lbl.append(f"{int(round(wood_share * 100))}% fa/puffer")
+        parts_lbl.append(translate("be.roi.mix.wood", lang, pct=int(round(wood_share * 100))))
     if gas_share > 0.005:
-        parts_lbl.append(f"{int(round(gas_share * 100))}% gáz")
+        parts_lbl.append(translate("be.roi.mix.gas", lang, pct=int(round(gas_share * 100))))
     if ac_share > 0.005:
-        parts_lbl.append(f"{int(round(ac_share * 100))}% klíma")
+        parts_lbl.append(translate("be.roi.mix.ac", lang, pct=int(round(ac_share * 100))))
     if direct_share > 0.005:
-        parts_lbl.append(f"{int(round(direct_share * 100))}% direkt vill.")
-    mix_prefix = "Auto: " if mix_source == "telemetry_auto" else ""
-    mix_label = (mix_prefix + " + ".join(parts_lbl)) if parts_lbl else "Központi hőtermelő rendszer"
+        parts_lbl.append(translate("be.roi.mix.direct", lang, pct=int(round(direct_share * 100))))
+    mix_prefix = translate("be.roi.mix.auto_prefix", lang) if mix_source == "telemetry_auto" else ""
+    mix_label = (mix_prefix + " + ".join(parts_lbl)) if parts_lbl else translate("be.roi.mix.default", lang)
 
     useful_kwh_per_q = 100.0 * wood_lhv * boiler_eff
     wood_ft_per_kwh = round(wood_price_q / useful_kwh_per_q, 2) if useful_kwh_per_q > 0 else 0.0
@@ -847,30 +849,30 @@ def compute_heating_economics(
     if has_wood or wood_heat_kwh > 0.5:
         system_breakdown.append({
             "key": "wood",
-            "name": f"Vegyestüzelésű kazán + puffer (η = {int(round(boiler_eff * 100))}%)",
+            "name": translate("be.roi.bd.wood_name", lang, eff=int(round(boiler_eff * 100))),
             "share_pct": round(wood_share * 100.0, 1),
             "heat_kwh": round(wood_heat_kwh, 0),
             "input_kwh": round(wood_input_kwh, 0),
-            "input_detail": f"~{round(wood_quintals_y, 1)} q tűzifa ({int(round(wood_input_kwh))} kWh tüzelő)",
+            "input_detail": translate("be.roi.bd.wood_in", lang, q=round(wood_quintals_y, 1), kwh=int(round(wood_input_kwh))),
             "pv_offset_kwh": 0.0,
             "primary_kwh": round(wood_primary_kwh, 0),
             "unit_price_ft_kwh": wood_ft_per_kwh,
             "annual_cost_ft": int(round(wood_cost_ft)),
         })
     if has_gas or gas_heat_kwh > 0.5:
-        basis_lbl = "felső Hs" if gas_econ["calorific_basis"] == "hhv" else "alsó Hu"
+        basis_lbl = translate("be.roi.bd.gas_hhv", lang) if gas_econ["calorific_basis"] == "hhv" else translate("be.roi.bd.gas_lhv", lang)
         tier_txt = (
-            f"kedv.: {gas_econ['tier1_m3']} m³, piaci: {gas_econ['tier2_m3']} m³"
+            translate("be.roi.bd.gas_tier", lang, t1=gas_econ["tier1_m3"], t2=gas_econ["tier2_m3"])
             if gas_econ["tier_active"]
-            else f"fix: {gas_econ['effective_ft_per_m3']} Ft/m³"
+            else translate("be.roi.bd.gas_flat", lang, p=gas_econ["effective_ft_per_m3"])
         )
         system_breakdown.append({
             "key": "gas",
-            "name": f"Gázkazán (η = {gas_econ['boiler_eff_pct']:.0f}%, {basis_lbl})",
+            "name": translate("be.roi.bd.gas_name", lang, eff=f"{gas_econ['boiler_eff_pct']:.0f}", basis=basis_lbl),
             "share_pct": round(gas_share * 100.0, 1),
             "heat_kwh": round(gas_heat_kwh, 0),
             "input_kwh": round(gas_input_kwh, 0),
-            "input_detail": f"~{gas_econ['heating_m3']} m³ földgáz ({tier_txt})",
+            "input_detail": translate("be.roi.bd.gas_in", lang, m3=gas_econ["heating_m3"], tier=tier_txt),
             "pv_offset_kwh": 0.0,
             "primary_kwh": round(gas_primary_kwh, 0),
             "unit_price_ft_kwh": gas_ft_per_kwh,
@@ -879,11 +881,11 @@ def compute_heating_economics(
     if has_ac or ac_heat_kwh > 0.5:
         system_breakdown.append({
             "key": "ac",
-            "name": f"Klíma / hőszivattyú (SCOP = {ac_cop:.1f})",
+            "name": translate("be.roi.bd.ac_name", lang, cop=f"{ac_cop:.1f}"),
             "share_pct": round(ac_share * 100.0, 1),
             "heat_kwh": round(ac_heat_kwh, 0),
             "input_kwh": round(ac_elec_kwh, 0),
-            "input_detail": f"{int(round(ac_elec_kwh))} kWh vill. (PV: {int(round(pv_used_ac_kwh))}, hálózat: {int(round(grid_ac_elec_kwh))})",
+            "input_detail": translate("be.roi.bd.elec_in", lang, tot=int(round(ac_elec_kwh)), pv=int(round(pv_used_ac_kwh)), grid=int(round(grid_ac_elec_kwh))),
             "pv_offset_kwh": round(pv_used_ac_kwh, 0),
             "primary_kwh": round(ac_primary_kwh, 0),
             "unit_price_ft_kwh": ac_effective_ft_per_kwh,
@@ -892,18 +894,18 @@ def compute_heating_economics(
     if has_direct_elec or direct_heat_kwh > 0.5:
         system_breakdown.append({
             "key": "direct_elec",
-            "name": "Direkt (statikus) elektromos fűtés (SCOP = 1,0)",
+            "name": translate("be.roi.bd.direct_name", lang),
             "share_pct": round(direct_share * 100.0, 1),
             "heat_kwh": round(direct_heat_kwh, 0),
             "input_kwh": round(direct_elec_kwh, 0),
-            "input_detail": f"{int(round(direct_elec_kwh))} kWh vill. (PV: {int(round(pv_used_direct_kwh))}, hálózat: {int(round(grid_direct_elec_kwh))})",
+            "input_detail": translate("be.roi.bd.elec_in", lang, tot=int(round(direct_elec_kwh)), pv=int(round(pv_used_direct_kwh)), grid=int(round(grid_direct_elec_kwh))),
             "pv_offset_kwh": round(pv_used_direct_kwh, 0),
             "primary_kwh": round(direct_primary_kwh, 0),
             "unit_price_ft_kwh": direct_effective_ft_per_kwh,
             "annual_cost_ft": int(round(direct_cost_ft)),
         })
 
-    pv_mode_label = "Bruttó (téli PV)" if pv_mode == "gross" else "Szaldó (éves)"
+    pv_mode_label = translate("be.roi.pv_gross", lang) if pv_mode == "gross" else translate("be.roi.pv_net", lang)
 
     return {
         "mix_mode": mix_mode,
@@ -1001,7 +1003,8 @@ def attach_roi_to_rec(
 
 
 @router.get("/roi/config")
-def get_roi_config() -> Dict[str, Any]:
+def get_roi_config(request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     conn = get_db()
     try:
         settings = load_roi_settings(conn)
@@ -1011,12 +1014,20 @@ def get_roi_config() -> Dict[str, Any]:
             ac_seasonal_cop=safe_float(settings.get("ac_seasonal_cop")) or 3.2,
             roi_cfg=settings,
         )
+        loc_catalog = [
+            {
+                "rec_key": it["rec_key"],
+                "category": translate(f"be.roi.cat.{it['rec_key']}.cat", lang, default=it["category"]),
+                "label": translate(f"be.roi.cat.{it['rec_key']}.lbl", lang, default=it["label"]),
+            }
+            for it in DEFAULT_INVESTMENT_CATALOG
+        ]
         return {
             "status": "ok",
             "settings": settings,
             "investments": investments,
             "telemetry_mix": telemetry_mix,
-            "catalog": DEFAULT_INVESTMENT_CATALOG,
+            "catalog": loc_catalog,
         }
     finally:
         conn.close()
@@ -1108,10 +1119,11 @@ def save_roi_settings(payload: RoiSettingsPayload) -> Dict[str, Any]:
 
 
 @router.post("/roi/investment")
-def save_single_investment(payload: RoiInvestmentItem) -> Dict[str, Any]:
+def save_single_investment(payload: RoiInvestmentItem, request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
     key = payload.rec_key.strip()
     if not key:
-        return {"status": "error", "detail": "Hiányzó rec_key"}
+        return {"status": "error", "detail": translate("be.roi.err.missing_key", lang)}
     conn = get_db()
     try:
         ensure_roi_tables(conn)

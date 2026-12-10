@@ -70,6 +70,9 @@ window.SystemGeneralModule = (() => {
     let usesSubTabClass = false;
 
     let lastUpdateInfo = null;
+    let availableReleases = [];
+    let releasesChecksumPolicy = "default";
+    let releasesCurrentVer = "";
     let updateStatusTimer = null;
     let reconnectTimer = null;
 
@@ -1314,6 +1317,36 @@ window.SystemGeneralModule = (() => {
                 </div>
             </div>
 
+            <div class="card" id="sys-upd-picker-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
+                    <div>
+                        <h2 style="margin:0; border:none; padding:0;" data-i18n="system.update.picker.title">📦 Konkrét verzió telepítése / Visszaállítás (Rollback)</h2>
+                        <div style="font-size:0.82rem; color:var(--muted); margin-top:4px;" data-i18n="system.update.picker.subtitle">
+                            Hiba vagy regresszió esetén válassz ki bármely korábbi vagy jelenlegi GitHub kiadást — a rendszer a csere előtt automatikus SQLite biztonsági mentést készít.
+                        </div>
+                    </div>
+                </div>
+
+                <div class="form-row" style="align-items:flex-end; gap:10px;">
+                    <div class="field" style="flex:1 1 280px; margin:0;">
+                        <label for="sys-upd-version-select" data-i18n="system.update.picker.label">Választható GitHub Release verziók</label>
+                        <select id="sys-upd-version-select" onchange="SystemGeneralModule.onReleaseSelectionChanged()" style="width:100%;">
+                            <option value="" data-i18n="system.update.picker.loading">⏳ Elérhető kiadások betöltése...</option>
+                        </select>
+                    </div>
+                    <button type="button" class="btn btn-secondary" id="sys-upd-install-selected-btn" disabled onclick="SystemGeneralModule.startSelectedReleaseInstall()" style="white-space:nowrap;">
+                        Válassz verziót
+                    </button>
+                </div>
+
+                <div id="sys-upd-picker-info" style="display:none; margin-top:10px; padding:9px 12px; border-radius:7px; border:1px solid var(--border); font-size:0.82rem; line-height:1.45;"></div>
+
+                <label id="sys-upd-no-sha-wrap" style="display:none; align-items:flex-start; gap:8px; margin-top:10px; font-size:0.81rem; color:#fbbf24; cursor:pointer; user-select:none;">
+                    <input type="checkbox" id="sys-upd-no-sha-chk" style="margin-top:2px; width:auto;" onchange="SystemGeneralModule.onReleaseSelectionChanged()">
+                    <span data-i18n="system.update.picker.allow_no_sha">⚠️ Ehhez a korábbi kiadáshoz nincs csatolt SHA256 fájl — saját felelősségre engedélyezem az ellenőrzés nélküli telepítést.</span>
+                </label>
+            </div>
+
             <div class="card" id="sys-upd-notes-card" style="display:none;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:12px;">
                     <h2 id="sys-upd-notes-title" style="margin:0; border:none; padding:0;" data-i18n="system.update.notes_title">📋 Kiadási jegyzet</h2>
@@ -1555,11 +1588,238 @@ window.SystemGeneralModule = (() => {
         }, 1200);
     }
 
+    function renderReleaseSelector() {
+        const sel = document.getElementById("sys-upd-version-select");
+        if (!sel) return;
+
+        const prevVal = sel.value;
+        if (!Array.isArray(availableReleases) || availableReleases.length === 0) {
+            sel.innerHTML = `<option value="">${esc(tr("system.update.picker.empty", null, "Nincs elérhető kiadás a repóban."))}</option>`;
+            onReleaseSelectionChanged();
+            return;
+        }
+
+        const lblLatest = tr("system.update.picker.tag_latest", null, "Legújabb");
+        const lblCurrent = tr("system.update.picker.tag_current", null, "Telepített");
+        const lblDown = tr("system.update.picker.tag_downgrade", null, "Korábbi");
+        const lblUp = tr("system.update.picker.tag_upgrade", null, "Újabb");
+        const lblPre = tr("system.update.picker.tag_pre", null, "Előzetes");
+        const lblShaOk = tr("system.update.picker.sha_ok", null, "🛡️ SHA256");
+        const lblShaNone = tr("system.update.picker.sha_none", null, "⚠️ nincs SHA256");
+
+        sel.innerHTML = availableReleases.map((r) => {
+            const tags = [];
+            if (r.is_latest) tags.push(lblLatest);
+            if (r.is_current) tags.push(lblCurrent);
+            else if (r.is_downgrade) tags.push(lblDown);
+            else if (r.is_upgrade) tags.push(lblUp);
+            if (r.prerelease) tags.push(lblPre);
+            const dt = r.published_at ? String(r.published_at).slice(0, 10) : "";
+            const shaTag = r.has_checksum ? lblShaOk : lblShaNone;
+            const meta = [dt, tags.join(", "), shaTag].filter(Boolean).join(" • ");
+            return `<option value="${esc(r.tag)}">${esc(r.tag)}${meta ? " — " + esc(meta) : ""}</option>`;
+        }).join("");
+
+        if (prevVal && availableReleases.some((r) => r.tag === prevVal)) {
+            sel.value = prevVal;
+        } else {
+            const firstDiff = availableReleases.find((r) => !r.is_current) || availableReleases[0];
+            if (firstDiff) sel.value = firstDiff.tag;
+        }
+        onReleaseSelectionChanged();
+    }
+
+    function onReleaseSelectionChanged() {
+        const sel = document.getElementById("sys-upd-version-select");
+        const btn = document.getElementById("sys-upd-install-selected-btn");
+        const infoEl = document.getElementById("sys-upd-picker-info");
+        const noShaWrap = document.getElementById("sys-upd-no-sha-wrap");
+        const noShaChk = document.getElementById("sys-upd-no-sha-chk");
+        if (!sel || !btn) return;
+
+        const tag = String(sel.value || "").trim();
+        const rel = availableReleases.find((r) => r.tag === tag) || null;
+        const jobState = (lastUpdateInfo && lastUpdateInfo.update_state && lastUpdateInfo.update_state.state) || "idle";
+        const isBusy = jobState === "running" || jobState === "restarting";
+
+        if (!rel) {
+            btn.disabled = true;
+            btn.style.opacity = "0.5";
+            btn.textContent = tr("system.update.picker.btn_select", null, "Válassz verziót");
+            if (infoEl) infoEl.style.display = "none";
+            if (noShaWrap) noShaWrap.style.display = "none";
+            return;
+        }
+
+        const curVer = releasesCurrentVer || (lastUpdateInfo && lastUpdateInfo.current_version) || "—";
+        const needsShaAck = (!rel.has_checksum) && releasesChecksumPolicy === "default";
+        const strictBlocked = (!rel.has_checksum) && releasesChecksumPolicy === "strict";
+
+        if (noShaWrap) {
+            noShaWrap.style.display = needsShaAck ? "flex" : "none";
+            if (!needsShaAck && noShaChk) noShaChk.checked = false;
+        }
+
+        if (infoEl) {
+            infoEl.style.display = "block";
+            if (strictBlocked) {
+                infoEl.style.borderColor = "rgba(239,68,68,0.45)";
+                infoEl.style.background = "rgba(239,68,68,0.12)";
+                infoEl.style.color = "#fca5a5";
+                infoEl.textContent = tr("system.update.picker.strict_blocked", null, "🔒 Szigorú SHA256 ellenőrzés aktív.");
+            } else if (rel.is_downgrade) {
+                infoEl.style.borderColor = "rgba(245,158,11,0.48)";
+                infoEl.style.background = "rgba(245,158,11,0.12)";
+                infoEl.style.color = "#fbbf24";
+                infoEl.textContent = tr("system.update.picker.warn_downgrade", { cur: curVer, target: rel.tag }, `⏪ Visszaállítás: ${curVer} → ${rel.tag}`);
+            } else if (rel.is_current) {
+                infoEl.style.borderColor = "var(--border)";
+                infoEl.style.background = "rgba(14,165,233,0.08)";
+                infoEl.style.color = "var(--text)";
+                infoEl.textContent = tr("system.update.picker.warn_reinstall", { target: rel.tag }, `🔁 Újratelepítés: ${rel.tag}`);
+            } else {
+                infoEl.style.borderColor = "rgba(16,185,129,0.45)";
+                infoEl.style.background = "rgba(16,185,129,0.12)";
+                infoEl.style.color = "#34d399";
+                infoEl.textContent = tr("system.update.picker.warn_upgrade", { cur: curVer, target: rel.tag }, `⬆️ Frissítés: ${curVer} → ${rel.tag}`);
+            }
+        }
+
+        const ackOk = (!needsShaAck) || Boolean(noShaChk && noShaChk.checked);
+        const canRun = Boolean(rel.tarball_url && !isBusy && !strictBlocked && ackOk);
+        btn.disabled = !canRun;
+        btn.style.opacity = canRun ? "1" : "0.5";
+
+        if (isBusy) {
+            btn.className = "btn btn-secondary";
+            btn.textContent = tr("system.update.btn_applying", null, "⏳ Frissítés folyamatban...");
+        } else if (rel.is_downgrade) {
+            btn.className = "btn btn-warning";
+            btn.textContent = tr("system.update.picker.btn_rollback", { ver: rel.tag }, `⏪ Visszaállítás erre (${rel.tag})`);
+        } else if (rel.is_current) {
+            btn.className = "btn btn-secondary";
+            btn.textContent = tr("system.update.picker.btn_reinstall", { ver: rel.tag }, `🔁 Újratelepítés (${rel.tag})`);
+        } else {
+            btn.className = "btn";
+            btn.textContent = tr("system.update.picker.btn_install", { ver: rel.tag }, `⬇️ Verzió telepítése (${rel.tag})`);
+        }
+
+        // Kiadási jegyzet előnézet frissítése a kiválasztott kiadásra
+        const notesCard = document.getElementById("sys-upd-notes-card");
+        const notesTitle = document.getElementById("sys-upd-notes-title");
+        const notesBody = document.getElementById("sys-upd-notes-body");
+        const pubEl = document.getElementById("sys-upd-published-at");
+        const relLink = document.getElementById("sys-upd-release-link");
+        if (relLink && rel.release_url) {
+            relLink.href = rel.release_url;
+        }
+        if (notesCard && notesTitle && notesBody) {
+            notesCard.style.display = "block";
+            notesTitle.textContent = tr("system.update.notes_title_ver", { name: rel.name || rel.tag }, `📋 Kiadási jegyzet — ${rel.name || rel.tag}`);
+            notesBody.textContent = rel.release_notes || tr("system.update.notes_empty", null, "Ehhez a kiadáshoz nincs részletes leírás megadva.");
+            if (pubEl) {
+                pubEl.textContent = rel.published_at
+                    ? tr("system.update.published_at", { date: String(rel.published_at).replace("T", " ").replace("Z", " UTC") }, `Kiadva: ${String(rel.published_at).replace("T", " ").replace("Z", " UTC")}`)
+                    : "";
+            }
+        }
+    }
+
+    async function loadAvailableReleases(force = false) {
+        const sel = document.getElementById("sys-upd-version-select");
+        try {
+            const res = await fetch(`/api/system/update/releases?force=${force ? 1 : 0}&_t=${Date.now()}`, {
+                cache: "no-store",
+                credentials: "same-origin",
+            });
+            if (!res.ok) {
+                if (sel && availableReleases.length === 0) {
+                    sel.innerHTML = `<option value="">${esc(tr("system.update.picker.err", null, "⚠️ Nem sikerült lekérni a kiadások listáját."))}</option>`;
+                }
+                return;
+            }
+            const data = await res.json();
+            availableReleases = Array.isArray(data.releases) ? data.releases : [];
+            releasesChecksumPolicy = String(data.checksum_policy || "default");
+            releasesCurrentVer = String(data.current_version || "");
+            renderReleaseSelector();
+        } catch (err) {
+            console.error("Release lista lekérdezési hiba:", err);
+            if (sel && availableReleases.length === 0) {
+                sel.innerHTML = `<option value="">${esc(tr("system.update.picker.err", null, "⚠️ Nem sikerült lekérni a kiadások listáját."))}</option>`;
+            }
+        }
+    }
+
+    async function startSelectedReleaseInstall() {
+        const sel = document.getElementById("sys-upd-version-select");
+        const noShaChk = document.getElementById("sys-upd-no-sha-chk");
+        const tag = sel ? String(sel.value || "").trim() : "";
+        const rel = availableReleases.find((r) => r.tag === tag) || null;
+        if (!rel) return;
+
+        const needsShaAck = (!rel.has_checksum) && releasesChecksumPolicy === "default";
+        const allowMissing = Boolean(needsShaAck && noShaChk && noShaChk.checked);
+        if (needsShaAck && !allowMissing) {
+            if (typeof showToast === "function") {
+                showToast(tr("system.update.picker.need_no_sha_ack", null, "⚠️ Pipáld be a jóváhagyást!"));
+            }
+            return;
+        }
+
+        const curVer = releasesCurrentVer || (lastUpdateInfo && lastUpdateInfo.current_version) || "—";
+        const confirmMsg = rel.is_downgrade
+            ? tr("system.update.picker.confirm_rollback", { ver: rel.tag, cur: curVer })
+            : (rel.is_current
+                ? tr("system.update.picker.confirm_reinstall", { ver: rel.tag })
+                : tr("system.update.picker.confirm_upgrade", { ver: rel.tag }));
+
+        if (!confirm(confirmMsg)) {
+            return;
+        }
+
+        const btn = document.getElementById("sys-upd-install-selected-btn");
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = tr("system.update.btn_applying", null, "⏳ Frissítés folyamatban...");
+        }
+
+        try {
+            const res = await fetch("/api/system/update/apply", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                body: JSON.stringify({
+                    target_tag: rel.tag,
+                    expected_tag: rel.tag,
+                    allow_missing_checksum: allowMissing,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                if (typeof showToast === "function") {
+                    showToast(`❌ ${data.detail || "Nem sikerült elindítani a telepítést."}`);
+                }
+                onReleaseSelectionChanged();
+                return;
+            }
+            if (data.update_state) {
+                renderUpdateJobStatus(data.update_state);
+            }
+            startPollingUpdateJob();
+        } catch (err) {
+            if (typeof showToast === "function") {
+                showToast(`❌ Hálózati hiba: ${err.message}`);
+            }
+            onReleaseSelectionChanged();
+        }
+    }
+
     async function checkUpdatesManual(silent = false) {
         const btn = document.getElementById("sys-upd-check-btn");
         if (btn) {
             btn.disabled = true;
-            btn.textContent = "⏳ Ellenőrzés...";
+            btn.textContent = tr("common.checking", null, "⏳ Ellenőrzés...");
         }
         try {
             let data = null;
@@ -1575,10 +1835,11 @@ window.SystemGeneralModule = (() => {
                     showToast(data.message || "Frissítés-ellenőrzés kész.");
                 }
             }
+            await loadAvailableReleases(true);
         } finally {
             if (btn) {
                 btn.disabled = false;
-                btn.textContent = "🔍 Frissítések keresése most";
+                btn.textContent = tr("system.update.btn_check", null, "🔍 Frissítések keresése most");
             }
         }
     }
@@ -1681,6 +1942,7 @@ window.SystemGeneralModule = (() => {
 
         if (window.__eaUpdateStatus) {
             renderUpdateInfo(window.__eaUpdateStatus);
+            loadAvailableReleases(false);
         } else {
             checkUpdatesManual(true);
         }
@@ -1830,6 +2092,9 @@ window.SystemGeneralModule = (() => {
                 renderUpdateInfo(lastUpdateInfo);
             } else {
                 renderUpdateTabBadge(null);
+            }
+            if (availableReleases.length > 0) {
+                renderReleaseSelector();
             }
         });
 
@@ -2123,6 +2388,9 @@ window.SystemGeneralModule = (() => {
         showUpdateTab,
         checkUpdatesManual,
         startUpdateApply,
+        loadAvailableReleases,
+        onReleaseSelectionChanged,
+        startSelectedReleaseInstall,
         getSavedSkin,
         isLiveRefreshEnabled,
         refreshSecurityStatus,

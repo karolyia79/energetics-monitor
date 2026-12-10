@@ -15,6 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from web_ui.db_migrator import sync_database
 from web_ui.logger import sys_logger, LOG_PATH
 from web_ui.security import (
+    JsonSafetyMiddleware,
     SecurityMiddleware,
     allowed_hosts,
     ensure_security_table,
@@ -37,6 +38,7 @@ from core_engine.ha_publisher import ensure_mqtt_publish_table
 
 app = FastAPI(title="Energy Analyzer API")
 
+app.add_middleware(JsonSafetyMiddleware)
 app.add_middleware(SecurityMiddleware)
 if allowed_hosts():
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts())
@@ -991,6 +993,7 @@ def get_db_info(request: Request):
 @app.post("/api/system/db-sync")
 def force_db_sync(request: Request):
     lang = get_request_lang(request)
+    require_authenticated_admin(request, translate("be.app.action.db_sync", lang))
     try:
         sync_database(DB_PATH, SCHEMA_PATH)
         conn = get_db()
@@ -1011,25 +1014,34 @@ def force_db_sync(request: Request):
         sys_logger.error(f"Kézi DB szinkronizációs hiba: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
+def _perform_db_backup() -> str:
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_file = os.path.join(BACKUP_DIR, f"energy_analytics_{ts}.db")
+    src = sqlite3.connect(DB_PATH)
+    dst = sqlite3.connect(backup_file)
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
+    return os.path.basename(backup_file)
+
+
 @app.post("/api/system/db-backup")
-def create_db_backup():
+def create_db_backup(request: Request):
+    lang = get_request_lang(request)
+    require_authenticated_admin(request, translate("be.app.action.db_backup", lang))
     try:
-        os.makedirs(BACKUP_DIR, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_file = os.path.join(BACKUP_DIR, f"energy_analytics_{ts}.db")
-        src = sqlite3.connect(DB_PATH)
-        dst = sqlite3.connect(backup_file)
-        with dst:
-            src.backup(dst)
-        dst.close()
-        src.close()
-        return {"status": "ok", "file": os.path.basename(backup_file)}
+        fname = _perform_db_backup()
+        return {"status": "ok", "file": fname}
     except Exception as e:
         sys_logger.error(f"Adatbázis mentési (backup) hiba: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/system/db-vacuum")
-def vacuum_db():
+def vacuum_db(request: Request):
+    lang = get_request_lang(request)
+    require_authenticated_admin(request, translate("be.app.action.db_vacuum", lang))
     try:
         conn = get_db()
         conn.execute("VACUUM;")
@@ -1044,7 +1056,7 @@ def reset_db(request: Request):
     lang = get_request_lang(request)
     require_authenticated_admin(request, translate("be.app.action.db_reset", lang))
     try:
-        create_db_backup()
+        _perform_db_backup()
         for suffix in ["", "-wal", "-shm"]:
             p = DB_PATH + suffix
             if os.path.exists(p):

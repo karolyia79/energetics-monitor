@@ -2,7 +2,10 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
+import json
 import logging
+import math
 import os
 import secrets
 import sqlite3
@@ -27,7 +30,7 @@ DEFAULT_USERNAME = "admin"
 DEFAULT_PASSWORD = "admin1234"
 SESSION_COOKIE_NAME = "ea_session"
 SESSION_TTL_SECONDS = 30 * 86400
-PBKDF2_ITERATIONS = 200_000
+PBKDF2_ITERATIONS = 600_000
 
 # Recovery key karakterkészlet (félreolvasható 0/O/1/I karakterek nélkül, 32 karakter = 5 bit/karakter -> 80 bit entrópia)
 RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -84,17 +87,58 @@ def get_terminal_idle_timeout_sec() -> int:
     return DEFAULT_TERMINAL_IDLE_TIMEOUT_SEC
 
 
+def _trusted_proxy_networks() -> List[Any]:
+    raw = os.environ.get("ENERGY_TRUSTED_PROXIES", "").strip()
+    entries = [e.strip() for e in raw.split(",") if e.strip()] if raw else ["127.0.0.1/32", "::1/128"]
+    nets: List[Any] = []
+    for entry in entries:
+        try:
+            nets.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _is_trusted_proxy(ip_str: str) -> bool:
+    if not ip_str:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    return any(addr in net for net in _trusted_proxy_networks())
+
+
+def _is_proxy_headers_trusted(request: Optional[Request]) -> bool:
+    if request is None or not _env_truthy("ENERGY_TRUST_PROXY_HEADERS"):
+        return False
+    direct_ip = (request.client.host if request.client else "") or ""
+    return _is_trusted_proxy(direct_ip)
+
+
 def _get_client_ip(request: Request) -> str:
     direct_ip = (request.client.host if request.client else "") or "unknown"
-    if _env_truthy("ENERGY_TRUST_PROXY_HEADERS"):
+    if _is_proxy_headers_trusted(request):
         xff = (request.headers.get("x-forwarded-for") or "").strip()
         if xff:
-            first_ip = xff.split(",")[0].strip()
-            if first_ip:
-                return first_ip
+            # Jobbról balra haladva az első nem-proxy IP-t választjuk (XFF spoofing védelem)
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            for candidate in reversed(parts):
+                try:
+                    ipaddress.ip_address(candidate)
+                except ValueError:
+                    continue
+                if not _is_trusted_proxy(candidate):
+                    return candidate
+            if parts:
+                return parts[-1]
         xri = (request.headers.get("x-real-ip") or "").strip()
         if xri:
-            return xri
+            try:
+                ipaddress.ip_address(xri)
+                return xri
+            except ValueError:
+                pass
     return direct_ip
 
 
@@ -151,9 +195,10 @@ def _is_https_request(request: Optional[Request]) -> bool:
         return False
     if (request.url.scheme or "").lower() == "https":
         return True
-    xfp = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-    if xfp == "https":
-        return True
+    if _is_proxy_headers_trusted(request):
+        xfp = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        if xfp == "https":
+            return True
     return False
 
 
@@ -656,10 +701,22 @@ def _is_public_path(path: str, method: str = "GET") -> bool:
     return any(path.startswith(pref) for pref in PUBLIC_PREFIXES)
 
 
+def _get_allowed_request_hosts(request: Request) -> set:
+    hosts = set()
+    req_host = (request.headers.get("host") or "").strip().lower()
+    if req_host:
+        hosts.add(req_host)
+    if _is_proxy_headers_trusted(request):
+        xfh = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+        if xfh:
+            hosts.add(xfh)
+    return hosts
+
+
 def _check_csrf_headers(request: Request) -> Optional[str]:
     """Ellenőrzi az Origin, Referer és Sec-Fetch-Site fejléceket módosító kéréseknél."""
     lang = get_request_lang(request)
-    req_host = (request.headers.get("host") or "").strip().lower()
+    allowed_req_hosts = _get_allowed_request_hosts(request)
 
     sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
     if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
@@ -672,13 +729,13 @@ def _check_csrf_headers(request: Request) -> Optional[str]:
         if not origin or origin == "null":
             return translate("api.sec.csrf_origin", lang)
         origin_host = urlparse(origin).netloc.lower()
-        if not req_host or not origin_host or origin_host != req_host:
+        if not allowed_req_hosts or not origin_host or origin_host not in allowed_req_hosts:
             return translate("api.sec.csrf_origin", lang)
         return None
 
     if referer is not None:
         ref_host = urlparse(referer).netloc.lower()
-        if not req_host or not ref_host or ref_host != req_host:
+        if not allowed_req_hosts or not ref_host or ref_host not in allowed_req_hosts:
             return translate("api.sec.csrf_referer", lang)
         return None
 
@@ -703,6 +760,125 @@ def _validate_new_credentials(username: str, password: str, lang: str = "hu") ->
             detail=translate("api.sec.pw_default_forbidden", lang),
         )
     return clean_user, new_pw
+
+
+_NON_FINITE_STR_TOKENS = {
+    "nan", "+nan", "-nan",
+    "inf", "+inf", "-inf",
+    "infinity", "+infinity", "-infinity",
+}
+_FREE_TEXT_JSON_KEYS = {"password", "current_password", "new_password", "command", "note", "recovery_key"}
+_MAX_JSON_INSPECT_BYTES = 5 * 1024 * 1024
+
+
+def _reject_non_finite_constant(token: str) -> None:
+    raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+def _contains_non_finite_value(obj: Any, parent_key: str = "") -> bool:
+    if isinstance(obj, float):
+        return not math.isfinite(obj)
+    if isinstance(obj, str):
+        if parent_key.lower() in _FREE_TEXT_JSON_KEYS:
+            return False
+        return obj.strip().lower() in _NON_FINITE_STR_TOKENS
+    if isinstance(obj, dict):
+        return any(_contains_non_finite_value(v, str(k)) for k, v in obj.items())
+    if isinstance(obj, list):
+        return any(_contains_non_finite_value(v, parent_key) for v in obj)
+    return False
+
+
+class JsonSafetyMiddleware:
+    """
+    Tisztán ASGI middleware (stream- és Starlette-kompatibilis):
+    elutasítja a NaN / Infinity / -Infinity értékeket minden JSON módosító kérésben.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = str(scope.get("method") or "GET").upper()
+        if method in SAFE_METHODS:
+            await self.app(scope, receive, send)
+            return
+
+        content_type = ""
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"content-type":
+                content_type = v.decode("latin-1", errors="ignore").lower()
+                break
+
+        if "application/json" not in content_type:
+            await self.app(scope, receive, send)
+            return
+
+        chunks: List[bytes] = []
+        total_len = 0
+        more_body = True
+        while more_body:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "http.disconnect":
+                return
+            if msg_type != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            if chunk:
+                total_len += len(chunk)
+                chunks.append(chunk)
+                if total_len > _MAX_JSON_INSPECT_BYTES:
+                    break
+            more_body = bool(message.get("more_body", False))
+
+        raw_body = b"".join(chunks)
+        if not more_body and raw_body.strip():
+            invalid_num = False
+            try:
+                parsed = json.loads(raw_body.decode("utf-8"), parse_constant=_reject_non_finite_constant)
+                if _contains_non_finite_value(parsed):
+                    invalid_num = True
+            except ValueError as exc:
+                if "Non-finite JSON constant" in str(exc):
+                    invalid_num = True
+            except UnicodeDecodeError:
+                pass
+
+            if invalid_num:
+                req = Request(scope)
+                lang = get_request_lang(req)
+                resp = JSONResponse(
+                    status_code=400,
+                    content={"detail": translate("api.sec.invalid_number", lang)},
+                )
+                await resp(scope, receive, send)
+                return
+
+        sent_buffered = False
+
+        async def replay_receive():
+            nonlocal sent_buffered
+            if not sent_buffered:
+                sent_buffered = True
+                return {"type": "http.request", "body": raw_body, "more_body": more_body}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+
+def _needs_hash_upgrade(stored_hash: str) -> bool:
+    parts = str(stored_hash or "").split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        return int(parts[1]) < PBKDF2_ITERATIONS
+    except (ValueError, TypeError):
+        return False
 
 
 class SecurityMiddleware(BaseHTTPMiddleware):
@@ -939,6 +1115,23 @@ def login_user(payload: LoginPayload, request: Request, response: Response) -> D
                     detail=translate("api.sec.rate_limit_login", lang, sec=locked),
                 )
             raise HTTPException(status_code=401, detail=translate("api.sec.bad_creds", lang))
+
+    # Régebbi (<600k iterációs) jelszóhash transzparens frissítése sikeres belépéskor
+    if user_ok and pass_ok and _needs_hash_upgrade(cfg["password_hash"]):
+        try:
+            conn_up = _get_db()
+            try:
+                upgraded_hash = hash_password(got_pass)
+                conn_up.execute(
+                    "UPDATE security_settings SET password_hash = ?, updated_at = ? WHERE id = 1",
+                    (upgraded_hash, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+                )
+                conn_up.commit()
+                logger.info("Jelszóhash automatikusan frissítve %d PBKDF2 iterációra.", PBKDF2_ITERATIONS)
+            finally:
+                conn_up.close()
+        except Exception:
+            pass
 
     _clear_failed_logins(client_ip)
     _set_session_cookie(response, cfg["username"], cfg["session_secret"], request=request)

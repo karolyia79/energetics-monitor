@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import sqlite3
 import time
@@ -22,15 +23,17 @@ def get_db() -> sqlite3.Connection:
 
 
 def safe_float(val: Any) -> Optional[float]:
-    if val is None:
+    if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (int, float)):
-        return float(val)
+        f = float(val)
+        return f if math.isfinite(f) else None
     s = str(val).strip().replace(",", ".")
-    if not s or s.lower() in ("unknown", "unavailable", "none", "nan"):
+    if not s or s.lower() in ("unknown", "unavailable", "none", "nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"):
         return None
     try:
-        return float(s)
+        f = float(s)
+        return f if math.isfinite(f) else None
     except ValueError:
         return None
 

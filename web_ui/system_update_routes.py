@@ -33,6 +33,7 @@ router = APIRouter(prefix="/api/system/update", tags=["SystemUpdate"])
 GITHUB_REPO = "karolyia79/energetics-monitor"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_LIST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=25"
 GITHUB_TAG_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{{tag}}"
 CHECK_CACHE_TTL_SEC = 15 * 60  # 15 perc
 
@@ -51,10 +52,26 @@ ALLOWED_DOWNLOAD_HOSTS = {
     "release-assets.githubusercontent.com",
 }
 SHA256_HEX_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
+TAG_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _checksum_policy() -> str:
+    """
+    Visszatér:
+      - 'strict': ENERGY_UPDATE_REQUIRE_CHECKSUM=1 (soha nem enged checksum nélküli csomagot)
+      - 'off':    ENERGY_UPDATE_REQUIRE_CHECKSUM=0 (opcionális)
+      - 'default': alapértelmezetten kötelező, kivéve ha a felhasználó régi rollbacknél kifejezetten jóváhagyja
+    """
+    raw = os.environ.get("ENERGY_UPDATE_REQUIRE_CHECKSUM", "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return "strict"
+    if raw in {"0", "false", "no", "off"}:
+        return "off"
+    return "default"
 
 
 def _require_checksum_env() -> bool:
-    return os.environ.get("ENERGY_UPDATE_REQUIRE_CHECKSUM", "").strip().lower() in {"1", "true", "yes", "on"}
+    return _checksum_policy() != "off"
 
 
 def _validate_github_download_url(url: str) -> str:
@@ -175,6 +192,8 @@ PROTECTED_DATA_NAMES = {
 _cache_lock = threading.Lock()
 _cached_check: Optional[Dict[str, Any]] = None
 _cached_check_ts: float = 0.0
+_cached_releases: Optional[List[Dict[str, Any]]] = None
+_cached_releases_ts: float = 0.0
 
 _update_lock = threading.Lock()
 _update_state: Dict[str, Any] = {
@@ -215,7 +234,7 @@ def get_current_version() -> Tuple[str, bool]:
     """Kiolvassa a helyi VERSION fájlt (vagy git taget, ha létezik)."""
     if os.path.exists(VERSION_FILE):
         try:
-            with open(VERSION_FILE, "r", encoding="utf-8") as f:
+            with open(VERSION_FILE, "r", encoding="utf-8-sig") as f:
                 ver = f.read().strip()
             if ver:
                 return ver, True
@@ -309,6 +328,77 @@ def _github_get_json(url: str) -> Dict[str, Any]:
 
 def _fetch_latest_github_release() -> Dict[str, Any]:
     return _github_get_json(GITHUB_LATEST_RELEASE_API)
+
+
+def _list_github_releases_internal(force: bool = False) -> Dict[str, Any]:
+    global _cached_releases, _cached_releases_ts
+
+    cur_ver, _ = get_current_version()
+    now_mono = time.monotonic()
+    raw_items: Optional[List[Dict[str, Any]]] = None
+    is_cached = False
+
+    with _cache_lock:
+        if (
+            not force
+            and _cached_releases is not None
+            and (now_mono - _cached_releases_ts) < CHECK_CACHE_TTL_SEC
+        ):
+            raw_items = [dict(it) for it in _cached_releases]
+            is_cached = True
+
+    if raw_items is None:
+        raw_list = _github_get_json(GITHUB_RELEASES_LIST_API)
+        parsed: List[Dict[str, Any]] = []
+        if isinstance(raw_list, list):
+            for rel in raw_list:
+                if not isinstance(rel, dict) or rel.get("draft"):
+                    continue
+                tag = str(rel.get("tag_name") or "").strip()
+                if not tag or not TAG_NAME_RE.match(tag):
+                    continue
+                pkg_info = _select_release_package_and_checksum(rel)
+                parsed.append({
+                    "tag": tag,
+                    "name": str(rel.get("name") or tag).strip(),
+                    "published_at": rel.get("published_at"),
+                    "release_url": str(rel.get("html_url") or f"{GITHUB_REPO_URL}/releases").strip(),
+                    "release_notes": str(rel.get("body") or "").strip(),
+                    "prerelease": bool(rel.get("prerelease", False)),
+                    "tarball_url": pkg_info["download_url"] or None,
+                    "has_checksum": pkg_info["has_checksum"],
+                    "checksum_source": pkg_info["checksum_source"],
+                })
+        with _cache_lock:
+            _cached_releases = [dict(it) for it in parsed]
+            _cached_releases_ts = now_mono
+        raw_items = parsed
+
+    latest_stable_tag = next((it["tag"] for it in raw_items if not it.get("prerelease")), None)
+    if not latest_stable_tag and raw_items:
+        latest_stable_tag = raw_items[0]["tag"]
+
+    cur_norm = str(cur_ver or "").strip().lstrip("vV")
+    lat_norm = str(latest_stable_tag or "").strip().lstrip("vV")
+    enriched: List[Dict[str, Any]] = []
+    for it in raw_items:
+        row = dict(it)
+        t_norm = str(row["tag"]).strip().lstrip("vV")
+        row["is_current"] = bool(cur_norm and t_norm == cur_norm)
+        row["is_latest"] = bool(lat_norm and t_norm == lat_norm)
+        row["is_upgrade"] = is_newer_version(cur_ver, row["tag"])
+        row["is_downgrade"] = is_newer_version(row["tag"], cur_ver)
+        enriched.append(row)
+
+    return {
+        "status": "ok",
+        "current_version": cur_ver,
+        "latest_version": latest_stable_tag,
+        "checksum_policy": _checksum_policy(),
+        "require_checksum": _require_checksum_env(),
+        "cached": is_cached,
+        "releases": enriched,
+    }
 
 
 def _fetch_release_by_tag(tag: str) -> Optional[Dict[str, Any]]:
@@ -518,10 +608,11 @@ def _file_sha256(path: str) -> str:
     return h.hexdigest()
 
 
-def _create_pre_update_backup() -> str:
+def _create_pre_update_backup(prefix: str = "pre_update") -> str:
     os.makedirs(BACKUP_DIR, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_file = os.path.join(BACKUP_DIR, f"pre_update_{ts}.db")
+    safe_prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", prefix).strip("_") or "pre_update"
+    backup_file = os.path.join(BACKUP_DIR, f"{safe_prefix}_{ts}.db")
     if os.path.exists(DB_PATH):
         src = sqlite3.connect(DB_PATH)
         dst = sqlite3.connect(backup_file)
@@ -613,19 +704,37 @@ def _trigger_graceful_restart() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
-def _run_update_worker(expected_tag: Optional[str] = None) -> None:
-    global _cached_check, _cached_check_ts
+def _run_update_worker(
+    expected_tag: Optional[str] = None,
+    target_tag: Optional[str] = None,
+    allow_missing_checksum: bool = False,
+) -> None:
+    global _cached_check, _cached_check_ts, _cached_releases, _cached_releases_ts
     tmp_dir = None
     try:
-        _append_update_log("🔍 Legfrissebb GitHub Release lekérése...")
-        rel = _fetch_latest_github_release()
+        cur_ver, _ = get_current_version()
+        clean_target = (target_tag or "").strip()
+        if clean_target:
+            _append_update_log(f"🔍 Kiválasztott GitHub Release lekérése: {clean_target}...")
+            rel = _fetch_release_by_tag(clean_target)
+            if not rel:
+                raise RuntimeError(translate("api.upd.err_tag_not_found", tag=clean_target))
+        else:
+            _append_update_log("🔍 Legfrissebb GitHub Release lekérése...")
+            rel = _fetch_latest_github_release()
+
         tag = str(rel.get("tag_name") or "").strip()
         pkg_info = _select_release_package_and_checksum(rel)
         tarball_url = pkg_info["download_url"]
         if not tag or not tarball_url:
             raise RuntimeError("A GitHub Release nem tartalmaz letölthető csomagot.")
 
-        if expected_tag and expected_tag.strip() and expected_tag.strip() != tag:
+        if clean_target and tag.lstrip("vV") != clean_target.lstrip("vV"):
+            raise RuntimeError(
+                f"Verzió-eltérés (tag pinning): a kiválasztott verzió '{clean_target}', "
+                f"de a GitHub válasza '{tag}' volt."
+            )
+        if (not clean_target) and expected_tag and expected_tag.strip() and expected_tag.strip() != tag:
             raise RuntimeError(
                 f"Verzió-eltérés (tag pinning): a jóváhagyott verzió '{expected_tag.strip()}', "
                 f"de a GitHubon jelenleg '{tag}' a legfrissebb. Frissítsd az oldalt és ellenőrizd újra!"
@@ -634,19 +743,28 @@ def _run_update_worker(expected_tag: Optional[str] = None) -> None:
         safe_download_url = _validate_github_download_url(tarball_url)
 
         expected_sha = _fetch_expected_sha256(pkg_info)
-        if _require_checksum_env() and not expected_sha:
-            raise RuntimeError(
-                "A szerveren kötelező a SHA256 ellenőrzés (ENERGY_UPDATE_REQUIRE_CHECKSUM=1), "
-                "de ehhez a kiadáshoz nincs megadva checksum fájl vagy SHA256 hash."
-            )
+        policy = _checksum_policy()
+        if not expected_sha:
+            if policy == "strict":
+                raise RuntimeError(translate("api.upd.err_no_checksum_strict"))
+            if policy == "default" and not allow_missing_checksum:
+                raise RuntimeError(translate("api.upd.err_no_checksum"))
 
         with _update_lock:
             _update_state["target_version"] = tag
 
-        _append_update_log(f"📦 Célverzió: {tag}")
+        is_downgrade = is_newer_version(tag, cur_ver)
+        is_reinstall = cur_ver.lstrip("vV") == tag.lstrip("vV")
+        if is_downgrade:
+            _append_update_log(f"⏪ Visszaállítás (rollback): {cur_ver} → {tag}")
+        elif is_reinstall:
+            _append_update_log(f"🔁 Újratelepítés: {tag}")
+        else:
+            _append_update_log(f"📦 Célverzió: {cur_ver} → {tag}")
 
         _append_update_log("💾 Biztonsági adatbázis-mentés készítése...")
-        backup_name = _create_pre_update_backup()
+        backup_prefix = f"pre_rollback_{cur_ver}_to_{tag}" if is_downgrade else "pre_update"
+        backup_name = _create_pre_update_backup(prefix=backup_prefix)
         _append_update_log(f"✅ Adatbázis elmentve: data/backups/{backup_name}")
 
         old_req_hash = _file_sha256(REQUIREMENTS_PATH)
@@ -713,6 +831,8 @@ def _run_update_worker(expected_tag: Optional[str] = None) -> None:
         with _cache_lock:
             _cached_check = None
             _cached_check_ts = 0.0
+            _cached_releases = None
+            _cached_releases_ts = 0.0
 
         with _update_lock:
             _update_state["state"] = "restarting"
@@ -738,6 +858,19 @@ def check_for_updates(request: Request, force: bool = Query(False)) -> Dict[str,
     return _check_release_internal(force=force, lang=lang)
 
 
+@router.get("/releases")
+def list_available_releases(request: Request, force: bool = Query(False)) -> Dict[str, Any]:
+    lang = get_request_lang(request)
+    try:
+        return _list_github_releases_internal(force=force)
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):
+            raise HTTPException(status_code=429, detail=translate("api.upd.rate_limit", lang))
+        raise HTTPException(status_code=502, detail=translate("api.upd.http_err", lang, code=e.code))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=translate("api.upd.conn_err", lang, err=str(e)))
+
+
 @router.get("/status")
 def get_update_status() -> Dict[str, Any]:
     cur_ver, _ = get_current_version()
@@ -748,6 +881,8 @@ def get_update_status() -> Dict[str, Any]:
 
 class UpdateApplyPayload(BaseModel):
     expected_tag: Optional[str] = None
+    target_tag: Optional[str] = None
+    allow_missing_checksum: bool = False
 
 
 @router.post("/apply")
@@ -758,17 +893,27 @@ def apply_latest_update(
     lang = get_request_lang(request)
     require_authenticated_admin(request, translate("api.upd.action_label", lang))
     expected_tag = (payload.expected_tag or "").strip() if payload else None
+    target_tag = (payload.target_tag or "").strip() if payload else None
+    allow_missing_checksum = bool(payload.allow_missing_checksum) if payload else False
+
+    if target_tag and not TAG_NAME_RE.match(target_tag):
+        raise HTTPException(status_code=400, detail=translate("api.upd.err_bad_tag", lang, tag=target_tag))
+
     with _update_lock:
         if _update_state["state"] in ("running", "restarting"):
             raise HTTPException(status_code=409, detail=translate("api.upd.already_running", lang))
         _update_state["state"] = "running"
-        _update_state["target_version"] = expected_tag or None
+        _update_state["target_version"] = target_tag or expected_tag or None
         _update_state["started_at"] = _now_str()
         _update_state["finished_at"] = None
         _update_state["logs"] = []
         _update_state["error"] = None
 
-    threading.Thread(target=_run_update_worker, args=(expected_tag,), daemon=True).start()
+    threading.Thread(
+        target=_run_update_worker,
+        args=(expected_tag, target_tag, allow_missing_checksum),
+        daemon=True,
+    ).start()
     return {"status": "started", "update_state": _get_update_state_snapshot()}
 
 
@@ -807,7 +952,9 @@ def get_db_snapshot_anomalies(
 
 
 @router.post("/db-anomalies/repair")
-def post_db_snapshot_repair(payload: DbAnomalyRepairPayload) -> Dict[str, Any]:
+def post_db_snapshot_repair(payload: DbAnomalyRepairPayload, request: Request) -> Dict[str, Any]:
+    lang = get_request_lang(request)
+    require_authenticated_admin(request, translate("api.upd.action_db_repair", lang))
     conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:

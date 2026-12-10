@@ -4,6 +4,10 @@
   <a href="#english">🇬🇧 English</a> &nbsp;|&nbsp; <a href="#magyar">🇭🇺 Magyar</a>
 </p>
 
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL v3"></a>
+</p>
+
 ---
 
 <a id="english"></a>
@@ -25,6 +29,7 @@ Built on a Python **FastAPI** backend, **SQLite** (`data/energy_analytics.db`) s
 5. [Step-by-Step User Guide](#en-guide)
 6. [Environment Variables](#en-env)
 7. [Updates, Backups & Troubleshooting](#en-troubleshooting)
+8. [License](#en-license)
 
 ---
 
@@ -83,15 +88,15 @@ Built on a Python **FastAPI** backend, **SQLite** (`data/energy_analytics.db`) s
 - **Database Anomaly Scanner & Snapshot Rebuilder** (*System Settings → Database*): compares `daily_energy_rollup` against re-integrated `telemetry_snapshots` and supports **per-cell**, **per-day**, or **batch** restoration.
 
 #### 🔐 Built-In Security & Authentication
-- **Dedicated login & initial setup screen:** signed `HttpOnly` session cookie (`ea_session`), salted `PBKDF2-HMAC-SHA256` password hashing, and brute-force rate limiting.
+- **Dedicated login & initial setup screen:** signed `HttpOnly` session cookie (`ea_session`), salted `PBKDF2-HMAC-SHA256` password hashing (**600,000 iterations** with automatic re-hashing on login), and brute-force rate limiting.
 - **Offline Recovery Key:** one-time recovery key for password resets without email (plus CLI fallback: `python -m web_ui.reset_password`).
-- **Protected security switches & timed terminal:** built-in terminal runs with `shell=False`, requires password re-verification + risk acknowledgment, and auto-locks after 10 minutes of inactivity.
-- **CSRF, SSRF & Host protection:** `Origin`/`Referer`/`Sec-Fetch-Site` validation, HA URL validation, hidden secrets on client responses, optional `ENERGY_ALLOWED_HOSTS` allowlist, and HTTP Basic Auth compatibility for scripts.
+- **Protected security switches, DB maintenance & timed terminal:** built-in terminal runs with `shell=False`, requires password re-verification + risk acknowledgment, and auto-locks after 10 minutes of inactivity. All database maintenance endpoints (`db-sync`, `db-backup`, `db-vacuum`, `db-reset`, `db-anomalies/repair`) require admin authentication.
+- **CSRF, Reverse-Proxy, Input & Host protection:** `Origin`/`Referer`/`Sec-Fetch-Site` validation with trusted reverse-proxy support (`ENERGY_TRUST_PROXY_HEADERS` + `ENERGY_TRUSTED_PROXIES` right-to-left XFF anti-spoofing and `X-Forwarded-Host`), pure-ASGI `JsonSafetyMiddleware` rejecting `NaN`/`Infinity` payloads, HA URL validation, optional `ENERGY_ALLOWED_HOSTS` allowlist, and HTTP Basic Auth compatibility for scripts.
 
-#### 🎨 UI, Status Bar & One-Click GitHub Release Updater
+#### 🎨 UI, Status Bar & One-Click GitHub Release Updater / Rollback
 - **Top status bar:** live clock, clickable energy rating badge (`A+++`–`I`), current month's active utility totals, and sidebar dictation alert.
 - **5 built-in skins:** *Home Assistant style*, *Dark*, *Light*, *Sharp*, and *High-Tech*, plus toggleable 10 s live refresh.
-- **Built-in GitHub Release updater:** checks `karolyia79/energetics-monitor` releases every 15 minutes, creates an automatic pre-update SQLite backup (`data/backups/pre_update_*.db`), preserves your database, HA token, backups, and `venv`, updates dependencies and schema, and restarts the service.
+- **Built-in GitHub Release updater & Rollback selector:** checks `karolyia79/energetics-monitor` releases every 15 minutes and lets you install any published release or roll back to an earlier version directly from *System Settings → Updates*. Enforces SHA256 verification by default, creates automatic SQLite backups (`pre_update_*.db` / `pre_rollback_*.db`), preserves your database, HA token, backups, and `venv`, updates dependencies and schema, and restarts the service.
 
 ---
 
@@ -100,6 +105,7 @@ Built on a Python **FastAPI** backend, **SQLite** (`data/energy_analytics.db`) s
 
 ```text
 energetics-monitor/
+├── LICENSE                        # GNU General Public License v3.0
 ├── VERSION                        # Currently installed version
 ├── requirements.txt               # Python dependencies (FastAPI, paho-mqtt, websockets, reportlab...)
 ├── language/                      # Extensible JSON translation packs (*.lang)
@@ -224,6 +230,10 @@ Optional variables for the `systemd` `[Service]` block (`Environment="KEY=VALUE"
 | `ENERGY_ENABLE_TERMINAL` | Set to `1` to enable the built-in terminal at the environment level (otherwise controlled by the timed unlock in *System Settings → General*). |
 | `ENERGY_TERMINAL_IDLE_SEC` | Idle auto-lock timeout in seconds for the built-in terminal (`60`–`3600`, default: `600`). |
 | `ENERGY_UI_PASSWORD` | Fallback password for HTTP Basic Auth / scripted access (username: `ENERGY_UI_USER`, default: `admin`). |
+| `ENERGY_UPDATE_REQUIRE_CHECKSUM` | SHA256 verification policy for GitHub Release updates: unset = required by default (with explicit UI override for older checksumless releases), `1` = strictly enforced, `0` = optional. |
+| `ENERGY_TRUST_PROXY_HEADERS` | Set to `1` behind a trusted reverse proxy to honor `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto`, and `X-Forwarded-Host` (only accepted from `ENERGY_TRUSTED_PROXIES`). |
+| `ENERGY_TRUSTED_PROXIES` | Comma-separated proxy IPs or CIDRs trusted for forwarded headers (default: `127.0.0.1/32,::1/128`). |
+| `ENERGY_COOKIE_SECURE` | Set to `1` to always mark the session cookie as `Secure` (HTTPS only). |
 
 ---
 
@@ -234,6 +244,19 @@ Optional variables for the `systemd` `[Service]` block (`Environment="KEY=VALUE"
 - **Database maintenance & snapshot repair:** under **System Settings → Database**, create manual backups, run `VACUUM`, sync `schema.json`, or launch the **DB Anomaly Scanner & Snapshot Rebuilder**.
 - **System log:** all backend errors are logged to `data/system.log` and viewable under **System Settings → Logs**.
 - **Linux service log:** `journalctl -u energetics-monitor.service -f`
+
+---
+
+<a id="en-license"></a>
+### 📄 License
+
+Copyright (C) 2026 **András Károlyi** (`karolyia79`)
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for the full text.
+
+- You are free to **use, study, modify, and redistribute** this software.
+- Any distributed modifications or derivative works must also be licensed under **GPL-3.0** with source code made available.
+- Provided **"AS IS"**, without warranty of any kind.
 
 ---
 ---
@@ -257,6 +280,7 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
 5. [Részletes használati útmutató (lépésről lépésre)](#hu-hasznalat)
 6. [Környezeti változók](#hu-kornyezet)
 7. [Frissítés, biztonsági mentés és hibaelhárítás](#hu-hibaelharitas)
+8. [Licenc](#hu-licenc)
 
 ---
 
@@ -323,15 +347,15 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
 - **Adatbázis anomália-kereső & Snapshot helyreállító** (*Rendszerbeállítások → Adatbázis műveletek*): összeveti a napi összesítő (`daily_energy_rollup`) táblát a percenkénti `telemetry_snapshots` mintákból újraintegrált értékekkel; oszlop- és dátumszűréssel támogatja a **cellánkénti**, **naponkénti** vagy **csoportos** helyreállítást.
 
 #### 🔐 Beépített biztonság és saját bejelentkezés
-- **Elhomályosított hátterű bejelentkező és kezdeti beállító felület:** aláírt `HttpOnly` munkamenet-süti (`ea_session`), sózott `PBKDF2-HMAC-SHA256` jelszótárolás és brute-force védelem.
+- **Elhomályosított hátterű bejelentkező és kezdeti beállító felület:** aláírt `HttpOnly` munkamenet-süti (`ea_session`), sózott `PBKDF2-HMAC-SHA256` jelszótárolás (**600 000 iteráció**, automatikus frissítéssel belépéskor) és brute-force védelem.
 - **Offline helyreállító kulcs:** egyszer használatos kulcs e-mail nélküli jelszó-visszaállításhoz (SSH vészhelyzeti parancs: `python -m web_ui.reset_password`).
-- **Védett biztonsági kapcsolók és időzített terminál:** a **Beépített terminál** `shell=False` módban fut, újbóli jelszó-megerősítést és kockázat-elfogadást igényel, és 10 perc tétlenség után automatikusan lezár.
-- **CSRF, SSRF és Host-védelem:** `Origin`/`Referer`/`Sec-Fetch-Site` ellenőrzés, HA URL sémavalidálás, kliens felé rejtett HA token és MQTT jelszó, opcionális `ENERGY_ALLOWED_HOSTS` allowlist és HTTP Basic Auth kompatibilitás szkriptekhez.
+- **Védett biztonsági kapcsolók, DB-karbantartás és időzített terminál:** a **Beépített terminál** `shell=False` módban fut, újbóli jelszó-megerősítést és kockázat-elfogadást igényel, és 10 perc tétlenség után automatikusan lezár. Minden adatbázis-karbantartó végpont (`db-sync`, `db-backup`, `db-vacuum`, `db-reset`, `db-anomalies/repair`) admin hitelesítéshez kötött.
+- **CSRF, Reverse-Proxy, bemenet- és Host-védelem:** `Origin`/`Referer`/`Sec-Fetch-Site` ellenőrzés megbízható reverse-proxy támogatással (`ENERGY_TRUST_PROXY_HEADERS` + `ENERGY_TRUSTED_PROXIES` jobbról balra XFF spoofing védelemmel és `X-Forwarded-Host` támogatással), tisztán ASGI `JsonSafetyMiddleware` (`NaN`/`Infinity` kizárása), HA URL sémavalidálás, opcionális `ENERGY_ALLOWED_HOSTS` allowlist és HTTP Basic Auth kompatibilitás szkriptekhez.
 
-#### 🎨 Felület, Állapotsáv & Egykattintásos GitHub Release önfrissítő
+#### 🎨 Felület, Állapotsáv & GitHub Release önfrissítő / Verzióválasztó (Rollback)
 - **Felső energetikai állapotsáv:** valós idejű óra, kattintható épületenergetikai besorolás (`A+++`–`I`) és az aktuális naptári hónap bekapcsolt közműveinek összesített fogyasztása, valamint gyors kijelentkezés és diktálási értesítő az oldalsáv alján.
 - **5 választható skin:** *Home Assistant style*, *Dark*, *Light*, *Szögletes* és *High-Tech*, valamint ki-/bekapcsolható 10 mp-es élő adatfrissítés.
-- **Automatikus frissítés-ellenőrzés és önfrissítő:** 15 percenként ellenőrzi a `karolyia79/energetics-monitor` GitHub kiadásait; frissítés előtt automatikus SQLite biztonsági mentést készít (`data/backups/pre_update_*.db`), megőrzi az adatbázist, a HA tokent, a mentéseket és a `venv` környezetet, frissíti a függőségeket és a sémát, majd újraindítja a szolgáltatást.
+- **Automatikus frissítés-ellenőrzés, önfrissítő és Rollback:** 15 percenként ellenőrzi a `karolyia79/energetics-monitor` GitHub kiadásait, és a *Rendszerbeállítások → Frissítés* fülön bármely publikált verzió telepíthető vagy visszaállítható. Alapértelmezetten SHA256-ellenőrzést alkalmaz, automatikus SQLite biztonsági mentést készít (`pre_update_*.db` / `pre_rollback_*.db`), megőrzi az adatbázist, a HA tokent, a mentéseket és a `venv` környezetet, frissíti a függőségeket és a sémát, majd újraindítja a szolgáltatást.
 
 ---
 
@@ -340,6 +364,7 @@ Python **FastAPI** backendből, **SQLite** (`data/energy_analytics.db`) adattár
 
 ```text
 energetics-monitor/
+├── LICENSE                        # GNU General Public License v3.0
 ├── VERSION                        # Aktuális telepített verzió
 ├── requirements.txt               # Python függőségek (FastAPI, paho-mqtt, websockets, reportlab...)
 ├── language/                      # Bővíthető JSON szótárcsomagok (*.lang)
@@ -464,6 +489,10 @@ A `systemd` unit `[Service]` blokkjában opcionálisan az alábbi környezeti v�
 | `ENERGY_ENABLE_TERMINAL` | `1` érték esetén környezeti szinten engedélyezi a beépített terminált (egyébként az Általános fül időzített feloldása vezérli). |
 | `ENERGY_TERMINAL_IDLE_SEC` | A beépített terminál automatikus tétlenségi lezárása másodpercben (`60`–`3600`, alap: `600`). |
 | `ENERGY_UI_PASSWORD` | Tartalék jelszó HTTP Basic Auth / szkriptes eléréshez (felhasználónév: `ENERGY_UI_USER`, alap: `admin`). |
+| `ENERGY_UPDATE_REQUIRE_CHECKSUM` | SHA256 ellenőrzési szabályzat frissítéskor: nincs megadva = alapértelmezetten kötelező (régi, checksum nélküli kiadásoknál felületi jóváhagyással felülírható), `1` = szigorúan kötelező, `0` = opcionális. |
+| `ENERGY_TRUST_PROXY_HEADERS` | `1` érték esetén reverse proxy mögött elfogadja az `X-Forwarded-For`, `X-Real-IP`, `X-Forwarded-Proto` és `X-Forwarded-Host` fejléceket (kizárólag `ENERGY_TRUSTED_PROXIES` IP-kről). |
+| `ENERGY_TRUSTED_PROXIES` | Vesszővel elválasztott megbízható proxy IP-k / CIDR tartományok (alap: `127.0.0.1/32,::1/128`). |
+| `ENERGY_COOKIE_SECURE` | `1` érték esetén a munkamenet-süti mindig `Secure` jelzőt kap (csak HTTPS). |
 
 ---
 
@@ -474,3 +503,16 @@ A `systemd` unit `[Service]` blokkjában opcionálisan az alábbi környezeti v�
 - **Adatbázis karbantartás & Snapshot helyreállítás:** a **Rendszerbeállítások → Adatbázis műveletek** fülön bármikor készíthető kézi SQLite backup, `VACUUM` tömörítés, `schema.json` séma-szinkronizálás, illetve futtatható a **🔍 Anomália-kereső & Snapshot javító** a napi összesítők cellánkénti, napi vagy csoportos újraszámolásához.
 - **Hibanapló:** minden Python és C++ motor hiba a `data/system.log` fájlba kerül, amely a **Rendszerbeállítások → Hibanapló (Log)** fülön szűrve is megtekinthető.
 - **Szolgáltatás naplója Linuxon:** `journalctl -u energetics-monitor.service -f`
+
+---
+
+<a id="hu-licenc"></a>
+### 📄 Licenc
+
+Copyright (C) 2026 **Károlyi András** (`karolyia79`)
+
+A projekt a **GNU General Public License v3.0 (GPL-3.0)** licenc alatt áll — a teljes, hivatalos angol szöveg a [LICENSE](LICENSE) fájlban található.
+
+- A szoftver szabadon **használható, tanulmányozható, módosítható és terjeszthető**.
+- Bármely terjesztett módosítást vagy származtatott művet szintén **GPL-3.0** licenc alatt, nyilvános forráskóddal kell kiadni.
+- A szoftver **„ahogy van” (AS IS)**, mindennemű garancia nélkül kerül átadásra.
